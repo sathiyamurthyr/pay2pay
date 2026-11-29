@@ -169,6 +169,19 @@ class QrReceiptOcrService:
                 lines_map.setdefault(key, []).append(txt)
 
         full_text = "\n".join(" ".join(ws) for ws in lines_map.values())
+
+        # Sparse-text pass (--psm 11) catches large isolated hero amounts (e.g. GPay/PhonePe ₹100)
+        # that uniform block mode (--psm 6) can skip due to font-size jumps.
+        try:
+            sparse_text = pytesseract.image_to_string(gray, config="--psm 11") or ""
+            sparse_lines = [ln.strip() for ln in sparse_text.splitlines() if ln.strip()]
+            existing_set = set(ln.strip() for ln in full_text.splitlines() if ln.strip())
+            extra = [ln for ln in sparse_lines if ln not in existing_set]
+            if extra:
+                full_text = f"{full_text}\n" + "\n".join(extra)
+        except Exception:
+            pass
+
         return full_text, words, "pytesseract"
 
     @classmethod
@@ -286,16 +299,17 @@ class QrReceiptOcrService:
                     pass
 
         if fields["amount"] == NOT_DETECTED:
-            # Standalone numeric line (e.g. GPay/PhonePe big amount when Tesseract drops ₹)
+            # Standalone numeric line (e.g. GPay/PhonePe big amount when Tesseract drops ₹ or reads ₹ as Z/F/R/t/*)
             for ln in lines:
-                m_dec = re.match(r"^(?:[^\dA-Za-z]{1,2}\s*)?([1-9][0-9]{0,5}\.[0-9]{2})$", ln)
-                m_int = re.match(r"^(?:[^\dA-Za-z]{1,2}\s*)?([1-9][0-9]{1,5})$", ln)
+                m_dec = re.match(r"^(?:[^\dA-Za-z]{1,2}\s*|[ZzFfRrTt]\s*)?([1-9][0-9]{0,2}(?:,[0-9]{2,3})*\.[0-9]{2}|[1-9][0-9]{0,5}\.[0-9]{2})$", ln)
+                m_int = re.match(r"^(?:[^\dA-Za-z]{1,2}\s*|[ZzFfRrTt]\s*)?([1-9][0-9]{0,2}(?:,[0-9]{2,3})*|[1-9][0-9]{1,5})$", ln)
                 cand = (m_dec or m_int).group(1) if (m_dec or m_int) else None
                 if not cand:
                     continue
-                if cand in (fields["utr_number"], fields["transaction_id"]):
+                cand_clean = cand.replace(",", "")
+                if cand_clean in (fields["utr_number"], fields["transaction_id"]):
                     continue
-                val = float(cand)
+                val = float(cand_clean)
                 # Skip likely 4-digit years when integer
                 if m_int and 2000 <= val <= 2099:
                     continue
