@@ -110,6 +110,7 @@ const ADMIN_NAV: NavCategory[] = [
       { label: "Entity User", href: "/wallet-ledger/wallets", icon: Wallet },
       { label: "Manual Top-up", href: "/wallet-ledger/manual-topup", icon: ArrowLeftRight },
       { label: "Topup Requests", href: "/operations/topup-requests", icon: ArrowLeftRight, badge: "Live" },
+      { label: "Deposit Bank Accounts", href: "/admin/bank-deposits/banks", icon: Landmark, badge: "New" },
       { label: "POS Machine", href: "/machines", icon: CreditCard },
       { label: "Users", href: "/users", icon: Users },
       { label: "User Creation", href: "/users/create", icon: UserPlus, badge: "New" },
@@ -128,6 +129,7 @@ const ADMIN_NAV: NavCategory[] = [
       { label: "Transactions", href: "/settlements/transactions", icon: TrendingUp },
       { label: "Commission", href: "/financial-config/rules", icon: BookOpen },
       { label: "Charges", href: "/financial-config/approvals", icon: Scale },
+      { label: "Deposit Charges", href: "/admin/bank-deposits/charges", icon: Scale, badge: "New" },
       { label: "Customer Policy", href: "/policies", icon: Sliders },
       { label: "Beneficiary Policy", href: "/policies/evaluator", icon: Sliders },
       { label: "Risk", href: "/fraud/rules", icon: ShieldAlert },
@@ -142,6 +144,7 @@ const ADMIN_NAV: NavCategory[] = [
     category: "Approvals",
     items: [
       { label: "Topup Requests", href: "/operations/topup-requests", icon: ArrowLeftRight, badge: "P0" },
+      { label: "Deposit Approvals", href: "/admin/bank-deposits/approvals", icon: CheckSquare, badge: "New" },
       { label: "KYC & Onboarding", href: "/approvals", icon: CheckSquare },
       { label: "Settlement", href: "/settlements/batches", icon: Receipt },
       { label: "Wallet Adjustments", href: "/wallet-ledger/wallets", icon: Wallet },

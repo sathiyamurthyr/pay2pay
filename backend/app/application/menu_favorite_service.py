@@ -63,6 +63,9 @@ ADMIN_MENU_SEED: List[Dict[str, Any]] = [
     {"menu_code": "ADMIN_ENTITY_USER", "menu_label": "Entity User", "menu_href": "/wallet-ledger/wallets", "menu_category": "Administration", "icon_name": "Wallet", "display_order": 18},
     {"menu_code": "ADMIN_MANUAL_TOPUP", "menu_label": "Manual Top-up", "menu_href": "/wallet-ledger/manual-topup", "menu_category": "Administration", "icon_name": "ArrowLeftRight", "display_order": 19},
     {"menu_code": "ADMIN_TOPUP_REQUESTS", "menu_label": "Topup Requests", "menu_href": "/operations/topup-requests", "menu_category": "Administration", "icon_name": "ArrowLeftRight", "badge_text": "Live", "display_order": 20},
+    {"menu_code": "ADMIN_DEPOSIT_BANKS", "menu_label": "Deposit Bank Accounts", "menu_href": "/admin/bank-deposits/banks", "menu_category": "Administration", "icon_name": "Landmark", "badge_text": "New", "display_order": 20},
+    {"menu_code": "ADMIN_DEPOSIT_CHARGES", "menu_label": "Deposit Charges", "menu_href": "/admin/bank-deposits/charges", "menu_category": "Configuration", "icon_name": "Scale", "badge_text": "New", "display_order": 38},
+    {"menu_code": "ADMIN_DEPOSIT_APPROVALS", "menu_label": "Deposit Approvals", "menu_href": "/admin/bank-deposits/approvals", "menu_category": "Approvals", "icon_name": "CheckSquare", "badge_text": "New", "display_order": 51},
     {"menu_code": "ADMIN_POS_MACHINE", "menu_label": "POS Machine", "menu_href": "/machines", "menu_category": "Administration", "icon_name": "CreditCard", "display_order": 21},
     {"menu_code": "ADMIN_USERS", "menu_label": "Users", "menu_href": "/users", "menu_category": "Administration", "icon_name": "Users", "required_permission_code": "read:user", "display_order": 22},
     {"menu_code": "ADMIN_USER_CREATION", "menu_label": "User Creation", "menu_href": "/users/create", "menu_category": "Administration", "icon_name": "UserPlus", "badge_text": "New", "required_permission_code": "create:user", "display_order": 23},
@@ -146,6 +149,8 @@ RETAILER_MENU_SEED: List[Dict[str, Any]] = [
     {"menu_code": "RET_WALLET", "menu_label": "Wallet", "menu_href": "/retailer/wallet", "menu_category": "WALLET", "icon_name": "AccountBalanceWallet", "is_financial": True, "display_order": 20},
     {"menu_code": "RET_WALLET_TOPUP", "menu_label": "Wallet Top-up", "menu_href": "/retailer/wallet-topup", "menu_category": "WALLET", "icon_name": "AddCard", "is_financial": True, "display_order": 21},
     {"menu_code": "RET_TOPUP_REQUEST", "menu_label": "Topup Request", "menu_href": "/retailer/topup-request", "menu_category": "WALLET", "icon_name": "CloudUpload", "is_financial": True, "display_order": 22},
+    {"menu_code": "RET_BANK_DEPOSIT", "menu_label": "Bank Account Deposit", "menu_href": "/retailer/bank-deposit", "menu_category": "WALLET", "icon_name": "AccountBalance", "is_financial": True, "display_order": 22},
+    {"menu_code": "RET_BANK_DEPOSIT_HISTORY", "menu_label": "Deposit History", "menu_href": "/retailer/bank-deposit/history", "menu_category": "WALLET", "icon_name": "ReceiptLong", "is_financial": False, "display_order": 23},
     {"menu_code": "RET_WALLET_LEDGER", "menu_label": "Wallet Ledger", "menu_href": "/retailer/wallet-ledger", "menu_category": "WALLET", "icon_name": "ReceiptLong", "display_order": 23},
     # CUSTOMERS & REPORTS
     {"menu_code": "RET_CUSTOMERS", "menu_label": "Customers", "menu_href": "/retailer/customers", "menu_category": "CUSTOMERS & REPORTS", "icon_name": "Person", "display_order": 30},
