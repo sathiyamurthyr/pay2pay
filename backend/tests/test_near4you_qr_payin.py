@@ -352,6 +352,15 @@ def test_qr_receipt_ocr_parser_extracts_and_marks_missing_not_detected():
     parsed3 = QrReceiptOcrService.parse_receipt_text(gpay_misread_glyph, [("Z100", 88.0)], "pytesseract")
     assert parsed3["ocr_data"]["amount"] == "100.00"
 
+    gpay_rupee_as_2 = """
+    To VINOTHINI V
+    2100
+    Completed
+    26 Aug 2026, 9:01am
+    """
+    parsed4 = QrReceiptOcrService.parse_receipt_text(gpay_rupee_as_2, [("2100", 90.0)], "pytesseract")
+    assert parsed4["ocr_data"]["amount"] == "100.00"
+
 
 @pytest.mark.asyncio
 async def test_receipt_ocr_upload_confirm_duplicate_isolation_and_admin_verify(near4you_qr_db, tmp_path, monkeypatch):

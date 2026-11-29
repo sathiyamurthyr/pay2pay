@@ -309,6 +309,16 @@ class QrReceiptOcrService:
                 cand_clean = cand.replace(",", "")
                 if cand_clean in (fields["utr_number"], fields["transaction_id"]):
                     continue
+                # Tesseract frequently misreads the Indian Rupee glyph '₹' adjacent to a 3-digit
+                # hero amount (e.g. '₹100' -> '2100', '₹500' -> '2500') without a comma.
+                if (
+                    ocr_engine == "pytesseract"
+                    and "," not in cand
+                    and "." not in cand
+                    and len(cand_clean) == 4
+                    and cand_clean.startswith("2")
+                ):
+                    cand_clean = cand_clean[1:]
                 val = float(cand_clean)
                 # Skip likely 4-digit years when integer
                 if m_int and 2000 <= val <= 2099:
