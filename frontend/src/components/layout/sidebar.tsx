@@ -211,6 +211,22 @@ export const Sidebar: React.FC<SidebarProps> = ({ alwaysExpanded = true }) => {
   const { user } = useAuth();
   const branding = useCompanyBranding();
 
+  const isNear4You = useMemo(() => {
+    const companyRefId = Number((user as any)?.company_ref_id || (branding as any)?.company_ref_id || 0);
+    const companyId = String((user as any)?.company_id || (branding as any)?.company_id || "").toLowerCase();
+    const companyName = String(
+      branding?.display_name || branding?.company_name || (user as any)?.company_name || ""
+    ).toLowerCase();
+    const domain = String((branding as any)?.domain_name || "").toLowerCase();
+    return (
+      companyRefId === 1 ||
+      companyId === "c1111111-1111-1111-1111-111111111111" ||
+      companyName.includes("near4you") ||
+      companyName.includes("sathus") ||
+      domain.includes("near4you")
+    );
+  }, [user, branding]);
+
   // Authoritative Dynamic Company Branding Resolution from public.company
   const brandInfo = useMemo(() => {
     const dispName = branding?.display_name || branding?.company_name || "Enterprise";
@@ -415,6 +431,32 @@ export const Sidebar: React.FC<SidebarProps> = ({ alwaysExpanded = true }) => {
       }
     }
 
+    if (isNear4You) {
+      const hasAdminQr = baseNav.some((c) => c.items.some((it) => it.href === "/admin/qr-payin"));
+      if (!hasAdminQr) {
+        baseNav = baseNav.map((c) => ({ ...c, items: [...c.items] }));
+        const payinCat =
+          baseNav.find((c) => c.category.toLowerCase().includes("payin")) ||
+          baseNav.find((c) => c.category.toLowerCase().includes("report")) ||
+          baseNav[0];
+        if (payinCat) {
+          payinCat.items.unshift({
+            label: "Near4You QR Payin",
+            href: "/admin/qr-payin",
+            icon: Zap,
+            badge: "Near4You",
+          });
+        }
+      }
+    } else {
+      baseNav = baseNav
+        .map((c) => ({
+          ...c,
+          items: c.items.filter((it) => it.href !== "/admin/qr-payin"),
+        }))
+        .filter((c) => c.items.length > 0);
+    }
+
     const permittedFlat = baseNav.flatMap((c) => c.items);
 
     // Prepend Dynamic Favorites Category filtered strictly to permitted items
@@ -445,7 +487,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ alwaysExpanded = true }) => {
     }
 
     return baseNav;
-  }, [user, favorites, permittedMenus]);
+  }, [user, favorites, permittedMenus, isNear4You]);
 
   const toggleCategory = (cat: string) => {
     setCollapsedCategories((prev) => ({ ...prev, [cat]: !prev[cat] }));

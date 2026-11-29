@@ -777,6 +777,7 @@ export const RetailerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
   ], []);
 
   const navCategories = useMemo(() => {
+    let categories: { title: string; items: any[] }[] = [];
     if (dbMenus && dbMenus.length > 0) {
       const grouped = new Map<string, any[]>();
       dbMenus.forEach((m) => {
@@ -799,10 +800,36 @@ export const RetailerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
       if (!acct.some((x) => x.path === "/logout")) {
         acct.push({ label: "Logout", path: "/logout", icon: LogoutIcon });
       }
-      return Array.from(grouped.entries()).map(([title, items]) => ({ title, items }));
+      categories = Array.from(grouped.entries()).map(([title, items]) => ({ title, items }));
+    } else {
+      categories = fallbackCategories.map((c) => ({ ...c, items: [...c.items] }));
     }
-    return fallbackCategories;
-  }, [dbMenus, RETAILER_ICON_MAP, fallbackCategories]);
+
+    if (isNear4You) {
+      const hasQrPayin = categories.some((c) => c.items.some((it) => it.path === "/retailer/qr-payin"));
+      if (!hasQrPayin) {
+        const payCat =
+          categories.find((c) => c.title.toUpperCase().includes("PAYMENTS")) ||
+          categories.find((c) => c.title.toUpperCase().includes("WALLET")) ||
+          categories[0];
+        if (payCat) {
+          payCat.items.push({
+            label: "QR Payin",
+            path: "/retailer/qr-payin",
+            icon: QrCodeIcon,
+            badge: "Near4You",
+          });
+        }
+      }
+    } else {
+      categories = categories.map((c) => ({
+        ...c,
+        items: c.items.filter((it) => it.path !== "/retailer/qr-payin"),
+      }));
+    }
+
+    return categories;
+  }, [dbMenus, RETAILER_ICON_MAP, fallbackCategories, isNear4You]);
 
   const visibleNavCategories = useMemo(() => {
     return navCategories

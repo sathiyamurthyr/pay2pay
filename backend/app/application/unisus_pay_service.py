@@ -17,6 +17,7 @@ import uuid
 import logging
 import asyncio
 from datetime import datetime, timezone
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional, Dict, Any, List, Tuple
 import httpx
 from sqlalchemy import select, update, delete, text
@@ -25,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import AsyncSessionLocal
 from app.infrastructure.db.unisus_pay_models import (
     UnisusPayQrCodeModel, UnisusPayPaymentRequestModel, UnisusPayConfigModel,
-    SATHUS_COMPANY_ID, SATHUS_COMPANY_REF_ID, DEFAULT_TENANT_ID
+    UnisusQrMdrConfigModel, SATHUS_COMPANY_ID, SATHUS_COMPANY_REF_ID, DEFAULT_TENANT_ID
 )
 from app.infrastructure.db.topup_request_model import TopupRequestModel
 from app.infrastructure.db.models import (
@@ -45,6 +46,133 @@ class UnisusPayService:
 
     _cached_token: Optional[str] = None
     _token_lock: Optional[asyncio.Lock] = None
+    _tables_ready: bool = False
+    _tables_lock: Optional[asyncio.Lock] = None
+
+    @classmethod
+    def _round2(cls, val: Any) -> float:
+        return float(Decimal(str(val or 0)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+    @classmethod
+    async def ensure_tables(cls, db: AsyncSession) -> None:
+        if cls._tables_ready:
+            return
+        if cls._tables_lock is None:
+            cls._tables_lock = asyncio.Lock()
+        async with cls._tables_lock:
+            if cls._tables_ready:
+                return
+            try:
+                dialect_name = db.bind.dialect.name if db.bind is not None else ""
+                if dialect_name == "postgresql":
+                    for col_ddl in (
+                        "ALTER TABLE public.unisus_pay_payment_requests ADD COLUMN IF NOT EXISTS company_ref_id BIGINT NOT NULL DEFAULT 1",
+                        "ALTER TABLE public.unisus_pay_payment_requests ADD COLUMN IF NOT EXISTS retailer_ref_id BIGINT",
+                        "ALTER TABLE public.unisus_pay_payment_requests ADD COLUMN IF NOT EXISTS mdr_percent NUMERIC(8,4) NOT NULL DEFAULT 0",
+                        "ALTER TABLE public.unisus_pay_payment_requests ADD COLUMN IF NOT EXISTS mdr_fixed NUMERIC(14,2) NOT NULL DEFAULT 0",
+                        "ALTER TABLE public.unisus_pay_payment_requests ADD COLUMN IF NOT EXISTS mdr_amount NUMERIC(14,2) NOT NULL DEFAULT 0",
+                        "ALTER TABLE public.unisus_pay_payment_requests ADD COLUMN IF NOT EXISTS gst_percent NUMERIC(8,4) NOT NULL DEFAULT 0",
+                        "ALTER TABLE public.unisus_pay_payment_requests ADD COLUMN IF NOT EXISTS gst_amount NUMERIC(14,2) NOT NULL DEFAULT 0",
+                        "ALTER TABLE public.unisus_pay_payment_requests ADD COLUMN IF NOT EXISTS total_charges NUMERIC(14,2) NOT NULL DEFAULT 0",
+                        "ALTER TABLE public.unisus_pay_payment_requests ADD COLUMN IF NOT EXISTS net_amount NUMERIC(18,2) NOT NULL DEFAULT 0",
+                        "ALTER TABLE public.unisus_pay_payment_requests ADD COLUMN IF NOT EXISTS mdr_config_snapshot JSONB",
+                    ):
+                        await db.execute(text(col_ddl))
+                    await db.commit()
+                conn = await db.connection()
+                await conn.run_sync(lambda sc: UnisusQrMdrConfigModel.__table__.create(sc, checkfirst=True))
+                await db.commit()
+            except Exception:
+                await db.rollback()
+            cls._tables_ready = True
+
+    @classmethod
+    async def get_mdr_config(cls, db: AsyncSession) -> Optional[UnisusQrMdrConfigModel]:
+        await cls.ensure_tables(db)
+        return (
+            await db.execute(
+                select(UnisusQrMdrConfigModel)
+                .where(UnisusQrMdrConfigModel.company_ref_id == SATHUS_COMPANY_REF_ID)
+                .order_by(UnisusQrMdrConfigModel.id.desc())
+            )
+        ).scalars().first()
+
+    @classmethod
+    async def save_mdr_config(
+        cls,
+        db: AsyncSession,
+        mdr_percent: float,
+        fixed_charge: float,
+        gst_percent: float,
+        is_enabled: bool,
+        actor_email: str,
+    ) -> Dict[str, Any]:
+        await cls.ensure_tables(db)
+        cfg = await cls.get_mdr_config(db)
+        if cfg:
+            cfg.mdr_percent = float(mdr_percent or 0)
+            cfg.fixed_charge = cls._round2(fixed_charge)
+            cfg.gst_percent = float(gst_percent or 0)
+            cfg.is_enabled = bool(is_enabled)
+            cfg.updated_by = actor_email
+        else:
+            cfg = UnisusQrMdrConfigModel(
+                company_ref_id=SATHUS_COMPANY_REF_ID,
+                mdr_percent=float(mdr_percent or 0),
+                fixed_charge=cls._round2(fixed_charge),
+                gst_percent=float(gst_percent or 0),
+                is_enabled=bool(is_enabled),
+                created_by=actor_email,
+                updated_by=actor_email,
+            )
+            db.add(cfg)
+        await db.commit()
+        await db.refresh(cfg)
+        return {
+            "id": cfg.id,
+            "company_ref_id": cfg.company_ref_id,
+            "mdr_percent": float(cfg.mdr_percent),
+            "fixed_charge": float(cfg.fixed_charge),
+            "gst_percent": float(cfg.gst_percent),
+            "is_enabled": cfg.is_enabled,
+            "updated_by": cfg.updated_by,
+            "updated_date": cfg.updated_date.isoformat() if cfg.updated_date else None,
+        }
+
+    @classmethod
+    async def calculate_mdr(cls, db: AsyncSession, amount: float) -> Dict[str, Any]:
+        gross = cls._round2(amount)
+        cfg = await cls.get_mdr_config(db)
+        if not cfg or not cfg.is_enabled or gross <= 0:
+            return {
+                "gross_amount": gross,
+                "mdr_percent": 0.0,
+                "mdr_fixed": 0.0,
+                "mdr_amount": 0.0,
+                "gst_percent": 0.0,
+                "gst_amount": 0.0,
+                "total_charges": 0.0,
+                "net_amount": gross,
+                "is_enabled": bool(cfg.is_enabled) if cfg else False,
+            }
+        pct = float(cfg.mdr_percent or 0)
+        fixed = float(cfg.fixed_charge or 0)
+        gst_pct = float(cfg.gst_percent or 0)
+        mdr_amt = cls._round2((gross * pct / 100.0) + fixed)
+        gst_amt = cls._round2(mdr_amt * gst_pct / 100.0)
+        total_chg = min(gross, cls._round2(mdr_amt + gst_amt))
+        net_amt = cls._round2(max(0.0, gross - total_chg))
+        return {
+            "gross_amount": gross,
+            "mdr_percent": pct,
+            "mdr_fixed": fixed,
+            "mdr_amount": mdr_amt,
+            "gst_percent": gst_pct,
+            "gst_amount": gst_amt,
+            "total_charges": total_chg,
+            "net_amount": net_amt,
+            "is_enabled": True,
+        }
 
     @classmethod
     def _get_lock(cls) -> asyncio.Lock:
@@ -361,14 +489,17 @@ class UnisusPayService:
         user_type: str,
         user_code: Optional[str],
         topup_request_id: str,
-        db: AsyncSession
+        db: AsyncSession,
+        retailer_ref_id: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
         Submits payment request to POST /api/apiclient/payment-request
         and records the request locally linked to topup_requests.
         """
+        await cls.ensure_tables(db)
         clean_img = cls._clean_base64(receipt_image_base64)
         clean_ref = reference_no.strip()
+        mdr_calc = await cls.calculate_mdr(db, amount)
 
         payload = {
             "amount": float(amount),
@@ -395,6 +526,8 @@ class UnisusPayService:
         pr_record = UnisusPayPaymentRequestModel(
             tenant_id=DEFAULT_TENANT_ID,
             company_id=SATHUS_COMPANY_ID,
+            company_ref_id=SATHUS_COMPANY_REF_ID,
+            retailer_ref_id=retailer_ref_id,
             topup_request_id=topup_request_id,
             user_id=user_id,
             user_type=user_type.upper(),
@@ -404,6 +537,14 @@ class UnisusPayService:
             reference_no=clean_ref,
             qr_id=qr_id,
             amount=amount,
+            mdr_percent=mdr_calc["mdr_percent"],
+            mdr_fixed=mdr_calc["mdr_fixed"],
+            mdr_amount=mdr_calc["mdr_amount"],
+            gst_percent=mdr_calc["gst_percent"],
+            gst_amount=mdr_calc["gst_amount"],
+            total_charges=mdr_calc["total_charges"],
+            net_amount=mdr_calc["net_amount"],
+            mdr_config_snapshot=mdr_calc,
             status=status_val,
             note=note,
             raw_response=res
@@ -417,6 +558,7 @@ class UnisusPayService:
             "reference_no": clean_ref,
             "status": status_val,
             "amount": amount,
+            "mdr": mdr_calc,
             "qr_id": qr_id,
             "created_at": data.get("created_at")
         }
@@ -502,13 +644,18 @@ class UnisusPayService:
                     await db.commit()
                     return {"event": "PAYMENT_REQUEST_STATUS", "status": "ALREADY_APPROVED"}
 
-                # Mark as APPROVED
-                approved_amt = float(amount) if amount else float(topup.requested_amount)
+                # Mark as APPROVED — credit net settlement amount (after MDR + GST)
+                gross_amt = float(amount) if amount else float(topup.requested_amount)
+                if unisus_pr and float(getattr(unisus_pr, "net_amount", 0) or 0) > 0:
+                    approved_amt = float(unisus_pr.net_amount)
+                else:
+                    mdr_calc = await cls.calculate_mdr(db, gross_amt)
+                    approved_amt = float(mdr_calc["net_amount"])
                 topup.status = "APPROVED"
                 topup.approved_amount = approved_amt
                 topup.approved_by = "UNISUS_PAY_WEBHOOK"
                 topup.approved_at = datetime.now(timezone.utc)
-                topup.admin_notes = f"Verified by Unisus Pay Partner. Remark: {admin_remark or 'Approved'}"
+                topup.admin_notes = f"Verified by Unisus Pay Partner. Gross: ₹{gross_amt:,.2f} | Net Credited: ₹{approved_amt:,.2f}. Remark: {admin_remark or 'Approved'}"
 
                 # Execute Atomic Wallet Credit
                 user_type_ref = getattr(topup, "user_type_ref_id", 2) or 2

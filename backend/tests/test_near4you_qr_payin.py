@@ -1,0 +1,257 @@
+import uuid
+from unittest.mock import AsyncMock
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.compiler import compiles
+
+
+@compiles(JSONB, "sqlite")
+def _compile_jsonb_sqlite(type_, compiler, **kw):
+    return "JSON"
+
+from app.application.unisus_pay_service import UnisusPayService
+from app.core.database import Base, get_db
+from app.core.security import create_access_token
+from app.infrastructure.db.models import (
+    AdminUserModel,
+    CompanyModel,
+    RetailerModel,
+    RetailerWalletModel,
+    RoleModel,
+    TopupRequestModel,
+    UserRoleModel,
+    UserSessionModel,
+    UserTypeModel,
+)
+from app.infrastructure.db.unisus_pay_models import (
+    UnisusPayConfigModel,
+    UnisusPayPaymentRequestModel,
+    UnisusPayQrCodeModel,
+    UnisusQrMdrConfigModel,
+)
+from app.main import app
+
+
+@pytest.fixture
+async def near4you_qr_db():
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", future=True)
+    tables = [
+        CompanyModel.__table__,
+        UserTypeModel.__table__,
+        RoleModel.__table__,
+        UserRoleModel.__table__,
+        UserSessionModel.__table__,
+        AdminUserModel.__table__,
+        RetailerModel.__table__,
+        RetailerWalletModel.__table__,
+        TopupRequestModel.__table__,
+        UnisusPayQrCodeModel.__table__,
+        UnisusPayPaymentRequestModel.__table__,
+        UnisusPayConfigModel.__table__,
+        UnisusQrMdrConfigModel.__table__,
+    ]
+    async with engine.begin() as conn:
+        await conn.run_sync(lambda sc: Base.metadata.create_all(sc, tables=tables))
+
+    Session = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    async with Session() as s:
+        tenant_id = uuid.UUID("93538c98-0b19-493c-a247-4cdb02a46c68")
+        s.add(UserTypeModel(user_type_ref_id=1, user_type_code="ADMIN", user_type_name="Admin", code="ADMIN", name="Admin"))
+        s.add(UserTypeModel(user_type_ref_id=2, user_type_code="RETAILER", user_type_name="Retailer", code="RETAILER", name="Retailer"))
+
+        c1_id = uuid.UUID("c1111111-1111-1111-1111-111111111111")
+        c2_id = uuid.UUID("b1e02b56-7742-4549-a4ef-31f5378f00a8")
+        c47_id = uuid.UUID("ea4d39d8-b7c1-471c-a59f-daf98ba648f1")
+        s.add(CompanyModel(id=1, public_id=c1_id, company_ref_id=1, tenant_ref_id=1, tenant_id=tenant_id, tenant_code="NEAR4YOU", company_code="NEAR4YOU", company_name="SATHUS TECHNOLOGY PRIVATE LIMITED", legal_name="SATHUS TECHNOLOGY PRIVATE LIMITED", display_name="Near4You", gst_number="29AABCS1234F1Z5", status="ACTIVE"))
+        s.add(CompanyModel(id=2, public_id=c2_id, company_ref_id=2, tenant_ref_id=1, tenant_id=tenant_id, tenant_code="SMSPAY", company_code="SMSPAY", company_name="INSPEL TECHNOLOGIES SOLUTIONS PVT", legal_name="INSPEL TECHNOLOGIES SOLUTIONS PVT", display_name="SMSPAY", status="ACTIVE"))
+        s.add(CompanyModel(id=47, public_id=c47_id, company_ref_id=47, tenant_ref_id=1, tenant_id=tenant_id, tenant_code="PAY2PAY", company_code="PAY2PAY", company_name="SUPER REX PRODUCTS PRIVATE LIMITED", legal_name="SUPER REX PRODUCTS PRIVATE LIMITED", display_name="Pay2Pay", status="ACTIVE"))
+
+        adm1_id = uuid.uuid4()
+        adm2_id = uuid.uuid4()
+        adm47_id = uuid.uuid4()
+        s.add(AdminUserModel(id=1, public_id=adm1_id, admin_user_ref_id=1, tenant_ref_id=1, tenant_id=tenant_id, company_id=c1_id, company_ref_id=1, username="n4y_adm", email="admin@near4you.store", full_name="Near4You Admin", hashed_password="x", user_type="ADMIN", status="ACTIVE"))
+        s.add(AdminUserModel(id=2, public_id=adm2_id, admin_user_ref_id=2, tenant_ref_id=1, tenant_id=tenant_id, company_id=c2_id, company_ref_id=2, username="sms_adm", email="admin@smspay.in", full_name="SMSPAY Admin", hashed_password="x", user_type="ADMIN", status="ACTIVE"))
+        s.add(AdminUserModel(id=47, public_id=adm47_id, admin_user_ref_id=47, tenant_ref_id=1, tenant_id=tenant_id, company_id=c47_id, company_ref_id=47, username="p2p_adm", email="admin@pay2pay.in", full_name="Pay2Pay Admin", hashed_password="x", user_type="ADMIN", status="ACTIVE"))
+
+        r1_id = uuid.uuid4()
+        r1b_id = uuid.uuid4()
+        r2_id = uuid.uuid4()
+        r47_id = uuid.uuid4()
+        s.add(RetailerModel(id=101, public_id=r1_id, retailer_ref_id=101, tenant_ref_id=1, tenant_id=tenant_id, company_id=c1_id, company_ref_id=1, retailer_code="N4Y-101", owner_name="N4Y Retailer One", store_name="N4Y Store 1", legal_name="N4Y Store 1", status="ACTIVE"))
+        s.add(RetailerModel(id=102, public_id=r1b_id, retailer_ref_id=102, tenant_ref_id=1, tenant_id=tenant_id, company_id=c1_id, company_ref_id=1, retailer_code="N4Y-102", owner_name="N4Y Retailer Two", store_name="N4Y Store 2", legal_name="N4Y Store 2", status="ACTIVE"))
+        s.add(RetailerModel(id=201, public_id=r2_id, retailer_ref_id=201, tenant_ref_id=1, tenant_id=tenant_id, company_id=c2_id, company_ref_id=2, retailer_code="SMS-201", owner_name="SMS Retailer", store_name="SMS Store", legal_name="SMS Store", status="ACTIVE"))
+        s.add(RetailerModel(id=471, public_id=r47_id, retailer_ref_id=471, tenant_ref_id=1, tenant_id=tenant_id, company_id=c47_id, company_ref_id=47, retailer_code="P2P-471", owner_name="P2P Retailer", store_name="P2P Store", legal_name="P2P Store", status="ACTIVE"))
+
+        s.add(RetailerWalletModel(id=1, public_id=uuid.uuid4(), tenant_id=tenant_id, company_id=c1_id, retailer_id=r1_id, user_ref_id=101, user_type_ref_id=2, wallet_balance=500.0))
+        s.add(UnisusPayQrCodeModel(id=1, qr_id="QR0001", title="Near4You Main QR", qr_image_base64="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", is_default_qr=True, is_active=True))
+        await s.commit()
+
+    async def override_get_db():
+        async with Session() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = override_get_db
+    yield Session, {
+        "adm1": adm1_id,
+        "adm2": adm2_id,
+        "adm47": adm47_id,
+        "r1": r1_id,
+        "r1b": r1b_id,
+        "r2": r2_id,
+        "r47": r47_id,
+    }
+    app.dependency_overrides.clear()
+    await engine.dispose()
+
+
+def _auth_header(
+    sub_id: uuid.UUID,
+    user_type: str,
+    company_ref_id: int,
+    company_id: str,
+    retailer_ref_id: int | None = None,
+    retailer_code: str | None = None,
+):
+    tid = "93538c98-0b19-493c-a247-4cdb02a46c68"
+    utype_ref = 1 if user_type == "ADMIN" else 2
+    tok = create_access_token(
+        subject=str(sub_id),
+        tenant_id=tid,
+        roles=[user_type],
+        company_ref_id=company_ref_id,
+        user_type_ref_id=utype_ref,
+        retailer_ref_id=retailer_ref_id,
+        retailer_code=retailer_code,
+    )
+    return {"Authorization": f"Bearer {tok}"}
+
+
+@pytest.mark.asyncio
+async def test_company_isolation_only_near4you_allowed(near4you_qr_db):
+    _, ids = near4you_qr_db
+    c1 = "c1111111-1111-1111-1111-111111111111"
+    c2 = "b1e02b56-7742-4549-a4ef-31f5378f00a8"
+    c47 = "ea4d39d8-b7c1-471c-a59f-daf98ba648f1"
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        # Near4You retailer allowed
+        res = await client.get("/api/v1/unisus/qrs", headers=_auth_header(ids["r1"], "RETAILER", 1, c1, 101, "N4Y-101"))
+        assert res.status_code == 200
+        assert len(res.json()["data"]["qrs"]) == 1
+
+        # SMSPAY & Pay2Pay retailers blocked (403)
+        for uid, cid, cref, rref, rcode in [
+            (ids["r2"], c2, 2, 201, "SMS-201"),
+            (ids["r47"], c47, 47, 471, "P2P-471"),
+        ]:
+            h = _auth_header(uid, "RETAILER", cref, cid, rref, rcode)
+            assert (await client.get("/api/v1/unisus/qrs", headers=h)).status_code == 403
+            assert (await client.get("/api/v1/unisus/mdr-preview?amount=1000", headers=h)).status_code == 403
+            assert (await client.get("/api/v1/unisus/payment-requests", headers=h)).status_code == 403
+
+        # SMSPAY & Pay2Pay admins blocked (403)
+        for uid, cid, cref in [(ids["adm2"], c2, 2), (ids["adm47"], c47, 47)]:
+            h = _auth_header(uid, "ADMIN", cref, cid)
+            assert (await client.get("/api/v1/unisus/admin/mdr-config", headers=h)).status_code == 403
+            assert (await client.get("/api/v1/unisus/admin/transactions", headers=h)).status_code == 403
+            assert (await client.get("/api/v1/unisus/balance", headers=h)).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_near4you_qr_payin_mdr_submit_webhook_and_statement(near4you_qr_db, monkeypatch):
+    Session, ids = near4you_qr_db
+    c1 = "c1111111-1111-1111-1111-111111111111"
+    adm_headers = _auth_header(ids["adm1"], "ADMIN", 1, c1)
+    r1_headers = _auth_header(ids["r1"], "RETAILER", 1, c1, 101, "N4Y-101")
+    r1b_headers = _auth_header(ids["r1b"], "RETAILER", 1, c1, 102, "N4Y-102")
+
+    mock_submit = AsyncMock(return_value={
+        "code": 200,
+        "status": True,
+        "data": {"id": 88801, "payment_request_id": "88801", "status": "PENDING"},
+        "msg": "Submitted to UnisusPay",
+    })
+    monkeypatch.setattr(UnisusPayService, "_make_api_request", mock_submit)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        # 1. Admin configures MDR: 1.5% + Rs 5 fixed + 18% GST
+        cfg_res = await client.post(
+            "/api/v1/unisus/admin/mdr-config",
+            headers=adm_headers,
+            json={"mdr_percent": 1.5, "fixed_charge": 5.0, "gst_percent": 18.0, "is_enabled": True},
+        )
+        assert cfg_res.status_code == 200
+        assert cfg_res.json()["config"]["mdr_percent"] == 1.5
+
+        # 2. Retailer previews MDR for 1000
+        prev_res = await client.get("/api/v1/unisus/mdr-preview?amount=1000", headers=r1_headers)
+        assert prev_res.status_code == 200
+        prev = prev_res.json()
+        assert prev["mdr_amount"] == 20.0
+        assert prev["gst_amount"] == 3.6
+        assert prev["total_charges"] == 23.6
+        assert prev["net_amount"] == 976.4
+
+        # 3. Retailer 1 submits QR payment request
+        sub_res = await client.post(
+            "/api/v1/unisus/submit-payment-request",
+            headers=r1_headers,
+            json={
+                "amount": 1000,
+                "reference_no": "UTR99887766",
+                "qr_id": "QR0001",
+                "receipt_image": "data:image/png;base64,AAAA",
+                "note": "Test QR payin",
+            },
+        )
+        assert sub_res.status_code == 200
+        sub_data = sub_res.json()
+        assert sub_data["payment_request_id"] == "88801"
+
+        # 4. Retailer 2 cannot see Retailer 1's transaction
+        r2_hist = await client.get("/api/v1/unisus/payment-requests", headers=r1b_headers)
+        assert r2_hist.status_code == 200
+        assert len(r2_hist.json()["items"]) == 0
+
+        # 5. Retailer 1 sees transaction with MDR snapshot
+        r1_hist = await client.get("/api/v1/unisus/payment-requests", headers=r1_headers)
+        assert r1_hist.status_code == 200
+        assert len(r1_hist.json()["items"]) == 1
+        assert r1_hist.json()["items"][0]["net_amount"] == 976.4
+        tx_id = r1_hist.json()["items"][0]["id"]
+
+        # 6. Webhook marks SUCCESS -> credits net_amount (976.4) to wallet (500 + 976.4 = 1476.4)
+        wh_res = await client.post(
+            "/api/v1/unisus/webhook",
+            json={
+                "event": "PAYMENT_REQUEST_STATUS",
+                "payment_request_id": "88801",
+                "reference_no": "UTR99887766",
+                "amount": 1000,
+                "status": "SUCCESS",
+                "admin_remark": "Settled by bank",
+            },
+        )
+        assert wh_res.status_code == 200
+
+        async with Session() as s:
+            wallet = (await s.execute(select(RetailerWalletModel).where(RetailerWalletModel.user_ref_id == 101))).scalar_one()
+            assert float(wallet.wallet_balance) == pytest.approx(1476.4)
+
+        # 7. Admin views filtered transactions & generates MDR statement
+        adm_tx = await client.get("/api/v1/unisus/admin/transactions?status=SUCCESS&reference_no=UTR99887766", headers=adm_headers)
+        assert adm_tx.status_code == 200
+        assert len(adm_tx.json()["items"]) == 1
+        assert adm_tx.json()["items"][0]["retailer_code"] == "N4Y-101"
+
+        stmt_res = await client.get(f"/api/v1/unisus/admin/transactions/{tx_id}/statement", headers=adm_headers)
+        assert stmt_res.status_code == 200
+        stmt = stmt_res.json()["statement"]
+        assert stmt["display_name"] == "Near4You"
+        assert stmt["gross_amount"] == 1000.0
+        assert stmt["total_charges"] == 23.6
+        assert stmt["net_settlement_amount"] == 976.4
