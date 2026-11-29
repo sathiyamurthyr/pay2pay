@@ -13,6 +13,7 @@ Implements:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import uuid
@@ -124,31 +125,41 @@ class BankDepositService:
     """Core business logic for Bank Deposit Slip & Credit Management."""
 
     _tables_ready: bool = False
+    _tables_lock: asyncio.Lock = asyncio.Lock()
 
     @classmethod
     async def ensure_tables(cls, db: AsyncSession) -> None:
         if cls._tables_ready:
             return
-        try:
-            await db.execute(select(CompanyDepositBankModel.company_deposit_bank_ref_id).limit(1))
-            await db.execute(select(DepositChargeConfigModel.deposit_charge_config_ref_id).limit(1))
-            await db.execute(select(BankDepositSlipModel.bank_deposit_slip_ref_id).limit(1))
-            await db.execute(select(BankDepositAuditLogModel.bank_deposit_audit_log_ref_id).limit(1))
-            cls._tables_ready = True
-        except Exception:
-            await db.rollback()
-            conn = await db.connection()
-            for model in (
-                CompanyDepositBankModel,
-                CompanyDepositBankHistoryModel,
-                DepositChargeConfigModel,
-                DepositChargeConfigHistoryModel,
-                BankDepositSlipModel,
-                BankDepositAuditLogModel,
-            ):
-                await conn.run_sync(lambda sync_conn, m=model: m.__table__.create(sync_conn, checkfirst=True))
-            await db.commit()
-            cls._tables_ready = True
+        async with cls._tables_lock:
+            if cls._tables_ready:
+                return
+            try:
+                await db.execute(select(CompanyDepositBankModel.company_deposit_bank_ref_id).limit(1))
+                await db.execute(select(DepositChargeConfigModel.deposit_charge_config_ref_id).limit(1))
+                await db.execute(select(BankDepositSlipModel.bank_deposit_slip_ref_id).limit(1))
+                await db.execute(select(BankDepositAuditLogModel.bank_deposit_audit_log_ref_id).limit(1))
+                cls._tables_ready = True
+            except Exception:
+                await db.rollback()
+                try:
+                    conn = await db.connection()
+                    for model in (
+                        CompanyDepositBankModel,
+                        CompanyDepositBankHistoryModel,
+                        DepositChargeConfigModel,
+                        DepositChargeConfigHistoryModel,
+                        BankDepositSlipModel,
+                        BankDepositAuditLogModel,
+                    ):
+                        await conn.run_sync(lambda sync_conn, m=model: m.__table__.create(sync_conn, checkfirst=True))
+                    await db.commit()
+                    cls._tables_ready = True
+                except Exception:
+                    await db.rollback()
+                    # Another gunicorn worker created the tables concurrently
+                    await db.execute(select(CompanyDepositBankModel.company_deposit_bank_ref_id).limit(1))
+                    cls._tables_ready = True
 
     @staticmethod
     async def _get_company_info(db: AsyncSession, company_ref_id: int) -> Tuple[str, uuid.UUID]:
