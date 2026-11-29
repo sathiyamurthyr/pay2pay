@@ -329,6 +329,18 @@ def test_qr_receipt_ocr_parser_extracts_and_marks_missing_not_detected():
     assert d["bank_name"] == "HDFC Bank"
     assert d["remarks"] == NOT_DETECTED
 
+    # Also verify standalone / misread currency symbol amount (common on GPay/PhonePe screenshots)
+    standalone_text = """
+    Paid to Near4You
+    500
+    Completed
+    29 Nov 2026, 10:15 PM
+    UPI transaction ID
+    433499887766
+    """
+    parsed2 = QrReceiptOcrService.parse_receipt_text(standalone_text, [("500", 90.0)], "pytesseract")
+    assert parsed2["ocr_data"]["amount"] == "500.00"
+
 
 @pytest.mark.asyncio
 async def test_receipt_ocr_upload_confirm_duplicate_isolation_and_admin_verify(near4you_qr_db, tmp_path, monkeypatch):

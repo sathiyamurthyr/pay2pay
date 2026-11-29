@@ -145,9 +145,15 @@ class QrReceiptOcrService:
             scale = 2
             img = img.resize((w * scale, h * scale), Image.Resampling.LANCZOS)
         gray = ImageOps.grayscale(img)
-        gray = ImageEnhance.Contrast(gray).enhance(1.5)
+        # Invert dark-mode screenshots (e.g. GPay/PhonePe dark theme) for Tesseract
+        hist = gray.histogram()
+        total_px = sum(hist) or 1
+        mean_luma = sum(i * c for i, c in enumerate(hist)) / total_px
+        if mean_luma < 115:
+            gray = ImageOps.invert(gray)
+        gray = ImageEnhance.Contrast(gray).enhance(1.6)
 
-        data = pytesseract.image_to_data(gray, output_type=pytesseract.Output.DICT)
+        data = pytesseract.image_to_data(gray, config="--psm 6", output_type=pytesseract.Output.DICT)
         words: List[Tuple[str, float]] = []
         lines_map: Dict[Tuple[int, int, int], List[str]] = {}
         n = len(data.get("text", []))
@@ -261,10 +267,11 @@ class QrReceiptOcrService:
                 fields["transaction_id"] = m.group(1).strip()
                 break
 
-        # 3. Amount (INR / Rs / ₹)
+        # 3. Amount (INR / Rs / ₹, misread currency glyphs, labelled, comma-grouped, or standalone amount line)
         amt_patterns = [
-            r"(?:₹|Rs\.?|INR)\s*([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)",
-            r"(?:Amount|Paid|Total)\s*[:\-]?\s*(?:₹|Rs\.?|INR)?\s*([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)",
+            r"(?:₹|Rs\.?|INR|[€£¥%?])\s*([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)",
+            r"(?:Amount|Paid(?:\s+to)?|Total|Debited|Credited|Sent|Received|Transfer\s*Amount|Txn\s*Amount)\s*[:\-]?\s*(?:\n\s*)?(?:₹|Rs\.?|INR|[€£¥%?])?\s*([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)",
+            r"\b([0-9]{1,2}(?:,[0-9]{2})+,[0-9]{3}(?:\.[0-9]{1,2})?|[0-9]{1,3},[0-9]{3}(?:\.[0-9]{1,2})?)\b",
         ]
         for pat in amt_patterns:
             m = re.search(pat, flat, re.IGNORECASE)
@@ -277,6 +284,24 @@ class QrReceiptOcrService:
                         break
                 except ValueError:
                     pass
+
+        if fields["amount"] == NOT_DETECTED:
+            # Standalone numeric line (e.g. GPay/PhonePe big amount when Tesseract drops ₹)
+            for ln in lines:
+                m_dec = re.match(r"^(?:[^\dA-Za-z]{1,2}\s*)?([1-9][0-9]{0,5}\.[0-9]{2})$", ln)
+                m_int = re.match(r"^(?:[^\dA-Za-z]{1,2}\s*)?([1-9][0-9]{1,5})$", ln)
+                cand = (m_dec or m_int).group(1) if (m_dec or m_int) else None
+                if not cand:
+                    continue
+                if cand in (fields["utr_number"], fields["transaction_id"]):
+                    continue
+                val = float(cand)
+                # Skip likely 4-digit years when integer
+                if m_int and 2000 <= val <= 2099:
+                    continue
+                if 1 <= val <= 5000000:
+                    fields["amount"] = f"{val:.2f}"
+                    break
 
         # 4. UPI ID (VPA)
         upi_matches = re.findall(r"\b([a-zA-Z0-9.\-_]{2,64}@[a-zA-Z0-9]{2,32})\b", flat)
