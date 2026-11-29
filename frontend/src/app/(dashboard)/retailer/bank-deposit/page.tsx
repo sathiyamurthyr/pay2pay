@@ -6,25 +6,25 @@ import {
   Alert,
   Box,
   Button,
-  Card,
-  CardContent,
   Chip,
   CircularProgress,
-  Dialog,
-  DialogActions,
-  DialogContent,
-  DialogTitle,
-  Divider,
   MenuItem,
   Stack,
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableRow,
   TextField,
   Typography,
 } from "@mui/material";
 import AccountBalanceRoundedIcon from "@mui/icons-material/AccountBalanceRounded";
-import ReceiptLongRoundedIcon from "@mui/icons-material/ReceiptLongRounded";
 import CloudUploadRoundedIcon from "@mui/icons-material/CloudUploadRounded";
 import HistoryRoundedIcon from "@mui/icons-material/HistoryRounded";
 import PrintRoundedIcon from "@mui/icons-material/PrintRounded";
+import VisibilityRoundedIcon from "@mui/icons-material/VisibilityRounded";
+import DownloadRoundedIcon from "@mui/icons-material/DownloadRounded";
 import apiClient from "@/lib/api";
 import { amountToIndianWords } from "@/utils/inr-words";
 import { BankDepositSlipRecord, DepositSlipPrintModal } from "@/components/bank-deposit/DepositSlipPrintModal";
@@ -39,147 +39,255 @@ interface EnabledBank {
   account_type: string;
 }
 
+interface RetailerContext {
+  company_name: string;
+  company_details: string;
+  retailer_code: string;
+  retailer_name: string;
+  owner_name: string;
+  registered_mobile: string;
+}
+
+const SOURCE_BANKS = [
+  "State Bank of India (SBI)",
+  "HDFC Bank",
+  "ICICI Bank",
+  "Axis Bank",
+  "Kotak Mahindra Bank",
+  "Punjab National Bank",
+  "Bank of Baroda",
+  "Canara Bank",
+  "Union Bank of India",
+  "IndusInd Bank",
+  "Yes Bank",
+  "IDFC First Bank",
+  "Other Bank",
+];
+
+const DENOM_NOTES = [500, 200, 100, 50, 20, 10] as const;
+
 const fmtINR = (v: number) =>
   `₹${Number(v || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
+const mapDisplayStatus = (s: string) => {
+  if (s === "CREDITED" || s === "APPROVED") return { label: "Approved", color: "success" as const };
+  if (s === "REJECTED") return { label: "Rejected", color: "error" as const };
+  return { label: "Pending", color: "warning" as const };
+};
+
 export default function RetailerBankDepositPage() {
   const [banks, setBanks] = useState<EnabledBank[]>([]);
-  const [loadingBanks, setLoadingBanks] = useState(true);
+  const [profileCtx, setProfileCtx] = useState<RetailerContext | null>(null);
+  const [recentSlips, setRecentSlips] = useState<BankDepositSlipRecord[]>([]);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
   const [form, setForm] = useState({
     company_deposit_bank_ref_id: "",
     txn_amount: "",
-    source_bank_name: "",
+    source_bank_name: "State Bank of India (SBI)",
+    custom_source_bank: "",
     depositor_name: "",
-    depositor_mobile: "",
-    deposit_mode: "NEFT",
+    deposit_mode: "CASH",
     cheque_or_utr_no: "",
     deposit_date: new Date().toISOString().slice(0, 10),
     retailer_remarks: "",
   });
 
-  const [chargePreview, setChargePreview] = useState<any | null>(null);
-  const [confirmOpen, setConfirmOpen] = useState(false);
-  const [confirmDraft, setConfirmDraft] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
+  const [denoms, setDenoms] = useState<Record<string, string>>({
+    "500": "",
+    "200": "",
+    "100": "",
+    "50": "",
+    "20": "",
+    "10": "",
+    coins: "",
+  });
 
-  const [generatedSlip, setGeneratedSlip] = useState<BankDepositSlipRecord | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [previewSlip, setPreviewSlip] = useState<BankDepositSlipRecord | null>(null);
   const [printOpen, setPrintOpen] = useState(false);
 
-  // Separate Bank Acknowledgement Upload State
+  // Proof of deposit upload state
   const [ackSlipId, setAckSlipId] = useState<string>("");
-  const [pendingSlips, setPendingSlips] = useState<BankDepositSlipRecord[]>([]);
   const [ackFile, setAckFile] = useState<File | null>(null);
-  const [ackForm, setAckForm] = useState({
-    utr_number: "",
-    deposited_amount: "",
-    deposit_date: new Date().toISOString().slice(0, 10),
-    deposit_mode: "NEFT",
-    remarks: "",
-  });
+  const [ackUtr, setAckUtr] = useState("");
+  const [ackRemarks, setAckRemarks] = useState("");
   const [uploadingAck, setUploadingAck] = useState(false);
 
-  const amountWords = useMemo(() => amountToIndianWords(form.txn_amount), [form.txn_amount]);
   const selectedBank = useMemo(
-    () => banks.find((b) => String(b.bank_ref_id) === String(form.company_deposit_bank_ref_id)),
+    () => banks.find((b) => String(b.bank_ref_id) === String(form.company_deposit_bank_ref_id)) || null,
     [banks, form.company_deposit_bank_ref_id]
   );
 
-  const loadInitial = useCallback(async () => {
-    setLoadingBanks(true);
+  const amountWords = useMemo(() => amountToIndianWords(form.txn_amount), [form.txn_amount]);
+
+  const cashTotal = useMemo(() => {
+    let total = 0;
+    for (const n of DENOM_NOTES) {
+      total += (Number(denoms[String(n)]) || 0) * n;
+    }
+    total += Number(denoms.coins) || 0;
+    return Math.round(total * 100) / 100;
+  }, [denoms]);
+
+  const cashMismatch = useMemo(() => {
+    if (form.deposit_mode !== "CASH") return false;
+    const amt = Number(form.txn_amount) || 0;
+    return amt > 0 && Math.abs(cashTotal - amt) > 0.01;
+  }, [form.deposit_mode, form.txn_amount, cashTotal]);
+
+  const effectiveSourceBank =
+    form.source_bank_name === "Other Bank" ? form.custom_source_bank.trim() : form.source_bank_name;
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
     try {
-      const [bankRes, histRes] = await Promise.all([
+      const [bankRes, ctxRes, histRes] = await Promise.all([
         apiClient.get("/retailer/bank-deposits/banks"),
-        apiClient.get("/retailer/bank-deposits", { params: { page: 1, limit: 25 } }),
+        apiClient.get("/retailer/bank-deposits/profile-context"),
+        apiClient.get("/retailer/bank-deposits", { params: { page: 1, limit: 10 } }),
       ]);
-      const bankList = bankRes.data?.banks || [];
+      const bankList: EnabledBank[] = bankRes.data?.banks || [];
       setBanks(bankList);
-      if (bankList.length > 0 && !form.company_deposit_bank_ref_id) {
-        setForm((prev) => ({ ...prev, company_deposit_bank_ref_id: String(bankList[0].bank_ref_id) }));
+      if (bankList.length > 0) {
+        setForm((prev) => ({
+          ...prev,
+          company_deposit_bank_ref_id: prev.company_deposit_bank_ref_id || String(bankList[0].bank_ref_id),
+        }));
       }
-      const slips: BankDepositSlipRecord[] = histRes.data?.items || [];
-      const uploadable = slips.filter((s) => s.txn_status !== "CREDITED" && s.txn_status !== "APPROVED" && s.txn_status !== "REJECTED");
-      setPendingSlips(uploadable);
-      if (uploadable.length > 0 && !ackSlipId) {
-        const first = uploadable[0];
-        setAckSlipId(String(first.slip_ref_id));
-        setAckForm({
-          utr_number: first.utr_number || first.cheque_or_utr_no || "",
-          deposited_amount: String(first.txn_amount),
-          deposit_date: first.deposit_date || new Date().toISOString().slice(0, 10),
-          deposit_mode: first.deposit_mode || "NEFT",
-          remarks: first.retailer_remarks || "",
-        });
+      if (ctxRes.data) {
+        setProfileCtx(ctxRes.data);
+        setForm((prev) => ({
+          ...prev,
+          depositor_name: prev.depositor_name || ctxRes.data.owner_name || ctxRes.data.retailer_name || "",
+        }));
+      }
+      const items: BankDepositSlipRecord[] = histRes.data?.items || [];
+      setRecentSlips(items);
+      const pendingUpload = items.filter((s) => s.txn_status !== "CREDITED" && s.txn_status !== "APPROVED" && s.txn_status !== "REJECTED");
+      if (pendingUpload.length > 0 && !ackSlipId) {
+        setAckSlipId(String(pendingUpload[0].slip_ref_id));
+        setAckUtr(pendingUpload[0].utr_number || pendingUpload[0].cheque_or_utr_no || "");
       }
     } catch (err: any) {
-      setError(err?.response?.data?.detail || "Failed to load enabled company bank accounts.");
+      setError(err?.response?.data?.detail || "Failed to load bank deposit configuration.");
     } finally {
-      setLoadingBanks(false);
+      setLoading(false);
     }
-  }, [ackSlipId, form.company_deposit_bank_ref_id]);
+  }, [ackSlipId]);
 
   useEffect(() => {
-    loadInitial();
-  }, [loadInitial]);
+    loadData();
+  }, [loadData]);
 
-  useEffect(() => {
-    const amt = Number(form.txn_amount);
-    if (!amt || amt <= 0) {
-      setChargePreview(null);
+  const buildPreviewSlip = (): BankDepositSlipRecord | null => {
+    if (!selectedBank || !profileCtx) return null;
+    const amt = Number(form.txn_amount) || 0;
+    return {
+      slip_ref_id: 0,
+      deposit_ref_no: "PREVIEW-DRAFT",
+      company_name: profileCtx.company_name,
+      retailer_code: profileCtx.retailer_code,
+      retailer_business_name: profileCtx.retailer_name,
+      dest_bank_name: selectedBank.bank_name,
+      dest_account_holder: selectedBank.account_holder_name,
+      dest_account_number: selectedBank.account_number,
+      dest_ifsc_code: selectedBank.ifsc_code,
+      dest_branch_name: selectedBank.branch_name,
+      dest_account_type: selectedBank.account_type,
+      source_bank_name: effectiveSourceBank || "—",
+      depositor_name: form.depositor_name || profileCtx.owner_name,
+      depositor_mobile: profileCtx.registered_mobile,
+      deposit_mode: form.deposit_mode,
+      cheque_or_utr_no: form.cheque_or_utr_no || null,
+      utr_number: form.cheque_or_utr_no || null,
+      cash_denominations:
+        form.deposit_mode === "CASH"
+          ? {
+              "500": Number(denoms["500"]) || 0,
+              "200": Number(denoms["200"]) || 0,
+              "100": Number(denoms["100"]) || 0,
+              "50": Number(denoms["50"]) || 0,
+              "20": Number(denoms["20"]) || 0,
+              "10": Number(denoms["10"]) || 0,
+              coins: Number(denoms.coins) || 0,
+              grand_total: cashTotal,
+            }
+          : null,
+      txn_amount: amt,
+      amount_in_words: amountWords,
+      processing_charge: 0,
+      gst_amount: 0,
+      total_debit_charges: 0,
+      net_credit_amount: amt,
+      deposit_date: form.deposit_date,
+      retailer_remarks: form.retailer_remarks || null,
+      txn_status: "PREVIEW",
+    };
+  };
+
+  const handlePreview = () => {
+    const p = buildPreviewSlip();
+    if (!p || p.txn_amount <= 0) {
+      setError("Please select a bank and enter a valid deposit amount before previewing.");
       return;
     }
-    const timer = setTimeout(async () => {
-      try {
-        const res = await apiClient.get("/retailer/bank-deposits/charge-preview", { params: { amount: amt } });
-        setChargePreview(res.data);
-      } catch {
-        setChargePreview(null);
-      }
-    }, 250);
-    return () => clearTimeout(timer);
-  }, [form.txn_amount]);
-
-  const handleOpenConfirm = (asDraft: boolean) => {
-    if (!form.company_deposit_bank_ref_id || !form.txn_amount || Number(form.txn_amount) <= 0 || !form.source_bank_name || !form.depositor_name) {
-      setError("Please select a deposit bank and fill amount, source bank, and depositor name.");
-      return;
-    }
-    setConfirmDraft(asDraft);
-    setConfirmOpen(true);
+    setPreviewSlip(p);
+    setPrintOpen(true);
   };
 
   const handleGenerateSlip = async () => {
+    if (!selectedBank) {
+      setError("Please select an enabled company bank account.");
+      return;
+    }
+    const amt = Number(form.txn_amount);
+    if (!amt || amt <= 0) {
+      setError("Please enter a valid deposit amount.");
+      return;
+    }
+    if (form.deposit_mode === "CASH" && Math.abs(cashTotal - amt) > 0.01) {
+      setError(`Cash denomination total (${fmtINR(cashTotal)}) must match Deposit Amount (${fmtINR(amt)}).`);
+      return;
+    }
+    if (!effectiveSourceBank) {
+      setError("Please select or enter the source bank.");
+      return;
+    }
     setSubmitting(true);
     setError(null);
     try {
-      const res = await apiClient.post("/retailer/bank-deposits", {
-        company_deposit_bank_ref_id: Number(form.company_deposit_bank_ref_id),
-        txn_amount: Number(form.txn_amount),
-        source_bank_name: form.source_bank_name,
-        depositor_name: form.depositor_name,
-        depositor_mobile: form.depositor_mobile || undefined,
+      const payload: any = {
+        company_deposit_bank_ref_id: selectedBank.bank_ref_id,
+        txn_amount: amt,
+        source_bank_name: effectiveSourceBank,
+        depositor_name: form.depositor_name || profileCtx?.owner_name,
         deposit_mode: form.deposit_mode,
         cheque_or_utr_no: form.cheque_or_utr_no || undefined,
         deposit_date: form.deposit_date,
         retailer_remarks: form.retailer_remarks || undefined,
-        is_draft: confirmDraft,
-      });
+      };
+      if (form.deposit_mode === "CASH") {
+        payload.cash_denominations = {
+          "500": Number(denoms["500"]) || 0,
+          "200": Number(denoms["200"]) || 0,
+          "100": Number(denoms["100"]) || 0,
+          "50": Number(denoms["50"]) || 0,
+          "20": Number(denoms["20"]) || 0,
+          "10": Number(denoms["10"]) || 0,
+          coins: Number(denoms.coins) || 0,
+        };
+      }
+      const res = await apiClient.post("/retailer/bank-deposits", payload);
       const slip: BankDepositSlipRecord = res.data?.deposit;
-      setGeneratedSlip(slip);
+      setPreviewSlip(slip);
+      setPrintOpen(true);
       setAckSlipId(String(slip.slip_ref_id));
-      setAckForm({
-        utr_number: slip.utr_number || slip.cheque_or_utr_no || "",
-        deposited_amount: String(slip.txn_amount),
-        deposit_date: slip.deposit_date,
-        deposit_mode: slip.deposit_mode,
-        remarks: slip.retailer_remarks || "",
-      });
-      setConfirmOpen(false);
-      setSuccess(confirmDraft ? `Draft ${slip.deposit_ref_no} saved.` : `Deposit Slip ${slip.deposit_ref_no} generated! Print it before depositing, then upload the bank acknowledgement below.`);
-      if (!confirmDraft) setPrintOpen(true);
-      await loadInitial();
+      setAckUtr(slip.utr_number || slip.cheque_or_utr_no || "");
+      setSuccess(`Deposit Slip ${slip.deposit_ref_no} generated! Print it and upload the bank-stamped receipt below after depositing.`);
+      await loadData();
     } catch (err: any) {
       setError(err?.response?.data?.detail || "Failed to generate deposit slip.");
     } finally {
@@ -187,13 +295,9 @@ export default function RetailerBankDepositPage() {
     }
   };
 
-  const handleUploadAck = async () => {
-    if (!ackSlipId) {
-      setError("Please select a generated deposit reference number first.");
-      return;
-    }
-    if (!ackFile) {
-      setError("Please choose the bank acknowledgement receipt (PDF, JPG, or PNG).");
+  const handleUploadProof = async () => {
+    if (!ackSlipId || !ackFile) {
+      setError("Please select a generated deposit reference and upload the bank-stamped receipt (PDF/JPG/PNG).");
       return;
     }
     setUploadingAck(true);
@@ -201,272 +305,432 @@ export default function RetailerBankDepositPage() {
     try {
       const fd = new FormData();
       fd.append("file", ackFile);
-      if (ackForm.utr_number) fd.append("utr_number", ackForm.utr_number);
-      if (ackForm.deposit_date) fd.append("deposit_date", ackForm.deposit_date);
-      if (ackForm.deposit_mode) fd.append("deposit_mode", ackForm.deposit_mode);
-      if (ackForm.deposited_amount) fd.append("deposited_amount", ackForm.deposited_amount);
-      if (ackForm.remarks) fd.append("remarks", ackForm.remarks);
-
+      if (ackUtr) fd.append("utr_number", ackUtr);
+      if (ackRemarks) fd.append("remarks", ackRemarks);
       const res = await apiClient.post(`/retailer/bank-deposits/${ackSlipId}/upload-ack`, fd, {
         headers: { "Content-Type": "multipart/form-data" },
       });
-      setSuccess(`Bank acknowledgement uploaded for ${res.data?.deposit?.deposit_ref_no} and submitted for Admin verification!`);
+      setSuccess(`Bank-stamped receipt uploaded for ${res.data?.deposit?.deposit_ref_no}. Status: Pending Admin Verification.`);
       setAckFile(null);
-      await loadInitial();
+      await loadData();
     } catch (err: any) {
-      setError(err?.response?.data?.detail || "Failed to upload bank acknowledgement.");
+      setError(err?.response?.data?.detail || "Failed to upload receipt.");
     } finally {
       setUploadingAck(false);
     }
   };
 
+  const acctDigits = (selectedBank?.account_number || "").split("");
+
   return (
     <Box sx={{ p: { xs: 1.5, md: 2.5 }, maxWidth: 1320, mx: "auto" }}>
-      <Stack direction={{ xs: "column", sm: "row" }} justifyContent="space-between" alignItems={{ sm: "center" }} spacing={1.5} sx={{ mb: 2.5 }}>
-        <Stack direction="row" spacing={1.5} alignItems="center">
-          <AccountBalanceRoundedIcon sx={{ fontSize: 32, color: "primary.main" }} />
+      <Stack direction={{ xs: "column", sm: "row" }} justifyContent="space-between" alignItems={{ sm: "center" }} spacing={1.5} sx={{ mb: 2 }}>
+        <Stack direction="row" spacing={1.25} alignItems="center">
+          <AccountBalanceRoundedIcon sx={{ fontSize: 30, color: "#1E3A8A" }} />
           <Box>
-            <Typography variant="h5" fontWeight={800}>Bank Account Deposit</Typography>
-            <Typography variant="body2" color="text.secondary">
-              Generate a printable bank deposit instruction slip, deposit funds, and upload your bank acknowledgement receipt.
+            <Typography variant="h5" fontWeight={800} color="#0F172A">
+              Bank Account Deposit Slip
+            </Typography>
+            <Typography variant="caption" color="text.secondary">
+              Traditional Bank Pay-In Declaration Slip • Generate, Print/PDF, and Upload Bank-Stamped Proof of Deposit
             </Typography>
           </Box>
         </Stack>
         <Button component={Link} href="/retailer/bank-deposit/history" variant="outlined" startIcon={<HistoryRoundedIcon />} sx={{ borderRadius: 2, fontWeight: 700 }}>
-          Deposit History
+          Full Deposit History
         </Button>
       </Stack>
 
       {error && <Alert severity="error" onClose={() => setError(null)} sx={{ mb: 2 }}>{error}</Alert>}
       {success && <Alert severity="success" onClose={() => setSuccess(null)} sx={{ mb: 2 }}>{success}</Alert>}
 
-      <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", lg: "1.2fr 1fr" }, gap: 2.5 }}>
-        {/* Left: Generate Deposit Slip */}
-        <Card sx={{ borderRadius: 3, boxShadow: "0 4px 20px rgba(15,23,42,0.06)" }}>
-          <CardContent>
-            <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 2 }}>
-              <ReceiptLongRoundedIcon color="primary" />
-              <Typography variant="h6" fontWeight={800}>1. Generate Bank Deposit Slip</Typography>
-            </Stack>
+      {loading ? (
+        <Box sx={{ py: 6, textAlign: "center" }}><CircularProgress /></Box>
+      ) : banks.length === 0 ? (
+        <Alert severity="info">No enabled company bank accounts are configured. Please contact Admin.</Alert>
+      ) : (
+        /* ── TRADITIONAL LIGHT-BLUE BANK DEPOSIT SLIP FORM ── */
+        <Box
+          sx={{
+            border: "2px solid #1E3A8A",
+            borderRadius: 1.5,
+            bgcolor: "#EFF6FF",
+            overflow: "hidden",
+            boxShadow: "0 8px 28px rgba(30, 58, 138, 0.12)",
+            mb: 3,
+          }}
+        >
+          {/* Dark-Blue Bank Form Header */}
+          <Box
+            sx={{
+              bgcolor: "#1E3A8A",
+              color: "#FFFFFF",
+              px: 2.5,
+              py: 1.5,
+              display: "flex",
+              flexWrap: "wrap",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: 1.5,
+            }}
+          >
+            <Box>
+              <Typography variant="h6" fontWeight={800} letterSpacing="0.4px">
+                {selectedBank?.bank_name || "BANK DEPOSIT SLIP"} — PAY-IN / DEPOSIT DECLARATION
+              </Typography>
+              <Typography variant="caption" sx={{ opacity: 0.9 }}>
+                Branch: {selectedBank?.branch_name || "Main Branch"} | Company: {profileCtx?.company_name} ({profileCtx?.company_details})
+              </Typography>
+            </Box>
+            <Chip
+              label="DEPOSIT DECLARATION SLIP"
+              size="small"
+              sx={{ bgcolor: "rgba(255,255,255,0.18)", color: "#FFF", fontWeight: 800, fontSize: "11px" }}
+            />
+          </Box>
 
-            {loadingBanks ? (
-              <Box sx={{ py: 4, textAlign: "center" }}><CircularProgress size={28} /></Box>
-            ) : banks.length === 0 ? (
-              <Alert severity="info">No enabled company bank accounts are currently available. Please contact Admin.</Alert>
-            ) : (
-              <Stack spacing={2}>
-                <TextField
-                  select
-                  label="Select Company Deposit Bank"
-                  size="small"
-                  required
-                  fullWidth
-                  value={form.company_deposit_bank_ref_id}
-                  onChange={(e) => setForm({ ...form, company_deposit_bank_ref_id: e.target.value })}
-                >
-                  {banks.map((b) => (
-                    <MenuItem key={b.bank_ref_id} value={String(b.bank_ref_id)}>
-                      {b.bank_name} — {b.account_number} ({b.ifsc_code})
-                    </MenuItem>
-                  ))}
-                </TextField>
-
-                {selectedBank && (
-                  <Box sx={{ p: 1.5, borderRadius: 2, bgcolor: "#F8FAFC", border: "1px solid #E2E8F0", fontSize: "12.5px" }}>
-                    <Typography variant="caption" fontWeight={800} color="primary">DESTINATION ACCOUNT DETAILS</Typography>
-                    <Typography variant="body2" fontWeight={700}>{selectedBank.account_holder_name}</Typography>
-                    <Typography variant="caption" color="text.secondary">
-                      A/C: {selectedBank.account_number} • IFSC: {selectedBank.ifsc_code} • {selectedBank.branch_name || "Main Branch"} ({selectedBank.account_type})
-                    </Typography>
-                  </Box>
-                )}
-
-                <Box>
-                  <TextField
-                    label="Deposit Amount (₹)"
-                    type="number"
-                    size="small"
-                    required
-                    fullWidth
-                    value={form.txn_amount}
-                    onChange={(e) => setForm({ ...form, txn_amount: e.target.value })}
-                  />
-                  <Typography variant="caption" sx={{ display: "block", mt: 0.5, fontWeight: 700, color: "primary.main" }}>
-                    In Words: {amountWords}
-                  </Typography>
-                </Box>
-
-                {chargePreview && (
-                  <Box sx={{ p: 1.5, borderRadius: 2, bgcolor: "#EFF6FF", border: "1px solid #BFDBFE" }}>
-                    <Typography variant="caption" fontWeight={800} color="primary.dark">ESTIMATED CREDIT BREAKDOWN (PER ADMIN CONFIG)</Typography>
-                    <Stack direction="row" justifyContent="space-between" sx={{ mt: 0.5 }}>
-                      <Typography variant="caption">Processing + GST Charges</Typography>
-                      <Typography variant="caption" fontWeight={700}>{fmtINR(chargePreview.total_debit_charges)}</Typography>
-                    </Stack>
-                    <Stack direction="row" justifyContent="space-between">
-                      <Typography variant="body2" fontWeight={700}>Estimated Net Wallet Credit</Typography>
-                      <Typography variant="body2" fontWeight={800} color="success.main">{fmtINR(chargePreview.net_credit_amount)}</Typography>
-                    </Stack>
-                  </Box>
-                )}
-
-                <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5}>
-                  <TextField label="Source Bank Name" required size="small" fullWidth value={form.source_bank_name} onChange={(e) => setForm({ ...form, source_bank_name: e.target.value })} />
-                  <TextField label="Depositor Name" required size="small" fullWidth value={form.depositor_name} onChange={(e) => setForm({ ...form, depositor_name: e.target.value })} />
-                </Stack>
-
-                <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5}>
-                  <TextField select label="Deposit Mode" size="small" fullWidth value={form.deposit_mode} onChange={(e) => setForm({ ...form, deposit_mode: e.target.value })}>
-                    <MenuItem value="NEFT">NEFT</MenuItem>
-                    <MenuItem value="RTGS">RTGS</MenuItem>
-                    <MenuItem value="IMPS">IMPS</MenuItem>
-                    <MenuItem value="CASH">CASH</MenuItem>
-                    <MenuItem value="CHEQUE">CHEQUE</MenuItem>
-                  </TextField>
-                  <TextField label="Deposit Date" type="date" size="small" fullWidth InputLabelProps={{ shrink: true }} value={form.deposit_date} onChange={(e) => setForm({ ...form, deposit_date: e.target.value })} />
-                </Stack>
-
-                <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5}>
-                  <TextField label="Cheque / UTR / Ref No. (Optional)" size="small" fullWidth value={form.cheque_or_utr_no} onChange={(e) => setForm({ ...form, cheque_or_utr_no: e.target.value })} />
-                  <TextField label="Depositor Mobile" size="small" fullWidth value={form.depositor_mobile} onChange={(e) => setForm({ ...form, depositor_mobile: e.target.value })} />
-                </Stack>
-
-                <TextField label="Remarks" size="small" multiline rows={2} fullWidth value={form.retailer_remarks} onChange={(e) => setForm({ ...form, retailer_remarks: e.target.value })} />
-
-                <Stack direction="row" spacing={1.5} flexWrap="wrap">
-                  <Button variant="outlined" onClick={() => handleOpenConfirm(true)} sx={{ borderRadius: 2, fontWeight: 700 }}>
-                    Save Draft
-                  </Button>
-                  <Button variant="contained" onClick={() => handleOpenConfirm(false)} startIcon={<PrintRoundedIcon />} sx={{ borderRadius: 2, fontWeight: 700 }}>
-                    Generate Deposit Slip
-                  </Button>
-                  {generatedSlip && (
-                    <Button variant="text" onClick={() => setPrintOpen(true)}>
-                      Re-open Last Slip ({generatedSlip.deposit_ref_no})
-                    </Button>
-                  )}
-                </Stack>
-              </Stack>
-            )}
-          </CardContent>
-        </Card>
-
-        {/* Right: Separate Bank Acknowledgement Upload */}
-        <Card sx={{ borderRadius: 3, boxShadow: "0 4px 20px rgba(15,23,42,0.06)" }}>
-          <CardContent>
-            <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1.5 }}>
-              <CloudUploadRoundedIcon color="secondary" />
-              <Typography variant="h6" fontWeight={800}>2. Upload Bank Acknowledgement Slip</Typography>
-            </Stack>
-            <Alert severity="info" sx={{ mb: 2, fontSize: "12px" }}>
-              Upload the official bank receipt/acknowledgement after completing your deposit. Wallet credit occurs only after Admin verification.
-            </Alert>
-
-            <Stack spacing={2}>
+          {/* Auto-Populated Read-Only Retailer & Company Strip */}
+          <Box
+            sx={{
+              display: "grid",
+              gridTemplateColumns: { xs: "1fr", sm: "repeat(4, 1fr)" },
+              borderBottom: "1.5px solid #1E3A8A",
+              bgcolor: "#DBEAFE",
+            }}
+          >
+            <Box sx={{ p: 1.25, borderRight: { sm: "1px solid #93C5FD" } }}>
+              <Typography variant="caption" fontWeight={800} color="#1E3A8A">RETAILER NAME (AUTO)</Typography>
+              <Typography variant="body2" fontWeight={700}>{profileCtx?.retailer_name} ({profileCtx?.retailer_code})</Typography>
+            </Box>
+            <Box sx={{ p: 1.25, borderRight: { sm: "1px solid #93C5FD" } }}>
+              <Typography variant="caption" fontWeight={800} color="#1E3A8A">COMPANY NAME (AUTO)</Typography>
+              <Typography variant="body2" fontWeight={700}>{profileCtx?.company_name}</Typography>
+            </Box>
+            <Box sx={{ p: 1.25, borderRight: { sm: "1px solid #93C5FD" } }}>
+              <Typography variant="caption" fontWeight={800} color="#1E3A8A">REGISTERED MOBILE (AUTO)</Typography>
+              <Typography variant="body2" fontWeight={700}>{profileCtx?.registered_mobile || "—"}</Typography>
+            </Box>
+            <Box sx={{ p: 1.25 }}>
+              <Typography variant="caption" fontWeight={800} color="#1E3A8A">DEPOSIT DATE</Typography>
               <TextField
-                select
-                label="Select Deposit Reference Number"
+                type="date"
                 size="small"
                 fullWidth
-                value={ackSlipId}
-                onChange={(e) => {
-                  const id = e.target.value;
-                  setAckSlipId(id);
-                  const found = pendingSlips.find((s) => String(s.slip_ref_id) === id);
-                  if (found) {
-                    setAckForm({
-                      utr_number: found.utr_number || found.cheque_or_utr_no || "",
-                      deposited_amount: String(found.txn_amount),
-                      deposit_date: found.deposit_date,
-                      deposit_mode: found.deposit_mode,
-                      remarks: found.retailer_remarks || "",
-                    });
-                  }
-                }}
+                value={form.deposit_date}
+                onChange={(e) => setForm({ ...form, deposit_date: e.target.value })}
+                sx={{ bgcolor: "#FFFFFF", mt: 0.25 }}
+              />
+            </Box>
+          </Box>
+
+          {/* Structured Two-Column Bank Slip Body */}
+          <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", lg: "1fr 1.1fr" } }}>
+            {/* Left Section: Destination Bank & Deposit Details */}
+            <Box sx={{ p: 2, borderRight: { lg: "1.5px dashed #1E3A8A" }, borderBottom: { xs: "1.5px dashed #1E3A8A", lg: "none" } }}>
+              <Typography variant="subtitle2" fontWeight={800} color="#1E3A8A" sx={{ mb: 1 }}>
+                1. CREDIT TO COMPANY BANK ACCOUNT (ENABLED ONLY)
+              </Typography>
+              <TextField
+                select
+                label="Select Enabled Company Bank Account"
+                size="small"
+                fullWidth
+                value={form.company_deposit_bank_ref_id}
+                onChange={(e) => setForm({ ...form, company_deposit_bank_ref_id: e.target.value })}
+                sx={{ bgcolor: "#FFFFFF", mb: 1.5 }}
               >
-                {pendingSlips.map((s) => (
-                  <MenuItem key={s.slip_ref_id} value={String(s.slip_ref_id)}>
-                    {s.deposit_ref_no} — {fmtINR(s.txn_amount)} ({s.txn_status.replace(/_/g, " ")})
+                {banks.map((b) => (
+                  <MenuItem key={b.bank_ref_id} value={String(b.bank_ref_id)}>
+                    {b.bank_name} — {b.branch_name || "Main"} — {b.account_number}
                   </MenuItem>
                 ))}
               </TextField>
 
-              <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5}>
-                <TextField label="Deposited Amount (₹)" type="number" size="small" fullWidth value={ackForm.deposited_amount} onChange={(e) => setAckForm({ ...ackForm, deposited_amount: e.target.value })} />
-                <TextField label="Deposit Date" type="date" size="small" fullWidth InputLabelProps={{ shrink: true }} value={ackForm.deposit_date} onChange={(e) => setAckForm({ ...ackForm, deposit_date: e.target.value })} />
-              </Stack>
-
-              <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5}>
-                <TextField select label="Payment Mode" size="small" fullWidth value={ackForm.deposit_mode} onChange={(e) => setAckForm({ ...ackForm, deposit_mode: e.target.value })}>
-                  <MenuItem value="NEFT">NEFT</MenuItem>
-                  <MenuItem value="RTGS">RTGS</MenuItem>
-                  <MenuItem value="IMPS">IMPS</MenuItem>
-                  <MenuItem value="CASH">CASH</MenuItem>
-                  <MenuItem value="CHEQUE">CHEQUE</MenuItem>
-                </TextField>
-                <TextField label="UTR / Transaction Reference No." size="small" fullWidth value={ackForm.utr_number} onChange={(e) => setAckForm({ ...ackForm, utr_number: e.target.value })} />
-              </Stack>
-
-              <Box sx={{ border: "1.5px dashed #94A3B8", borderRadius: 2, p: 2, textAlign: "center", bgcolor: "#F8FAFC" }}>
-                <input
-                  id="ack-slip-file-input"
-                  type="file"
-                  accept=".pdf,.jpg,.jpeg,.png"
-                  style={{ display: "none" }}
-                  onChange={(e) => setAckFile(e.target.files?.[0] || null)}
-                />
-                <label htmlFor="ack-slip-file-input">
-                  <Button component="span" variant="outlined" startIcon={<CloudUploadRoundedIcon />}>
-                    {ackFile ? ackFile.name : "Choose Bank Receipt (PDF, JPG, PNG)"}
-                  </Button>
-                </label>
-                {ackFile && (
-                  <Box sx={{ mt: 1 }}>
-                    <Chip label={`${(ackFile.size / 1024).toFixed(1)} KB`} size="small" color="primary" />
+              {selectedBank && (
+                <Box sx={{ border: "1px solid #64748B", bgcolor: "#FFFFFF", p: 1.25, mb: 1.75 }}>
+                  <Typography variant="caption" fontWeight={800} color="#475569">ACCOUNT NUMBER ({selectedBank.account_type})</Typography>
+                  <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.4, my: 0.5 }}>
+                    {acctDigits.map((d, i) => (
+                      <Box key={i} sx={{ width: 22, height: 26, border: "1px solid #1E3A8A", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: "monospace", fontWeight: 800, bgcolor: "#EFF6FF" }}>
+                        {d}
+                      </Box>
+                    ))}
                   </Box>
+                  <Typography variant="caption" display="block"><strong>Account Holder:</strong> {selectedBank.account_holder_name}</Typography>
+                  <Typography variant="caption" display="block"><strong>IFSC:</strong> {selectedBank.ifsc_code} &nbsp;|&nbsp; <strong>Branch:</strong> {selectedBank.branch_name || "Main Branch"}</Typography>
+                </Box>
+              )}
+
+              <Typography variant="subtitle2" fontWeight={800} color="#1E3A8A" sx={{ mb: 1 }}>
+                2. SOURCE BANK &amp; DEPOSIT PARTICULARS
+              </Typography>
+              <Stack spacing={1.5}>
+                <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5}>
+                  <TextField
+                    select
+                    label="Deposit Type"
+                    size="small"
+                    fullWidth
+                    value={form.deposit_mode}
+                    onChange={(e) => setForm({ ...form, deposit_mode: e.target.value })}
+                    sx={{ bgcolor: "#FFFFFF" }}
+                  >
+                    <MenuItem value="CASH">Cash</MenuItem>
+                    <MenuItem value="CHEQUE">Cheque</MenuItem>
+                    <MenuItem value="DD">DD (Demand Draft)</MenuItem>
+                    <MenuItem value="NEFT">NEFT</MenuItem>
+                    <MenuItem value="RTGS">RTGS</MenuItem>
+                    <MenuItem value="IMPS">IMPS</MenuItem>
+                  </TextField>
+                  <TextField
+                    select
+                    label="Source Bank"
+                    size="small"
+                    fullWidth
+                    value={form.source_bank_name}
+                    onChange={(e) => setForm({ ...form, source_bank_name: e.target.value })}
+                    sx={{ bgcolor: "#FFFFFF" }}
+                  >
+                    {SOURCE_BANKS.map((sb) => (
+                      <MenuItem key={sb} value={sb}>{sb}</MenuItem>
+                    ))}
+                  </TextField>
+                </Stack>
+
+                {form.source_bank_name === "Other Bank" && (
+                  <TextField
+                    label="Enter Source Bank Name"
+                    size="small"
+                    fullWidth
+                    value={form.custom_source_bank}
+                    onChange={(e) => setForm({ ...form, custom_source_bank: e.target.value })}
+                    sx={{ bgcolor: "#FFFFFF" }}
+                  />
                 )}
+
+                <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5}>
+                  <TextField
+                    label={form.deposit_mode === "CHEQUE" ? "Cheque Number" : form.deposit_mode === "DD" ? "DD Number" : "Cheque / DD / Transaction Ref"}
+                    size="small"
+                    fullWidth
+                    value={form.cheque_or_utr_no}
+                    onChange={(e) => setForm({ ...form, cheque_or_utr_no: e.target.value })}
+                    sx={{ bgcolor: "#FFFFFF" }}
+                  />
+                  <TextField
+                    label="Depositor Name"
+                    size="small"
+                    fullWidth
+                    value={form.depositor_name}
+                    onChange={(e) => setForm({ ...form, depositor_name: e.target.value })}
+                    sx={{ bgcolor: "#FFFFFF" }}
+                  />
+                </Stack>
+
+                <TextField
+                  label="Remarks"
+                  size="small"
+                  fullWidth
+                  value={form.retailer_remarks}
+                  onChange={(e) => setForm({ ...form, retailer_remarks: e.target.value })}
+                  sx={{ bgcolor: "#FFFFFF" }}
+                />
+              </Stack>
+            </Box>
+
+            {/* Right Section: Deposit Amount, Words, and Cash Denomination Table */}
+            <Box sx={{ p: 2 }}>
+              <Typography variant="subtitle2" fontWeight={800} color="#1E3A8A" sx={{ mb: 1 }}>
+                3. DEPOSIT AMOUNT &amp; {form.deposit_mode === "CASH" ? "CASH DENOMINATION" : "TRANSFER SUMMARY"}
+              </Typography>
+
+              <Box sx={{ border: "1px solid #64748B", bgcolor: "#FFFFFF", p: 1.5, mb: 1.5 }}>
+                <TextField
+                  label="Deposit Amount (₹ INR)"
+                  type="number"
+                  size="small"
+                  required
+                  fullWidth
+                  value={form.txn_amount}
+                  onChange={(e) => setForm({ ...form, txn_amount: e.target.value })}
+                />
+                <Typography variant="caption" sx={{ display: "block", mt: 0.75, fontWeight: 800, color: "#1E3A8A" }}>
+                  Amount in Words: {amountWords}
+                </Typography>
               </Box>
 
-              <TextField label="Remarks" size="small" multiline rows={2} fullWidth value={ackForm.remarks} onChange={(e) => setAckForm({ ...ackForm, remarks: e.target.value })} />
+              {form.deposit_mode === "CASH" && (
+                <Box sx={{ mb: 1.5 }}>
+                  <TableContainer sx={{ border: "1px solid #475569", bgcolor: "#FFFFFF" }}>
+                    <Table size="small">
+                      <TableHead sx={{ bgcolor: "#DBEAFE" }}>
+                        <TableRow>
+                          <TableCell sx={{ fontWeight: 800, py: 0.6 }}>Denomination</TableCell>
+                          <TableCell sx={{ fontWeight: 800, py: 0.6 }} align="center">Quantity</TableCell>
+                          <TableCell sx={{ fontWeight: 800, py: 0.6 }} align="right">Amount (₹)</TableCell>
+                        </TableRow>
+                      </TableHead>
+                      <TableBody>
+                        {DENOM_NOTES.map((note) => {
+                          const qty = Number(denoms[String(note)]) || 0;
+                          return (
+                            <TableRow key={note}>
+                              <TableCell sx={{ fontWeight: 700, py: 0.4 }}>₹ {note} ×</TableCell>
+                              <TableCell align="center" sx={{ py: 0.4, width: 120 }}>
+                                <TextField
+                                  type="number"
+                                  size="small"
+                                  inputProps={{ min: 0, style: { textAlign: "center", padding: "3px 6px" } }}
+                                  value={denoms[String(note)]}
+                                  onChange={(e) => setDenoms({ ...denoms, [String(note)]: e.target.value })}
+                                />
+                              </TableCell>
+                              <TableCell align="right" sx={{ fontFamily: "monospace", fontWeight: 700, py: 0.4 }}>
+                                {(qty * note).toLocaleString("en-IN")}
+                              </TableCell>
+                            </TableRow>
+                          );
+                        })}
+                        <TableRow>
+                          <TableCell sx={{ fontWeight: 700, py: 0.4 }}>Coins (₹)</TableCell>
+                          <TableCell align="center" sx={{ py: 0.4 }}>—</TableCell>
+                          <TableCell align="right" sx={{ py: 0.4, width: 130 }}>
+                            <TextField
+                              type="number"
+                              size="small"
+                              inputProps={{ min: 0, style: { textAlign: "right", padding: "3px 6px" } }}
+                              value={denoms.coins}
+                              onChange={(e) => setDenoms({ ...denoms, coins: e.target.value })}
+                            />
+                          </TableCell>
+                        </TableRow>
+                        <TableRow sx={{ bgcolor: cashMismatch ? "#FEF2F2" : "#F0FDF4" }}>
+                          <TableCell colSpan={2} sx={{ fontWeight: 800 }}>CASH GRAND TOTAL</TableCell>
+                          <TableCell align="right" sx={{ fontFamily: "monospace", fontWeight: 800, color: cashMismatch ? "error.main" : "success.main" }}>
+                            {fmtINR(cashTotal)}
+                          </TableCell>
+                        </TableRow>
+                      </TableBody>
+                    </Table>
+                  </TableContainer>
+                  {cashMismatch && (
+                    <Alert severity="warning" sx={{ mt: 1, py: 0.25, fontSize: "11.5px" }}>
+                      Cash Grand Total ({fmtINR(cashTotal)}) must equal Deposit Amount ({fmtINR(Number(form.txn_amount) || 0)}).
+                    </Alert>
+                  )}
+                </Box>
+              )}
 
-              <Button variant="contained" color="secondary" onClick={handleUploadAck} disabled={uploadingAck || !ackSlipId} sx={{ borderRadius: 2, fontWeight: 700 }}>
-                {uploadingAck ? "Uploading..." : "Submit Bank Acknowledgement"}
-              </Button>
-            </Stack>
-          </CardContent>
-        </Card>
+              <Stack direction="row" spacing={1.5} flexWrap="wrap">
+                <Button variant="outlined" startIcon={<VisibilityRoundedIcon />} onClick={handlePreview} sx={{ fontWeight: 700, bgcolor: "#FFFFFF" }}>
+                  Preview Deposit Slip
+                </Button>
+                <Button variant="contained" startIcon={<PrintRoundedIcon />} onClick={handleGenerateSlip} disabled={submitting || cashMismatch} sx={{ fontWeight: 700, bgcolor: "#1E3A8A" }}>
+                  {submitting ? "Generating..." : "Generate & Print / PDF Slip"}
+                </Button>
+              </Stack>
+            </Box>
+          </Box>
+
+          <Box sx={{ bgcolor: "#FEF3C7", borderTop: "1px solid #F59E0B", px: 2, py: 0.75 }}>
+            <Typography variant="caption" color="#92400E" fontWeight={700}>
+              Important: The generated slip is the retailer&apos;s deposit declaration only. It is NOT a bank-issued receipt. Upload the actual bank-stamped receipt below as proof of deposit.
+            </Typography>
+          </Box>
+        </Box>
+      )}
+
+      {/* ── SEPARATE BANK-STAMPED RECEIPT UPLOAD & SUBMITTED HISTORY ── */}
+      <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", lg: "1fr 1.35fr" }, gap: 2.5 }}>
+        <Box sx={{ border: "1px solid #CBD5E1", borderRadius: 2.5, p: 2, bgcolor: "#FFFFFF" }}>
+          <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1.5 }}>
+            <CloudUploadRoundedIcon color="secondary" />
+            <Typography variant="h6" fontWeight={800}>Upload Bank-Stamped Receipt (Proof)</Typography>
+          </Stack>
+          <Stack spacing={1.5}>
+            <TextField
+              select
+              label="Select Generated Deposit Slip"
+              size="small"
+              fullWidth
+              value={ackSlipId}
+              onChange={(e) => setAckSlipId(e.target.value)}
+            >
+              {recentSlips
+                .filter((s) => s.txn_status !== "CREDITED" && s.txn_status !== "APPROVED" && s.txn_status !== "REJECTED")
+                .map((s) => (
+                  <MenuItem key={s.slip_ref_id} value={String(s.slip_ref_id)}>
+                    {s.deposit_ref_no} — {fmtINR(s.txn_amount)} ({s.deposit_mode})
+                  </MenuItem>
+                ))}
+            </TextField>
+            <TextField label="UTR / Bank Reference No." size="small" fullWidth value={ackUtr} onChange={(e) => setAckUtr(e.target.value)} />
+            <Box sx={{ border: "1.5px dashed #94A3B8", borderRadius: 2, p: 1.5, textAlign: "center", bgcolor: "#F8FAFC" }}>
+              <input id="bank-proof-upload" type="file" accept=".pdf,.jpg,.jpeg,.png" style={{ display: "none" }} onChange={(e) => setAckFile(e.target.files?.[0] || null)} />
+              <label htmlFor="bank-proof-upload">
+                <Button component="span" variant="outlined" size="small" startIcon={<CloudUploadRoundedIcon />}>
+                  {ackFile ? ackFile.name : "Select Bank-Stamped Receipt (PDF, JPG, PNG)"}
+                </Button>
+              </label>
+            </Box>
+            <TextField label="Submission Remarks" size="small" fullWidth value={ackRemarks} onChange={(e) => setAckRemarks(e.target.value)} />
+            <Button variant="contained" color="secondary" onClick={handleUploadProof} disabled={uploadingAck || !ackSlipId} sx={{ fontWeight: 700 }}>
+              {uploadingAck ? "Submitting..." : "Submit Proof of Deposit"}
+            </Button>
+          </Stack>
+        </Box>
+
+        <Box sx={{ border: "1px solid #CBD5E1", borderRadius: 2.5, p: 2, bgcolor: "#FFFFFF" }}>
+          <Typography variant="h6" fontWeight={800} sx={{ mb: 1.5 }}>Submitted Deposit History</Typography>
+          <TableContainer>
+            <Table size="small">
+              <TableHead sx={{ bgcolor: "#F8FAFC" }}>
+                <TableRow>
+                  <TableCell sx={{ fontWeight: 700 }}>Ref / Date</TableCell>
+                  <TableCell sx={{ fontWeight: 700 }}>Bank &amp; Mode</TableCell>
+                  <TableCell align="right" sx={{ fontWeight: 700 }}>Amount</TableCell>
+                  <TableCell sx={{ fontWeight: 700 }}>Status</TableCell>
+                  <TableCell align="right" sx={{ fontWeight: 700 }}>Slip / Proof</TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {recentSlips.slice(0, 6).map((row) => {
+                  const st = mapDisplayStatus(row.txn_status);
+                  return (
+                    <TableRow key={row.slip_ref_id} hover>
+                      <TableCell>
+                        <Typography variant="caption" fontWeight={800} display="block">{row.deposit_ref_no}</Typography>
+                        <Typography variant="caption" color="text.secondary">{row.deposit_date}</Typography>
+                      </TableCell>
+                      <TableCell>
+                        <Typography variant="caption" fontWeight={700} display="block">{row.dest_bank_name}</Typography>
+                        <Typography variant="caption" color="text.secondary">{row.deposit_mode}</Typography>
+                      </TableCell>
+                      <TableCell align="right" sx={{ fontWeight: 700 }}>{fmtINR(row.txn_amount)}</TableCell>
+                      <TableCell><Chip label={st.label} color={st.color} size="small" /></TableCell>
+                      <TableCell align="right">
+                        <Button size="small" onClick={() => { setPreviewSlip(row); setPrintOpen(true); }} startIcon={<PrintRoundedIcon />}>
+                          Slip
+                        </Button>
+                        {row.ack_file_url && (
+                          <Button size="small" href={row.ack_file_url} target="_blank" rel="noopener noreferrer" startIcon={<DownloadRoundedIcon />}>
+                            Proof
+                          </Button>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+                {recentSlips.length === 0 && (
+                  <TableRow><TableCell colSpan={5} align="center" sx={{ py: 3, color: "text.secondary" }}>No deposits submitted yet.</TableCell></TableRow>
+                )}
+              </TableBody>
+            </Table>
+          </TableContainer>
+        </Box>
       </Box>
 
-      {/* Confirmation Dialog */}
-      <Dialog open={confirmOpen} onClose={() => setConfirmOpen(false)} maxWidth="sm" fullWidth>
-        <DialogTitle sx={{ fontWeight: 800 }}>{confirmDraft ? "Save Deposit Draft" : "Confirm Deposit Slip Generation"}</DialogTitle>
-        <DialogContent dividers>
-          <Stack spacing={1}>
-            <Typography variant="body2"><strong>Destination Bank:</strong> {selectedBank?.bank_name} ({selectedBank?.account_number})</Typography>
-            <Typography variant="body2"><strong>Deposit Amount:</strong> {fmtINR(Number(form.txn_amount || 0))}</Typography>
-            <Typography variant="body2"><strong>In Words:</strong> {amountWords}</Typography>
-            <Typography variant="body2"><strong>Source Bank:</strong> {form.source_bank_name}</Typography>
-            <Typography variant="body2"><strong>Depositor:</strong> {form.depositor_name} ({form.deposit_mode})</Typography>
-            {chargePreview && (
-              <>
-                <Divider sx={{ my: 1 }} />
-                <Typography variant="body2">Estimated Debit Charges (Incl. GST): {fmtINR(chargePreview.total_debit_charges)}</Typography>
-                <Typography variant="body2" fontWeight={800} color="success.main">
-                  Estimated Net Wallet Credit: {fmtINR(chargePreview.net_credit_amount)}
-                </Typography>
-              </>
-            )}
-          </Stack>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setConfirmOpen(false)} color="inherit">Cancel</Button>
-          <Button onClick={handleGenerateSlip} variant="contained" disabled={submitting}>
-            {submitting ? "Saving..." : confirmDraft ? "Confirm Save Draft" : "Confirm & Generate Slip"}
-          </Button>
-        </DialogActions>
-      </Dialog>
-
-      <DepositSlipPrintModal open={printOpen} onClose={() => setPrintOpen(false)} slip={generatedSlip} mode="slip" />
+      <DepositSlipPrintModal open={printOpen} onClose={() => setPrintOpen(false)} slip={previewSlip} mode="slip" />
     </Box>
   );
 }

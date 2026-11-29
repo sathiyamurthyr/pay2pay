@@ -34,6 +34,7 @@ export interface BankDepositSlipRecord {
   deposit_mode: string;
   cheque_or_utr_no?: string | null;
   utr_number?: string | null;
+  cash_denominations?: Record<string, any> | null;
   txn_amount: number;
   amount_in_words: string;
   processing_charge: number;
@@ -205,11 +206,14 @@ export const DepositSlipPrintModal: React.FC<DepositSlipPrintModalProps> = ({
                 <table>
                   <thead><tr><th>Cash Notes</th><th class="num">Pcs</th><th class="num">Amount</th></tr></thead>
                   <tbody>
-                    <tr><td>₹ 500 ×</td><td></td><td></td></tr>
-                    <tr><td>₹ 200 ×</td><td></td><td></td></tr>
-                    <tr><td>₹ 100 ×</td><td></td><td></td></tr>
-                    <tr><td>₹ 50 ×</td><td></td><td></td></tr>
-                    <tr><td>Others / Coins</td><td></td><td></td></tr>
+                    ${[500, 200, 100, 50, 20, 10]
+                      .map((v) => {
+                        const qty = Number(slip.cash_denominations?.[String(v)] || 0);
+                        const rowAmt = qty * v;
+                        return `<tr><td>₹ ${v} ×</td><td class="num">${qty || ""}</td><td class="num">${rowAmt ? rowAmt.toLocaleString("en-IN") : ""}</td></tr>`;
+                      })
+                      .join("")}
+                    <tr><td>Coins</td><td>—</td><td class="num">${Number(slip.cash_denominations?.coins || 0) ? Number(slip.cash_denominations?.coins).toLocaleString("en-IN") : ""}</td></tr>
                     <tr><td style="font-weight:800;">Cash Total</td><td></td><td class="num">${slip.deposit_mode === "CASH" ? rs : ""}</td></tr>
                   </tbody>
                 </table>

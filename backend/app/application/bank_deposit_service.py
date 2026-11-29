@@ -22,7 +22,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, status
-from sqlalchemy import and_, desc, func, or_, select
+from sqlalchemy import and_, desc, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.notification_event_service import NotificationEventService
@@ -38,11 +38,11 @@ from app.infrastructure.db.bank_deposit_models import (
     DepositChargeConfigHistoryModel,
     DepositChargeConfigModel,
 )
-from app.infrastructure.db.models import CompanyModel, RetailerModel
+from app.infrastructure.db.models import CompanyModel, RetailerContactModel, RetailerModel
 
 logger = logging.getLogger("bank_deposit_service")
 
-VALID_MODES = {"CASH", "CHEQUE", "NEFT", "RTGS", "IMPS"}
+VALID_MODES = {"CASH", "CHEQUE", "DD", "NEFT", "RTGS", "IMPS"}
 VALID_ACCOUNT_TYPES = {"CURRENT", "SAVINGS", "OD", "CC"}
 FINALIZED_STATUSES = {"APPROVED", "CREDITED"}
 EDITABLE_BY_RETAILER = {"DRAFT", "SLIP_GENERATED", "PENDING_SUBMISSION", "CORRECTION_REQUIRED"}
@@ -139,6 +139,13 @@ class BankDepositService:
                 await db.execute(select(DepositChargeConfigModel.deposit_charge_config_ref_id).limit(1))
                 await db.execute(select(BankDepositSlipModel.bank_deposit_slip_ref_id).limit(1))
                 await db.execute(select(BankDepositAuditLogModel.bank_deposit_audit_log_ref_id).limit(1))
+                try:
+                    dialect_name = db.bind.dialect.name if db.bind is not None else ""
+                    if dialect_name == "postgresql":
+                        await db.execute(text("ALTER TABLE public.bank_deposit_slip ADD COLUMN IF NOT EXISTS cash_denominations_json TEXT"))
+                        await db.commit()
+                except Exception:
+                    await db.rollback()
                 cls._tables_ready = True
             except Exception:
                 await db.rollback()
@@ -628,6 +635,87 @@ class BankDepositService:
     # ─── 3. Retailer Deposit Slip Lifecycle ─────────────────────────────────────
 
     @classmethod
+    async def get_retailer_profile_context(
+        cls,
+        db: AsyncSession,
+        company_ref_id: int,
+        retailer: RetailerModel,
+    ) -> Dict[str, Any]:
+        comp = (
+            await db.execute(
+                select(CompanyModel).where(
+                    CompanyModel.company_ref_id == company_ref_id,
+                    CompanyModel.is_deleted == False,
+                )
+            )
+        ).scalars().first()
+        contact = (
+            await db.execute(
+                select(RetailerContactModel).where(
+                    RetailerContactModel.retailer_id == retailer.public_id,
+                    RetailerContactModel.is_deleted == False,
+                )
+            )
+        ).scalars().first()
+
+        ret_ref_id = int(getattr(retailer, "retailer_ref_id", None) or getattr(retailer, "id", 0) or 0)
+        retailer_name = (
+            getattr(retailer, "store_name", None)
+            or getattr(retailer, "legal_name", None)
+            or getattr(retailer, "owner_name", None)
+            or retailer.retailer_code
+        )
+        mobile = getattr(contact, "mobile", None) or getattr(retailer, "mobile", None) or ""
+        comp_name = comp.company_name if comp else f"Company #{company_ref_id}"
+        comp_details_parts = []
+        if comp:
+            if getattr(comp, "legal_name", None) and comp.legal_name != comp_name:
+                comp_details_parts.append(comp.legal_name)
+            if getattr(comp, "gst_number", None):
+                comp_details_parts.append(f"GST: {comp.gst_number}")
+            if getattr(comp, "website", None):
+                comp_details_parts.append(comp.website)
+
+        return {
+            "company_ref_id": company_ref_id,
+            "company_name": comp_name,
+            "company_details": " | ".join(comp_details_parts) or comp_name,
+            "retailer_ref_id": ret_ref_id,
+            "retailer_code": retailer.retailer_code or f"RET-{ret_ref_id}",
+            "retailer_name": retailer_name,
+            "owner_name": getattr(retailer, "owner_name", None) or retailer_name,
+            "registered_mobile": mobile,
+        }
+
+    @staticmethod
+    def _validate_and_normalize_cash_denominations(
+        mode: str, txn_amount: float, raw_denoms: Optional[Dict[str, Any]]
+    ) -> Optional[str]:
+        if mode != "CASH" or not raw_denoms:
+            return None
+        note_values = [("500", 500), ("200", 200), ("100", 100), ("50", 50), ("20", 20), ("10", 10)]
+        normalized: Dict[str, Any] = {}
+        total = 0.0
+        for key, face in note_values:
+            qty = int(raw_denoms.get(key) or 0)
+            if qty < 0:
+                raise HTTPException(status_code=400, detail=f"Denomination ₹{key} quantity cannot be negative.")
+            normalized[key] = qty
+            total += qty * face
+        coins = _round2(raw_denoms.get("coins") or 0)
+        if coins < 0:
+            raise HTTPException(status_code=400, detail="Coins amount cannot be negative.")
+        normalized["coins"] = coins
+        total = _round2(total + coins)
+        if abs(total - _round2(txn_amount)) > 0.01:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Cash denomination total (₹{total:,.2f}) must equal Deposit Amount (₹{txn_amount:,.2f}).",
+            )
+        normalized["grand_total"] = total
+        return json.dumps(normalized)
+
+    @classmethod
     async def create_deposit_slip(
         cls,
         db: AsyncSession,
@@ -667,14 +755,17 @@ class BankDepositService:
         if cheque_utr:
             await cls._ensure_unique_utr(db, company_ref_id, cheque_utr)
 
-        comp_name, tenant_id = await cls._get_company_info(db, company_ref_id)
+        denoms_json = cls._validate_and_normalize_cash_denominations(mode, txn_amount, payload.get("cash_denominations"))
+        profile_ctx = await cls.get_retailer_profile_context(db, company_ref_id, retailer)
+        _, tenant_id = await cls._get_company_info(db, company_ref_id)
+        comp_name = profile_ctx["company_name"]
         dep_date_raw = payload.get("deposit_date")
         dep_date = date.fromisoformat(str(dep_date_raw)) if dep_date_raw else date.today()
         req_status = "DRAFT" if bool(payload.get("is_draft")) else "SLIP_GENERATED"
 
         calc = await cls.calculate_deposit_charges(db, company_ref_id, txn_amount)
-        ret_ref_id = int(getattr(retailer, "retailer_ref_id", None) or getattr(retailer, "id", 0) or 0)
-        ret_biz = getattr(retailer, "store_name", None) or getattr(retailer, "legal_name", None) or getattr(retailer, "owner_name", None) or retailer.retailer_code
+        ret_ref_id = profile_ctx["retailer_ref_id"]
+        ret_biz = profile_ctx["retailer_name"]
         dep_ref_no = f"DEP-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
 
         slip = BankDepositSlipModel(
@@ -683,7 +774,7 @@ class BankDepositService:
             company_ref_id=company_ref_id,
             retailer_ref_id=ret_ref_id,
             retailer_id=retailer.public_id,
-            retailer_code=retailer.retailer_code or f"RET-{ret_ref_id}",
+            retailer_code=profile_ctx["retailer_code"],
             retailer_business_name=ret_biz,
             company_name=comp_name,
             deposit_ref_no=dep_ref_no,
@@ -695,11 +786,12 @@ class BankDepositService:
             dest_branch_name=bank.branch_name,
             dest_account_type=bank.account_type,
             source_bank_name=str(payload["source_bank_name"]).strip(),
-            depositor_name=str(payload["depositor_name"]).strip(),
-            depositor_mobile=str(payload.get("depositor_mobile") or "").strip() or None,
+            depositor_name=str(payload.get("depositor_name") or profile_ctx["owner_name"]).strip(),
+            depositor_mobile=profile_ctx["registered_mobile"] or str(payload.get("depositor_mobile") or "").strip() or None,
             deposit_mode=mode,
             cheque_or_utr_no=cheque_utr,
-            utr_number=cheque_utr if mode in {"NEFT", "RTGS", "IMPS"} else None,
+            utr_number=cheque_utr if mode in {"NEFT", "RTGS", "IMPS", "CHEQUE", "DD"} else None,
+            cash_denominations_json=denoms_json,
             txn_amount=txn_amount,
             amount_in_words=amount_to_indian_words(txn_amount),
             processing_charge=calc["processing_charge"],
@@ -1545,6 +1637,7 @@ class BankDepositService:
             "deposit_mode": s.deposit_mode,
             "cheque_or_utr_no": s.cheque_or_utr_no,
             "utr_number": s.utr_number,
+            "cash_denominations": json.loads(s.cash_denominations_json) if getattr(s, "cash_denominations_json", None) else None,
             "txn_amount": float(s.txn_amount or 0),
             "amount_in_words": s.amount_in_words,
             "processing_charge": float(s.processing_charge or 0),

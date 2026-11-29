@@ -21,6 +21,7 @@ from app.infrastructure.db.bank_deposit_models import (
 from app.infrastructure.db.models import (
     AdminUserModel,
     CompanyModel,
+    RetailerContactModel,
     RetailerModel,
     RetailerWalletModel,
     RoleModel,
@@ -43,6 +44,7 @@ async def deposit_db():
         UserSessionModel.__table__,
         AdminUserModel.__table__,
         RetailerModel.__table__,
+        RetailerContactModel.__table__,
         RetailerWalletModel.__table__,
         CompanyDepositBankModel.__table__,
         CompanyDepositBankHistoryModel.__table__,

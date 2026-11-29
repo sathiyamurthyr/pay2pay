@@ -212,9 +212,10 @@ class BankDepositSlipModel(Base):
     source_bank_name: Mapped[str] = mapped_column(String(150), nullable=False)
     depositor_name: Mapped[str] = mapped_column(String(255), nullable=False)
     depositor_mobile: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
-    deposit_mode: Mapped[str] = mapped_column(String(30), nullable=False)  # CASH, CHEQUE, NEFT, RTGS, IMPS
+    deposit_mode: Mapped[str] = mapped_column(String(30), nullable=False)  # CASH, CHEQUE, DD, NEFT, RTGS, IMPS
     cheque_or_utr_no: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     utr_number: Mapped[Optional[str]] = mapped_column(String(100), nullable=True, index=True)
+    cash_denominations_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     # Amounts & calculated debit charges (recorded separately)
     txn_amount: Mapped[float] = mapped_column(Numeric(14, 2), nullable=False)

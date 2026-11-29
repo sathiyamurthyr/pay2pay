@@ -108,6 +108,7 @@ def upgrade():
         deposit_mode VARCHAR(30) NOT NULL,
         cheque_or_utr_no VARCHAR(100),
         utr_number VARCHAR(100),
+        cash_denominations_json TEXT,
         txn_amount NUMERIC(14, 2) NOT NULL,
         amount_in_words VARCHAR(500) NOT NULL,
         processing_charge NUMERIC(14, 2) NOT NULL DEFAULT 0,

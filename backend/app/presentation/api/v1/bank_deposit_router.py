@@ -90,10 +90,11 @@ class CreateDepositSlipRequest(BaseModel):
     company_deposit_bank_ref_id: int
     txn_amount: float = Field(..., gt=0)
     source_bank_name: str = Field(..., min_length=2, max_length=150)
-    depositor_name: str = Field(..., min_length=2, max_length=255)
+    depositor_name: Optional[str] = Field(None, max_length=255)
     depositor_mobile: Optional[str] = Field(None, max_length=20)
-    deposit_mode: str = Field("NEFT", max_length=30)
+    deposit_mode: str = Field("CASH", max_length=30)
     cheque_or_utr_no: Optional[str] = Field(None, max_length=100)
+    cash_denominations: Optional[dict] = None
     deposit_date: Optional[str] = None
     retailer_remarks: Optional[str] = None
     is_draft: bool = False
@@ -400,6 +401,18 @@ async def admin_request_correction(
 
 
 # ─── 4. Retailer Bank Deposit Endpoints ─────────────────────────────────────
+
+@router.get("/retailer/bank-deposits/profile-context")
+async def retailer_profile_context(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    token_payload: dict = Depends(get_current_token_payload),
+    current_user: Optional[Any] = Depends(get_optional_current_user),
+):
+    identity, retailer = await _resolve_retailer(request, db, token_payload, current_user)
+    ctx = await BankDepositService.get_retailer_profile_context(db, identity.company_ref_id, retailer)
+    return {"status": "SUCCESS", **ctx}
+
 
 @router.get("/retailer/bank-deposits/banks")
 async def retailer_list_enabled_banks(
