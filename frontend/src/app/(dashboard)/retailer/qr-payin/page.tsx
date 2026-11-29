@@ -112,9 +112,14 @@ export default function Near4YouQrPayinPage() {
 
   const [amount, setAmount] = useState<string>("");
   const [referenceNo, setReferenceNo] = useState<string>("");
+  const [upiId, setUpiId] = useState<string>("");
+  const [dateTime, setDateTime] = useState<string>("");
+  const [bankInfo, setBankInfo] = useState<string>("");
   const [note, setNote] = useState<string>("");
   const [receiptBase64, setReceiptBase64] = useState<string>("");
   const [receiptFileName, setReceiptFileName] = useState<string>("");
+  const [ocrLoading, setOcrLoading] = useState(false);
+  const [ocrStatusText, setOcrStatusText] = useState<string>("");
 
   const [mdrPreview, setMdrPreview] = useState<MdrPreview | null>(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
@@ -217,10 +222,11 @@ export default function Near4YouQrPayinPage() {
     a.click();
   };
 
-  const handleReceiptChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleReceiptChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setReceiptFileName(file.name);
+    setOcrStatusText("");
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === "string") {
@@ -228,6 +234,35 @@ export default function Near4YouQrPayinPage() {
       }
     };
     reader.readAsDataURL(file);
+
+    try {
+      setOcrLoading(true);
+      const form = new FormData();
+      form.append("file", file);
+      const res = await apiClient.post("/api/v1/unisus/receipts/ocr-extract", form, {
+        headers: { "Content-Type": "multipart/form-data" },
+      });
+      const d = res.data?.ocr_data || {};
+      const tid =
+        (d.utr_number && d.utr_number !== "Not Detected" ? d.utr_number : "") ||
+        (d.transaction_id && d.transaction_id !== "Not Detected" ? d.transaction_id : "");
+      if (tid) setReferenceNo(tid);
+      if (d.amount && d.amount !== "Not Detected") setAmount(String(d.amount));
+      setUpiId(d.upi_id && d.upi_id !== "Not Detected" ? d.upi_id : "Not Detected");
+
+      const dtParts = [d.payment_date, d.payment_time].filter((x) => x && x !== "Not Detected");
+      setDateTime(dtParts.length > 0 ? dtParts.join(" ") : "Not Detected");
+
+      const bankParts = [d.bank_name, d.payment_method].filter((x) => x && x !== "Not Detected");
+      setBankInfo(bankParts.length > 0 ? bankParts.join(" • ") : "Not Detected");
+
+      const conf = res.data?.confidence_scores?.overall ?? 0;
+      setOcrStatusText(`OCR extracted (${conf}% confidence). Please review fields below.`);
+    } catch {
+      setOcrStatusText("OCR could not auto-read this file. Please verify/enter fields manually.");
+    } finally {
+      setOcrLoading(false);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -267,9 +302,13 @@ export default function Near4YouQrPayinPage() {
       });
       setAmount("");
       setReferenceNo("");
+      setUpiId("");
+      setDateTime("");
+      setBankInfo("");
       setNote("");
       setReceiptBase64("");
       setReceiptFileName("");
+      setOcrStatusText("");
       setMdrPreview(null);
       await loadRequests();
     } catch (err: any) {
@@ -434,30 +473,95 @@ export default function Near4YouQrPayinPage() {
                 2. Submit Payment Proof &amp; UTR
               </Typography>
               <Typography variant="body2" color="text.secondary" sx={{ mb: 2.5 }}>
-                Enter the exact paid amount, UTR / Reference number, and upload your payment screenshot.
+                1) Upload your payment slip to auto-read details via OCR, then verify TID/UTR, Amount, UPI ID, Date/Time, and Bank Info.
               </Typography>
 
               <Box component="form" onSubmit={handleSubmit}>
                 <Grid container spacing={2}>
+                  {/* 1. Upload Slip + OCR */}
+                  <Grid size={{ xs: 12 }}>
+                    <Button
+                      component="label"
+                      variant="outlined"
+                      fullWidth
+                      disabled={ocrLoading}
+                      startIcon={ocrLoading ? <CircularProgress size={18} /> : <CloudUploadRoundedIcon />}
+                      sx={{ py: 1.5, justifyContent: "flex-start" }}
+                    >
+                      {ocrLoading
+                        ? "Reading slip with OCR..."
+                        : receiptFileName
+                        ? `Uploaded Slip: ${receiptFileName}`
+                        : "1. Upload Payment Slip / Screenshot (Auto OCR) *"}
+                      <input
+                        type="file"
+                        hidden
+                        accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf"
+                        onChange={handleReceiptChange}
+                      />
+                    </Button>
+                    {ocrStatusText && (
+                      <Typography variant="caption" color="primary" sx={{ display: "block", mt: 0.75 }}>
+                        {ocrStatusText}
+                      </Typography>
+                    )}
+                  </Grid>
+
+                  {/* 1b. Show TID / UTR */}
+                  <Grid size={{ xs: 12, sm: 6 }}>
+                    <TextField
+                      fullWidth
+                      required
+                      label="TID / UTR / Reference No"
+                      value={referenceNo}
+                      onChange={(e) => setReferenceNo(e.target.value)}
+                      placeholder="e.g. 432198765432"
+                    />
+                  </Grid>
+
+                  {/* 2. Amount */}
                   <Grid size={{ xs: 12, sm: 6 }}>
                     <TextField
                       fullWidth
                       required
                       type="number"
-                      label="Paid Amount (INR)"
+                      label="2. Amount (INR)"
                       value={amount}
                       onChange={(e) => setAmount(e.target.value)}
                       inputProps={{ min: 1, step: "0.01" }}
                     />
                   </Grid>
+
+                  {/* 3. UPI ID */}
                   <Grid size={{ xs: 12, sm: 6 }}>
                     <TextField
                       fullWidth
-                      required
-                      label="UTR / Bank Reference No"
-                      value={referenceNo}
-                      onChange={(e) => setReferenceNo(e.target.value)}
-                      placeholder="e.g. 432198765432"
+                      label="3. UPI ID"
+                      value={upiId}
+                      onChange={(e) => setUpiId(e.target.value)}
+                      placeholder="Auto-detected or Not Detected"
+                    />
+                  </Grid>
+
+                  {/* 4. Date & Time */}
+                  <Grid size={{ xs: 12, sm: 6 }}>
+                    <TextField
+                      fullWidth
+                      label="4. Date & Time"
+                      value={dateTime}
+                      onChange={(e) => setDateTime(e.target.value)}
+                      placeholder="Auto-detected or Not Detected"
+                    />
+                  </Grid>
+
+                  {/* 5. Bank Info */}
+                  <Grid size={{ xs: 12 }}>
+                    <TextField
+                      fullWidth
+                      label="5. Bank Info"
+                      value={bankInfo}
+                      onChange={(e) => setBankInfo(e.target.value)}
+                      placeholder="Source bank / payment method"
                     />
                   </Grid>
 
@@ -512,19 +616,6 @@ export default function Near4YouQrPayinPage() {
                       </Paper>
                     </Grid>
                   )}
-
-                  <Grid size={{ xs: 12 }}>
-                    <Button
-                      component="label"
-                      variant="outlined"
-                      fullWidth
-                      startIcon={<CloudUploadRoundedIcon />}
-                      sx={{ py: 1.4, justifyContent: "flex-start" }}
-                    >
-                      {receiptFileName ? `Uploaded: ${receiptFileName}` : "Upload Payment Screenshot / Receipt *"}
-                      <input type="file" hidden accept="image/*" onChange={handleReceiptChange} />
-                    </Button>
-                  </Grid>
 
                   <Grid size={{ xs: 12 }}>
                     <TextField
