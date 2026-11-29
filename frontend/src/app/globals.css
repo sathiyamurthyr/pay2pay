@@ -897,6 +897,18 @@ html {
     box-shadow: none !important;
   }
 
+  #bank-deposit-slip-printable {
+    display: block !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+  }
+
+  @page {
+    size: A4 landscape;
+    margin: 8mm;
+  }
+
   table, .ent-table {
     width: 100% !important;
     table-layout: auto !important;
