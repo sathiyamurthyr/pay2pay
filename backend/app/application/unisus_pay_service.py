@@ -76,6 +76,8 @@ class UnisusPayService:
                         "ALTER TABLE public.unisus_pay_payment_requests ADD COLUMN IF NOT EXISTS total_charges NUMERIC(14,2) NOT NULL DEFAULT 0",
                         "ALTER TABLE public.unisus_pay_payment_requests ADD COLUMN IF NOT EXISTS net_amount NUMERIC(18,2) NOT NULL DEFAULT 0",
                         "ALTER TABLE public.unisus_pay_payment_requests ADD COLUMN IF NOT EXISTS mdr_config_snapshot JSONB",
+                        "ALTER TABLE public.unisus_pay_config ADD COLUMN IF NOT EXISTS qr_sync_date VARCHAR(10)",
+                        "ALTER TABLE public.unisus_pay_config ADD COLUMN IF NOT EXISTS qr_sync_count_today INTEGER NOT NULL DEFAULT 0",
                     ):
                         await db.execute(text(col_ddl))
                     await db.commit()
@@ -361,12 +363,60 @@ class UnisusPayService:
 
         return balance
 
+    MAX_QR_SYNC_PER_DAY = 3
+
+    @classmethod
+    def _today_ist_str(cls) -> str:
+        from datetime import timedelta
+        ist_now = datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)
+        return ist_now.strftime("%Y-%m-%d")
+
+    @classmethod
+    async def get_qr_sync_status(cls, db: AsyncSession) -> Dict[str, Any]:
+        await cls.ensure_tables(db)
+        cfg = (
+            await db.execute(
+                select(UnisusPayConfigModel).where(UnisusPayConfigModel.service_name == "UNISUSPAY")
+            )
+        ).scalars().first()
+        today = cls._today_ist_str()
+        used = int(cfg.qr_sync_count_today or 0) if (cfg and cfg.qr_sync_date == today) else 0
+        return {
+            "sync_date": today,
+            "used_today": used,
+            "daily_limit": cls.MAX_QR_SYNC_PER_DAY,
+            "remaining_today": max(0, cls.MAX_QR_SYNC_PER_DAY - used),
+            "last_qr_sync_at": cfg.last_qr_sync_at.isoformat() if (cfg and cfg.last_qr_sync_at) else None,
+        }
+
     @classmethod
     async def fetch_and_sync_qr_codes(cls, db: AsyncSession) -> List[Dict[str, Any]]:
         """
-        Fetches QR code list from POST /api/apiclient/qr-code
+        Fetches QR code list from POST /api/apiclient/qr-code (Admin only, max 3x/day)
         and replaces locally stored QRs per integration guide instructions.
         """
+        await cls.ensure_tables(db)
+        status_info = await cls.get_qr_sync_status(db)
+        if status_info["used_today"] >= cls.MAX_QR_SYNC_PER_DAY:
+            raise ValueError(
+                f"Daily QR generation limit reached ({cls.MAX_QR_SYNC_PER_DAY}/{cls.MAX_QR_SYNC_PER_DAY} per day). "
+                "Existing stored QR codes remain active for retailers."
+            )
+
+        today = cls._today_ist_str()
+        cfg = (
+            await db.execute(
+                select(UnisusPayConfigModel).where(UnisusPayConfigModel.service_name == "UNISUSPAY")
+            )
+        ).scalars().first()
+        if not cfg:
+            cfg = UnisusPayConfigModel(service_name="UNISUSPAY")
+            db.add(cfg)
+            await db.flush()
+        cfg.qr_sync_count_today = (int(cfg.qr_sync_count_today or 0) + 1) if cfg.qr_sync_date == today else 1
+        cfg.qr_sync_date = today
+        await db.commit()
+
         res = await cls._make_api_request("/qr-code", db=db)
         code = res.get("code")
         if code != 200:
@@ -459,12 +509,7 @@ class UnisusPayService:
         records = res.scalars().all()
 
         if not records:
-            try:
-                logger.info("[UnisusPay] No active QRs in DB for Sathus. Performing live sync...")
-                return await cls.fetch_and_sync_qr_codes(db=db)
-            except Exception as e:
-                logger.warning(f"[UnisusPay] Fallback QR sync failed: {e}")
-                return []
+            return []
 
         result = []
         for r in records:

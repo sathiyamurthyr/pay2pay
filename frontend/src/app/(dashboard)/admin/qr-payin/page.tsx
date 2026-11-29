@@ -147,6 +147,12 @@ export default function Near4YouAdminQrPayinPage() {
   const [balanceCurrency, setBalanceCurrency] = useState("INR");
   const [qrs, setQrs] = useState<any[]>([]);
   const [syncing, setSyncing] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<{
+    used_today: number;
+    daily_limit: number;
+    remaining_today: number;
+    last_qr_sync_at?: string | null;
+  } | null>(null);
 
   const loadTransactions = useCallback(async () => {
     if (!isNear4You) return;
@@ -192,13 +198,15 @@ export default function Near4YouAdminQrPayinPage() {
   const loadBalanceAndQrs = useCallback(async () => {
     if (!isNear4You) return;
     try {
-      const [balRes, qrRes] = await Promise.all([
+      const [balRes, qrRes, syncRes] = await Promise.all([
         apiClient.get("/api/v1/unisus/balance"),
         apiClient.get("/api/v1/unisus/qrs"),
+        apiClient.get("/api/v1/unisus/admin/qr-sync-status"),
       ]);
       setPartnerBalance(balRes.data?.balance ?? null);
       setBalanceCurrency(balRes.data?.currency || "INR");
       setQrs(qrRes.data?.data?.qrs || []);
+      setSyncStatus(syncRes.data?.sync_status || null);
     } catch {
       // silent fallback
     }
@@ -665,15 +673,30 @@ export default function Near4YouAdminQrPayinPage() {
                 </Box>
               </Paper>
 
-              <Button
-                variant="contained"
-                startIcon={syncing ? <CircularProgress size={18} color="inherit" /> : <SyncRoundedIcon />}
-                disabled={syncing}
-                onClick={handleSyncQrs}
-              >
-                {syncing ? "Syncing..." : "Sync QR Terminals from UnisusPay"}
-              </Button>
+              <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} alignItems="center">
+                {syncStatus && (
+                  <Chip
+                    label={`Daily QR API Quota: ${syncStatus.used_today} / ${syncStatus.daily_limit} used (${syncStatus.remaining_today} left)`}
+                    color={syncStatus.remaining_today > 0 ? "info" : "warning"}
+                    variant="outlined"
+                  />
+                )}
+                <Button
+                  variant="contained"
+                  startIcon={syncing ? <CircularProgress size={18} color="inherit" /> : <SyncRoundedIcon />}
+                  disabled={syncing || (syncStatus !== null && syncStatus.remaining_today <= 0)}
+                  onClick={handleSyncQrs}
+                >
+                  {syncing ? "Generating / Syncing..." : "Generate / Sync QR from UnisusPay"}
+                </Button>
+              </Stack>
             </Stack>
+
+            {qrs.length === 0 && (
+              <Alert severity="info" sx={{ mb: 2 }}>
+                No QR terminals stored in database yet. Click &quot;Generate / Sync QR from UnisusPay&quot; (up to 3 times per day) to fetch and store QR codes for all Near4You retailers.
+              </Alert>
+            )}
 
             <Grid container spacing={2.5}>
               {qrs.map((q) => {

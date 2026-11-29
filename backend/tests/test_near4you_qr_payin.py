@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select
+from sqlalchemy import BigInteger, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.ext.compiler import compiles
@@ -12,6 +12,11 @@ from sqlalchemy.ext.compiler import compiles
 @compiles(JSONB, "sqlite")
 def _compile_jsonb_sqlite(type_, compiler, **kw):
     return "JSON"
+
+
+@compiles(BigInteger, "sqlite")
+def _compile_bigint_sqlite(type_, compiler, **kw):
+    return "INTEGER"
 
 from app.application.unisus_pay_service import UnisusPayService
 from app.core.database import Base, get_db
@@ -87,6 +92,7 @@ async def near4you_qr_db():
         s.add(RetailerModel(id=471, public_id=r47_id, retailer_ref_id=471, tenant_ref_id=1, tenant_id=tenant_id, company_id=c47_id, company_ref_id=47, retailer_code="P2P-471", owner_name="P2P Retailer", store_name="P2P Store", legal_name="P2P Store", status="ACTIVE"))
 
         s.add(RetailerWalletModel(id=1, public_id=uuid.uuid4(), tenant_id=tenant_id, company_id=c1_id, retailer_id=r1_id, user_ref_id=101, user_type_ref_id=2, wallet_balance=500.0))
+        s.add(UnisusPayConfigModel(id=1, service_name="UNISUSPAY"))
         s.add(UnisusPayQrCodeModel(id=1, qr_id="QR0001", title="Near4You Main QR", qr_image_base64="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", is_default_qr=True, is_active=True))
         await s.commit()
 
@@ -95,6 +101,7 @@ async def near4you_qr_db():
             yield session
 
     app.dependency_overrides[get_db] = override_get_db
+    UnisusPayService._tables_ready = True
     yield Session, {
         "adm1": adm1_id,
         "adm2": adm2_id,
@@ -255,3 +262,41 @@ async def test_near4you_qr_payin_mdr_submit_webhook_and_statement(near4you_qr_db
         assert stmt["gross_amount"] == 1000.0
         assert stmt["total_charges"] == 23.6
         assert stmt["net_settlement_amount"] == 976.4
+
+
+@pytest.mark.asyncio
+async def test_admin_qr_sync_3_per_day_limit_and_retailer_db_read(near4you_qr_db, monkeypatch):
+    _, ids = near4you_qr_db
+    c1 = "c1111111-1111-1111-1111-111111111111"
+    adm_headers = _auth_header(ids["adm1"], "ADMIN", 1, c1)
+    r1_headers = _auth_header(ids["r1"], "RETAILER", 1, c1, 101, "N4Y-101")
+
+    mock_qr = AsyncMock(return_value={
+        "code": 200,
+        "data": {
+            "is_default_qr": True,
+            "qrs": [
+                {"qr_id": "QR9001", "title": "Admin Generated QR", "qr_image_base64": "AAAA"}
+            ],
+        },
+        "msg": "QR fetched",
+    })
+    monkeypatch.setattr(UnisusPayService, "_make_api_request", mock_qr)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        for expected_used in (1, 2, 3):
+            res = await client.post("/api/v1/unisus/sync-qrs", headers=adm_headers)
+            assert res.status_code == 200
+            assert res.json()["sync_status"]["used_today"] == expected_used
+            assert res.json()["sync_status"]["remaining_today"] == 3 - expected_used
+
+        # 4th call same day is blocked with HTTP 429
+        res4 = await client.post("/api/v1/unisus/sync-qrs", headers=adm_headers)
+        assert res4.status_code == 429
+
+        # Retailer reads stored QR from DB without hitting external API again
+        calls_before = mock_qr.call_count
+        ret_res = await client.get("/api/v1/unisus/qrs", headers=r1_headers)
+        assert ret_res.status_code == 200
+        assert ret_res.json()["data"]["qrs"][0]["qr_id"] == "QR9001"
+        assert mock_qr.call_count == calls_before

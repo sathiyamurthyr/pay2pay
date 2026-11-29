@@ -297,24 +297,46 @@ async def get_unisus_balance(
     }
 
 
-@router.post("/sync-qrs", summary="Force Manual QR Code Sync (Admin Only)")
+@router.get("/admin/qr-sync-status", summary="Get Daily QR Generation Quota Status (Admin Only)")
+async def get_unisus_qr_sync_status(
+    caller: dict = Depends(verify_sathus_network_member),
+    db: AsyncSession = Depends(get_db),
+):
+    if not caller.get("is_admin"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Near4You Admin authorization required.")
+    return {
+        "code": 200,
+        "success": True,
+        "sync_status": await unisus_pay_service.get_qr_sync_status(db),
+    }
+
+
+@router.post("/sync-qrs", summary="Force Manual QR Code Sync (Admin Only, Max 3/day)")
 async def sync_unisus_qrs(
     caller: dict = Depends(verify_sathus_network_member),
     db: AsyncSession = Depends(get_db)
 ):
     """
-    Manually triggers /api/apiclient/qr-code to sync all collection QRs.
-    Use in case QR webhook callback was not received.
+    Manually triggers /api/apiclient/qr-code to sync all collection QRs (max 3 calls/day).
+    Stored QRs are then served from local DB to Near4You retailers.
     """
     if not caller.get("is_admin"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin authorization required.")
 
-    qrs = await unisus_pay_service.fetch_and_sync_qr_codes(db=db)
+    try:
+        qrs = await unisus_pay_service.fetch_and_sync_qr_codes(db=db)
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(ve))
+    except RuntimeError as re:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(re))
+
+    sync_status = await unisus_pay_service.get_qr_sync_status(db)
     return {
         "code": 200,
         "success": True,
         "count": len(qrs),
         "data": qrs,
+        "sync_status": sync_status,
         "msg": "QR codes synchronized and updated successfully."
     }
 

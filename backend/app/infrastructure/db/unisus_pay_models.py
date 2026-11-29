@@ -8,15 +8,12 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional, Dict, Any
 from sqlalchemy import (
-    String, Text, Boolean, Integer, Numeric, DateTime, ForeignKey, Index, BigInteger, JSON, func
+    String, Text, Boolean, Integer, Numeric, DateTime, ForeignKey, Index, BigInteger, func
 )
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.domain.entities.base import BaseEntity, EnterpriseBaseMixin, Base
-
-JSON_VARIANT = JSONB().with_variant(JSON(), "sqlite")
-PK_BIGINT = BigInteger().with_variant(Integer, "sqlite")
 
 
 # Near4You Company Details (SATHUS TECHNOLOGY PRIVATE LIMITED, company_ref_id = 1)
@@ -39,7 +36,7 @@ class UnisusPayQrCodeModel(Base):
         {"extend_existing": True}
     )
 
-    id: Mapped[int] = mapped_column(PK_BIGINT, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     public_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), default=uuid.uuid4, unique=True, nullable=False, index=True)
     tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), default=DEFAULT_TENANT_ID, nullable=False, index=True)
     company_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), default=SATHUS_COMPANY_ID, nullable=False, index=True)
@@ -70,7 +67,7 @@ class UnisusPayPaymentRequestModel(Base):
         {"extend_existing": True}
     )
 
-    id: Mapped[int] = mapped_column(PK_BIGINT, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     public_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), default=uuid.uuid4, unique=True, nullable=False, index=True)
     tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), default=DEFAULT_TENANT_ID, nullable=False, index=True)
     company_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), default=SATHUS_COMPANY_ID, nullable=False, index=True)
@@ -96,14 +93,14 @@ class UnisusPayPaymentRequestModel(Base):
     gst_amount: Mapped[float] = mapped_column(Numeric(14, 2), default=0.0, nullable=False)
     total_charges: Mapped[float] = mapped_column(Numeric(14, 2), default=0.0, nullable=False)
     net_amount: Mapped[float] = mapped_column(Numeric(18, 2), default=0.0, nullable=False)
-    mdr_config_snapshot: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON_VARIANT, nullable=True)
+    mdr_config_snapshot: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSONB, nullable=True)
     status: Mapped[str] = mapped_column(String(50), nullable=False, default="PENDING", index=True) # PENDING, SUCCESS, FAIL
     note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     receipt_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     admin_remark: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
-    raw_response: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON_VARIANT, nullable=True)
-    raw_callback: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON_VARIANT, nullable=True)
+    raw_response: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSONB, nullable=True)
+    raw_callback: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSONB, nullable=True)
     callback_received_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     created_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
@@ -121,7 +118,7 @@ class UnisusPayConfigModel(Base):
         {"extend_existing": True}
     )
 
-    id: Mapped[int] = mapped_column(PK_BIGINT, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     service_name: Mapped[str] = mapped_column(String(50), unique=True, nullable=False, default="UNISUSPAY")
     base_url: Mapped[str] = mapped_column(String(255), nullable=False, default="https://api.unisuspe.com/api/apiclient")
     email: Mapped[str] = mapped_column(String(255), nullable=False, default="admin@sathus.in")
@@ -133,6 +130,8 @@ class UnisusPayConfigModel(Base):
     wallet_balance: Mapped[Optional[float]] = mapped_column(Numeric(18, 2), nullable=True)
     last_balance_check_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     last_qr_sync_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    qr_sync_date: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
+    qr_sync_count_today: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
