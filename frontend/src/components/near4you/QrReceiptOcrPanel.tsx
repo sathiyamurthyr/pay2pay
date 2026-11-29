@@ -206,12 +206,9 @@ export default function QrReceiptOcrPanel() {
 
   const handleViewSecureReceipt = async (sub: any) => {
     try {
-      const res = await apiClient.get(`/api/v1/unisus/receipts/${sub.submission_ref}/file`, {
-        responseType: "blob",
-      });
-      const url = URL.createObjectURL(res.data);
-      setViewerBlobUrl(url);
-      setViewerMime(sub.receipt_mime_type || "");
+      const res = await apiClient.get(`/api/v1/unisus/receipts/${sub.submission_ref}/preview`);
+      setViewerBlobUrl(res.data?.data_url || "");
+      setViewerMime(res.data?.mime_type || sub.receipt_mime_type || "");
       setViewerTitle(`${sub.submission_ref} — ${sub.receipt_filename}`);
     } catch (err: any) {
       setFeedback({

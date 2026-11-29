@@ -463,9 +463,12 @@ async def test_receipt_ocr_upload_confirm_duplicate_isolation_and_admin_verify(n
         assert len(r2_list.json()["items"]) == 0
         assert (await client.get(f"/api/v1/unisus/receipts/{sub_ref}/file", headers=r1b_headers)).status_code == 403
 
-        # 7. Retailer 1 & Admin can view original receipt file
+        # 7. Retailer 1 & Admin can view original receipt file & data_url preview
         assert (await client.get(f"/api/v1/unisus/receipts/{sub_ref}/file", headers=r1_headers)).status_code == 200
         assert (await client.get(f"/api/v1/unisus/receipts/{sub_ref}/file", headers=adm_headers)).status_code == 200
+        prev_file = await client.get(f"/api/v1/unisus/receipts/{sub_ref}/preview", headers=r1_headers)
+        assert prev_file.status_code == 200
+        assert prev_file.json()["data_url"].startswith("data:image/png;base64,")
 
         # 8. Admin searches & verifies submission
         adm_list = await client.get("/api/v1/unisus/admin/receipts?search=433400001111", headers=adm_headers)

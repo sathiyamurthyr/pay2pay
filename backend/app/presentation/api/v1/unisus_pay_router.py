@@ -837,6 +837,44 @@ async def get_receipt_file(
     )
 
 
+@router.get("/receipts/{submission_ref}/preview", summary="Get Base64 Data URL Preview for Receipt (Near4You Authorized Only)")
+async def get_receipt_preview(
+    submission_ref: str,
+    caller: dict = Depends(verify_sathus_network_member),
+    db: AsyncSession = Depends(get_db),
+):
+    import base64
+
+    await unisus_pay_service.ensure_tables(db)
+    row = (
+        await db.execute(
+            select(UnisusQrReceiptSubmissionModel).where(
+                UnisusQrReceiptSubmissionModel.submission_ref == submission_ref,
+                UnisusQrReceiptSubmissionModel.company_ref_id == SATHUS_COMPANY_REF_ID,
+            )
+        )
+    ).scalars().first()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Receipt submission not found.")
+
+    if not caller.get("is_admin") and str(row.retailer_id) != str(caller["user_id"]):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to access this receipt file.")
+
+    if not os.path.isfile(row.receipt_storage_path):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Stored receipt file not found on server.")
+
+    with open(row.receipt_storage_path, "rb") as fh:
+        b64 = base64.b64encode(fh.read()).decode("ascii")
+
+    return {
+        "code": 200,
+        "success": True,
+        "filename": row.receipt_filename,
+        "mime_type": row.receipt_mime_type,
+        "data_url": f"data:{row.receipt_mime_type};base64,{b64}",
+    }
+
+
 @router.get("/admin/receipts", summary="List & Filter Near4You Retailer Receipt Submissions (Near4You Admin Only)")
 async def admin_list_receipts(
     search: Optional[str] = Query(None),

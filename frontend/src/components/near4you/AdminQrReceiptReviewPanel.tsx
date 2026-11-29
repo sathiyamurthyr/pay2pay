@@ -101,13 +101,10 @@ export default function AdminQrReceiptReviewPanel() {
     setLinkRef(row.confirmed_utr_number || row.confirmed_transaction_id || "");
     setZoom(1);
     setRotation(0);
-    if (receiptUrl) URL.revokeObjectURL(receiptUrl);
     setReceiptUrl("");
     try {
-      const res = await apiClient.get(`/api/v1/unisus/receipts/${row.submission_ref}/file`, {
-        responseType: "blob",
-      });
-      setReceiptUrl(URL.createObjectURL(res.data));
+      const res = await apiClient.get(`/api/v1/unisus/receipts/${row.submission_ref}/preview`);
+      setReceiptUrl(res.data?.data_url || "");
     } catch {
       setReceiptUrl("");
     }
