@@ -29,6 +29,10 @@ import QrCode2RoundedIcon from "@mui/icons-material/QrCode2Rounded";
 import DownloadRoundedIcon from "@mui/icons-material/DownloadRounded";
 import RefreshRoundedIcon from "@mui/icons-material/RefreshRounded";
 import CloudUploadRoundedIcon from "@mui/icons-material/CloudUploadRounded";
+import ZoomInRoundedIcon from "@mui/icons-material/ZoomInRounded";
+import ZoomOutRoundedIcon from "@mui/icons-material/ZoomOutRounded";
+import RotateRightRoundedIcon from "@mui/icons-material/RotateRightRounded";
+import DeleteOutlineRoundedIcon from "@mui/icons-material/DeleteOutlineRounded";
 import CheckCircleRoundedIcon from "@mui/icons-material/CheckCircleRounded";
 import PendingActionsRoundedIcon from "@mui/icons-material/PendingActionsRounded";
 import ErrorOutlineRoundedIcon from "@mui/icons-material/ErrorOutlineRounded";
@@ -118,6 +122,9 @@ export default function Near4YouQrPayinPage() {
   const [note, setNote] = useState<string>("");
   const [receiptBase64, setReceiptBase64] = useState<string>("");
   const [receiptFileName, setReceiptFileName] = useState<string>("");
+  const [receiptIsPdf, setReceiptIsPdf] = useState(false);
+  const [receiptZoom, setReceiptZoom] = useState(1);
+  const [receiptRotate, setReceiptRotate] = useState(0);
   const [ocrLoading, setOcrLoading] = useState(false);
   const [ocrStatusText, setOcrStatusText] = useState<string>("");
 
@@ -226,6 +233,9 @@ export default function Near4YouQrPayinPage() {
     const file = e.target.files?.[0];
     if (!file) return;
     setReceiptFileName(file.name);
+    setReceiptIsPdf(file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf"));
+    setReceiptZoom(1);
+    setReceiptRotate(0);
     setOcrStatusText("");
     const reader = new FileReader();
     reader.onload = () => {
@@ -504,6 +514,93 @@ export default function Near4YouQrPayinPage() {
                       <Typography variant="caption" color="primary" sx={{ display: "block", mt: 0.75 }}>
                         {ocrStatusText}
                       </Typography>
+                    )}
+
+                    {receiptBase64 && (
+                      <Paper
+                        variant="outlined"
+                        sx={{ mt: 1.5, p: 1.5, borderRadius: 2, bgcolor: "#f8fafc" }}
+                      >
+                        <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1 }}>
+                          <Typography variant="caption" fontWeight={700} color="text.secondary">
+                            Uploaded Slip Preview
+                          </Typography>
+                          <Stack direction="row" spacing={0.5}>
+                            {!receiptIsPdf && (
+                              <>
+                                <Button
+                                  size="small"
+                                  onClick={() => setReceiptZoom((z) => Math.max(0.5, z - 0.25))}
+                                  sx={{ minWidth: 32, px: 0.5 }}
+                                >
+                                  <ZoomOutRoundedIcon fontSize="small" />
+                                </Button>
+                                <Button
+                                  size="small"
+                                  onClick={() => setReceiptZoom((z) => Math.min(2.5, z + 0.25))}
+                                  sx={{ minWidth: 32, px: 0.5 }}
+                                >
+                                  <ZoomInRoundedIcon fontSize="small" />
+                                </Button>
+                                <Button
+                                  size="small"
+                                  onClick={() => setReceiptRotate((r) => (r + 90) % 360)}
+                                  sx={{ minWidth: 32, px: 0.5 }}
+                                >
+                                  <RotateRightRoundedIcon fontSize="small" />
+                                </Button>
+                              </>
+                            )}
+                            <Button
+                              size="small"
+                              color="error"
+                              onClick={() => {
+                                setReceiptBase64("");
+                                setReceiptFileName("");
+                                setOcrStatusText("");
+                              }}
+                              sx={{ minWidth: 32, px: 0.5 }}
+                            >
+                              <DeleteOutlineRoundedIcon fontSize="small" />
+                            </Button>
+                          </Stack>
+                        </Stack>
+                        <Box
+                          sx={{
+                            maxHeight: 260,
+                            overflow: "auto",
+                            display: "flex",
+                            justifyContent: "center",
+                            alignItems: "center",
+                            bgcolor: "#fff",
+                            border: "1px solid #e2e8f0",
+                            borderRadius: 1.5,
+                            p: 1,
+                          }}
+                        >
+                          {receiptIsPdf ? (
+                            <Box
+                              component="iframe"
+                              src={receiptBase64}
+                              title="Slip PDF Preview"
+                              sx={{ width: "100%", height: 240, border: "none" }}
+                            />
+                          ) : (
+                            <Box
+                              component="img"
+                              src={receiptBase64}
+                              alt="Uploaded Payment Slip"
+                              sx={{
+                                maxWidth: "100%",
+                                maxHeight: 240,
+                                objectFit: "contain",
+                                transform: `scale(${receiptZoom}) rotate(${receiptRotate}deg)`,
+                                transition: "transform 0.2s ease",
+                              }}
+                            />
+                          )}
+                        </Box>
+                      </Paper>
                     )}
                   </Grid>
 
