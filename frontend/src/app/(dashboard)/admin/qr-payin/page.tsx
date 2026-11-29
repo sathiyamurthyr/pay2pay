@@ -42,6 +42,7 @@ import AccountBalanceWalletRoundedIcon from "@mui/icons-material/AccountBalanceW
 import apiClient from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useCompanyBranding } from "@/hooks/useCompanyBranding";
+import AdminQrReceiptReviewPanel from "@/components/near4you/AdminQrReceiptReviewPanel";
 
 const NEAR4YOU_COMPANY_ID = "c1111111-1111-1111-1111-111111111111";
 
@@ -393,6 +394,7 @@ export default function Near4YouAdminQrPayinPage() {
           <Tab label="Transactions & API Logs" />
           <Tab label="MDR Configuration" />
           <Tab label="Partner Balance & QR Terminals" />
+          <Tab label="Receipt OCR Reviews" />
         </Tabs>
 
         {/* Tab 0: Transactions & Logs */}
@@ -727,6 +729,9 @@ export default function Near4YouAdminQrPayinPage() {
             </Grid>
           </Box>
         )}
+
+        {/* Tab 3: Receipt OCR Reviews */}
+        {tab === 3 && <AdminQrReceiptReviewPanel />}
       </Paper>
 
       {/* API / Callback Logs Dialog */}

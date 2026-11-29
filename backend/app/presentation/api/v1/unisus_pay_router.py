@@ -18,12 +18,15 @@ and authorized Super Distributors, Distributors, and Retailers.
 All other companies and roles are strictly rejected with HTTP 403.
 """
 
+import json
+import os
 import re
 import uuid
 import logging
 from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any
-from fastapi import APIRouter, Depends, HTTPException, Query, status, Request
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status, Request
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select, or_, and_, desc
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,6 +38,7 @@ from app.application.dependencies import (
 from app.application.menu_favorite_service import MenuFavoriteService
 from app.infrastructure.db.unisus_pay_models import (
     UnisusPayQrCodeModel, UnisusPayPaymentRequestModel, UnisusPayConfigModel,
+    UnisusQrReceiptSubmissionModel,
     SATHUS_COMPANY_ID, SATHUS_COMPANY_REF_ID, DEFAULT_TENANT_ID
 )
 from app.infrastructure.db.models import (
@@ -43,6 +47,7 @@ from app.infrastructure.db.models import (
 )
 from app.infrastructure.db.topup_request_model import TopupRequestModel
 from app.application.unisus_pay_service import unisus_pay_service
+from app.application.qr_receipt_ocr_service import qr_receipt_ocr_service, NOT_DETECTED
 
 logger = logging.getLogger("unisus_pay_router")
 
@@ -591,4 +596,362 @@ async def list_unisus_payment_requests(
             }
             for i in items
         ]
+    }
+
+
+# ==============================================================================
+# 8. NEAR4YOU QR PAYMENT RECEIPT UPLOAD + OCR EXTRACTION & VERIFICATION
+# ==============================================================================
+
+class ReceiptVerifyRequest(BaseModel):
+    action: str = Field(..., pattern="^(VERIFIED|REJECTED)$")
+    admin_remarks: Optional[str] = Field(None, max_length=1000)
+    link_unisus_reference_no: Optional[str] = Field(None, max_length=100)
+
+
+def _serialize_receipt_submission(row: UnisusQrReceiptSubmissionModel, retailer_name: Optional[str] = None) -> Dict[str, Any]:
+    return {
+        "id": row.id,
+        "public_id": str(row.public_id),
+        "submission_ref": row.submission_ref,
+        "company_ref_id": row.company_ref_id,
+        "retailer_id": str(row.retailer_id),
+        "retailer_ref_id": row.retailer_ref_id,
+        "retailer_code": row.retailer_code,
+        "retailer_name": retailer_name or row.retailer_code or "Retailer",
+        "receipt_filename": row.receipt_filename,
+        "receipt_mime_type": row.receipt_mime_type,
+        "receipt_size_bytes": row.receipt_size_bytes,
+        "ocr_extracted_data": row.ocr_extracted_data,
+        "ocr_confidence_scores": row.ocr_confidence_scores,
+        "retailer_confirmed_data": row.retailer_confirmed_data,
+        "api_verified_data": row.api_verified_data,
+        "confirmed_transaction_id": row.confirmed_transaction_id,
+        "confirmed_utr_number": row.confirmed_utr_number,
+        "confirmed_amount": float(row.confirmed_amount) if row.confirmed_amount is not None else None,
+        "confirmed_upi_id": row.confirmed_upi_id,
+        "confirmed_payment_date": row.confirmed_payment_date,
+        "confirmed_payment_time": row.confirmed_payment_time,
+        "verification_status": row.verification_status,
+        "admin_remarks": row.admin_remarks,
+        "verified_by": row.verified_by,
+        "verified_at": row.verified_at.isoformat() if row.verified_at else None,
+        "created_date": row.created_date.isoformat() if row.created_date else None,
+        "updated_date": row.updated_date.isoformat() if row.updated_date else None,
+    }
+
+
+@router.post("/receipts/ocr-extract", summary="Upload Receipt and Run OCR Extraction (Near4You Only)")
+async def ocr_extract_receipt(
+    file: UploadFile = File(...),
+    caller: dict = Depends(verify_sathus_network_member),
+):
+    raw_bytes = await file.read()
+    try:
+        ext, mime = qr_receipt_ocr_service.validate_upload(
+            filename=file.filename or "receipt",
+            content_type=file.content_type,
+            raw_bytes=raw_bytes,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(ve))
+
+    extracted = qr_receipt_ocr_service.extract_receipt_data(raw_bytes=raw_bytes, ext=ext)
+    return {
+        "code": 200,
+        "success": True,
+        "filename": file.filename or f"receipt{ext}",
+        "mime_type": mime,
+        "size_bytes": len(raw_bytes),
+        **extracted,
+    }
+
+
+@router.post("/receipts/submit", summary="Submit Confirmed Receipt with Separate OCR & Confirmed Records (Near4You Only)")
+async def submit_receipt_with_ocr(
+    file: UploadFile = File(...),
+    ocr_data_json: str = Form(...),
+    confidence_scores_json: str = Form(...),
+    confirmed_data_json: str = Form(...),
+    caller: dict = Depends(verify_sathus_network_member),
+    db: AsyncSession = Depends(get_db),
+):
+    await unisus_pay_service.ensure_tables(db)
+    raw_bytes = await file.read()
+    try:
+        ext, mime = qr_receipt_ocr_service.validate_upload(
+            filename=file.filename or "receipt",
+            content_type=file.content_type,
+            raw_bytes=raw_bytes,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(ve))
+
+    try:
+        ocr_data = json.loads(ocr_data_json) if ocr_data_json else {}
+        confidence_scores = json.loads(confidence_scores_json) if confidence_scores_json else {}
+        confirmed_data = json.loads(confirmed_data_json) if confirmed_data_json else {}
+    except Exception:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid JSON payload in receipt submission.")
+
+    def _clean_field(val: Any) -> Optional[str]:
+        s = str(val or "").strip()
+        if not s or s.lower() == NOT_DETECTED.lower():
+            return None
+        return s
+
+    utr = _clean_field(confirmed_data.get("utr_number"))
+    tx_id = _clean_field(confirmed_data.get("transaction_id"))
+    amt_str = _clean_field(confirmed_data.get("amount"))
+    if not utr and not tx_id:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Either UTR Number or Transaction ID must be provided and confirmed.",
+        )
+
+    confirmed_amount: Optional[float] = None
+    if amt_str:
+        try:
+            confirmed_amount = float(amt_str.replace(",", "").replace("₹", "").strip())
+            if confirmed_amount <= 0:
+                raise ValueError()
+        except ValueError:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Confirmed amount must be a positive number.")
+    else:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Confirmed payment amount is required.")
+
+    # Duplicate check across non-rejected receipt submissions (UTR or Transaction ID)
+    dup_filters = []
+    if utr:
+        dup_filters.append(UnisusQrReceiptSubmissionModel.confirmed_utr_number == utr)
+    if tx_id:
+        dup_filters.append(UnisusQrReceiptSubmissionModel.confirmed_transaction_id == tx_id)
+
+    if dup_filters:
+        existing_dup = (
+            await db.execute(
+                select(UnisusQrReceiptSubmissionModel).where(
+                    UnisusQrReceiptSubmissionModel.company_ref_id == SATHUS_COMPANY_REF_ID,
+                    UnisusQrReceiptSubmissionModel.verification_status.in_(("PENDING_VERIFICATION", "VERIFIED")),
+                    or_(*dup_filters),
+                )
+            )
+        ).scalars().first()
+        if existing_dup:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Duplicate transaction detected (matches existing submission {existing_dup.submission_ref}).",
+            )
+
+    storage_path = qr_receipt_ocr_service.save_receipt_file(raw_bytes=raw_bytes, ext=ext)
+    submission_ref = f"N4Y-RCP-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{uuid.uuid4().hex[:8].upper()}"
+
+    row = UnisusQrReceiptSubmissionModel(
+        submission_ref=submission_ref,
+        tenant_id=DEFAULT_TENANT_ID,
+        company_id=SATHUS_COMPANY_ID,
+        company_ref_id=SATHUS_COMPANY_REF_ID,
+        retailer_id=caller["user_id"],
+        retailer_ref_id=caller.get("retailer_ref_id"),
+        retailer_code=caller.get("user_code"),
+        receipt_filename=file.filename or f"receipt{ext}",
+        receipt_mime_type=mime,
+        receipt_size_bytes=len(raw_bytes),
+        receipt_storage_path=storage_path,
+        ocr_extracted_data=ocr_data,
+        ocr_confidence_scores=confidence_scores,
+        retailer_confirmed_data=confirmed_data,
+        api_verified_data=None,
+        confirmed_transaction_id=tx_id,
+        confirmed_utr_number=utr,
+        confirmed_amount=confirmed_amount,
+        confirmed_upi_id=_clean_field(confirmed_data.get("upi_id")),
+        confirmed_payment_date=_clean_field(confirmed_data.get("payment_date")),
+        confirmed_payment_time=_clean_field(confirmed_data.get("payment_time")),
+        verification_status="PENDING_VERIFICATION",
+    )
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+
+    return {
+        "code": 200,
+        "success": True,
+        "submission": _serialize_receipt_submission(row),
+        "msg": "Receipt submitted for verification. Status: Pending Verification.",
+    }
+
+
+@router.get("/receipts", summary="List Own QR Receipt Submissions (Near4You Retailer)")
+async def list_retailer_receipts(
+    status_filter: Optional[str] = Query(None, alias="status"),
+    caller: dict = Depends(verify_sathus_network_member),
+    db: AsyncSession = Depends(get_db),
+):
+    await unisus_pay_service.ensure_tables(db)
+    stmt = select(UnisusQrReceiptSubmissionModel).where(
+        UnisusQrReceiptSubmissionModel.company_ref_id == SATHUS_COMPANY_REF_ID,
+        UnisusQrReceiptSubmissionModel.retailer_id == caller["user_id"],
+    )
+    if status_filter and status_filter.upper() != "ALL":
+        stmt = stmt.where(UnisusQrReceiptSubmissionModel.verification_status == status_filter.upper())
+
+    rows = (await db.execute(stmt.order_by(desc(UnisusQrReceiptSubmissionModel.created_date)).limit(100))).scalars().all()
+    return {
+        "code": 200,
+        "success": True,
+        "count": len(rows),
+        "items": [_serialize_receipt_submission(r) for r in rows],
+    }
+
+
+@router.get("/receipts/{submission_ref}/file", summary="Securely Stream Uploaded Receipt File (Near4You Authorized Only)")
+async def get_receipt_file(
+    submission_ref: str,
+    caller: dict = Depends(verify_sathus_network_member),
+    db: AsyncSession = Depends(get_db),
+):
+    await unisus_pay_service.ensure_tables(db)
+    row = (
+        await db.execute(
+            select(UnisusQrReceiptSubmissionModel).where(
+                UnisusQrReceiptSubmissionModel.submission_ref == submission_ref,
+                UnisusQrReceiptSubmissionModel.company_ref_id == SATHUS_COMPANY_REF_ID,
+            )
+        )
+    ).scalars().first()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Receipt submission not found.")
+
+    if not caller.get("is_admin") and str(row.retailer_id) != str(caller["user_id"]):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to access this receipt file.")
+
+    if not os.path.isfile(row.receipt_storage_path):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Stored receipt file not found on server.")
+
+    return FileResponse(
+        path=row.receipt_storage_path,
+        media_type=row.receipt_mime_type,
+        filename=row.receipt_filename,
+        content_disposition_type="inline",
+    )
+
+
+@router.get("/admin/receipts", summary="List & Filter Near4You Retailer Receipt Submissions (Near4You Admin Only)")
+async def admin_list_receipts(
+    search: Optional[str] = Query(None),
+    status_filter: Optional[str] = Query(None, alias="status"),
+    date_from: Optional[str] = Query(None),
+    date_to: Optional[str] = Query(None),
+    min_amount: Optional[float] = Query(None),
+    max_amount: Optional[float] = Query(None),
+    limit: int = Query(100, ge=1, le=500),
+    caller: dict = Depends(verify_sathus_network_member),
+    db: AsyncSession = Depends(get_db),
+):
+    if not caller.get("is_admin"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Near4You Admin authorization required.")
+    await unisus_pay_service.ensure_tables(db)
+
+    stmt = select(UnisusQrReceiptSubmissionModel).where(
+        UnisusQrReceiptSubmissionModel.company_ref_id == SATHUS_COMPANY_REF_ID
+    )
+    if status_filter and status_filter.upper() != "ALL":
+        stmt = stmt.where(UnisusQrReceiptSubmissionModel.verification_status == status_filter.upper())
+    if search and search.strip():
+        q = f"%{search.strip()}%"
+        stmt = stmt.where(
+            or_(
+                UnisusQrReceiptSubmissionModel.confirmed_utr_number.ilike(q),
+                UnisusQrReceiptSubmissionModel.confirmed_transaction_id.ilike(q),
+                UnisusQrReceiptSubmissionModel.submission_ref.ilike(q),
+                UnisusQrReceiptSubmissionModel.retailer_code.ilike(q),
+            )
+        )
+    if date_from:
+        stmt = stmt.where(UnisusQrReceiptSubmissionModel.created_date >= datetime.fromisoformat(f"{date_from}T00:00:00+00:00"))
+    if date_to:
+        stmt = stmt.where(UnisusQrReceiptSubmissionModel.created_date <= datetime.fromisoformat(f"{date_to}T23:59:59+00:00"))
+    if min_amount is not None:
+        stmt = stmt.where(UnisusQrReceiptSubmissionModel.confirmed_amount >= min_amount)
+    if max_amount is not None:
+        stmt = stmt.where(UnisusQrReceiptSubmissionModel.confirmed_amount <= max_amount)
+
+    rows = (await db.execute(stmt.order_by(desc(UnisusQrReceiptSubmissionModel.created_date)).limit(limit))).scalars().all()
+    ret_map: Dict[str, str] = {}
+    ret_rows = (
+        await db.execute(select(RetailerModel).where(RetailerModel.company_ref_id == SATHUS_COMPANY_REF_ID))
+    ).scalars().all()
+    for r in ret_rows:
+        ret_map[str(r.public_id)] = r.store_name or r.owner_name or r.retailer_code or ""
+
+    return {
+        "code": 200,
+        "success": True,
+        "count": len(rows),
+        "items": [_serialize_receipt_submission(row, ret_map.get(str(row.retailer_id))) for row in rows],
+    }
+
+
+@router.post("/admin/receipts/{submission_ref}/verify", summary="Verify or Reject Retailer Receipt Submission (Near4You Admin Only)")
+async def admin_verify_receipt(
+    submission_ref: str,
+    req: ReceiptVerifyRequest,
+    caller: dict = Depends(verify_sathus_network_member),
+    db: AsyncSession = Depends(get_db),
+):
+    if not caller.get("is_admin"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Near4You Admin authorization required.")
+    await unisus_pay_service.ensure_tables(db)
+
+    row = (
+        await db.execute(
+            select(UnisusQrReceiptSubmissionModel).where(
+                UnisusQrReceiptSubmissionModel.submission_ref == submission_ref,
+                UnisusQrReceiptSubmissionModel.company_ref_id == SATHUS_COMPANY_REF_ID,
+            )
+        )
+    ).scalars().first()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Receipt submission not found.")
+
+    if req.action == "REJECTED" and not (req.admin_remarks and req.admin_remarks.strip()):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Rejection remarks are required.")
+
+    api_verified_payload: Optional[Dict[str, Any]] = row.api_verified_data
+    ref_lookup = (req.link_unisus_reference_no or row.confirmed_utr_number or row.confirmed_transaction_id or "").strip()
+    if ref_lookup:
+        matched_pr = (
+            await db.execute(
+                select(UnisusPayPaymentRequestModel).where(
+                    UnisusPayPaymentRequestModel.company_ref_id == SATHUS_COMPANY_REF_ID,
+                    UnisusPayPaymentRequestModel.reference_no == ref_lookup,
+                )
+            )
+        ).scalars().first()
+        if matched_pr:
+            api_verified_payload = {
+                "source": "UNISUSPAY_PAYMENT_REQUEST",
+                "reference_no": matched_pr.reference_no,
+                "unisus_payment_request_id": matched_pr.unisus_payment_request_id,
+                "partner_status": matched_pr.status,
+                "amount": float(matched_pr.amount),
+                "net_amount": float(matched_pr.net_amount),
+                "callback_received_at": matched_pr.callback_received_at.isoformat() if matched_pr.callback_received_at else None,
+            }
+
+    row.verification_status = req.action
+    row.admin_remarks = req.admin_remarks.strip() if req.admin_remarks else None
+    row.verified_by = caller.get("actor_email") or "Near4You Admin"
+    row.verified_at = datetime.now(timezone.utc)
+    if api_verified_payload is not None:
+        row.api_verified_data = api_verified_payload
+
+    await db.commit()
+    await db.refresh(row)
+    return {
+        "code": 200,
+        "success": True,
+        "submission": _serialize_receipt_submission(row),
+        "msg": f"Receipt submission marked as {req.action}.",
     }

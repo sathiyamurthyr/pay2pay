@@ -36,6 +36,7 @@ import SendRoundedIcon from "@mui/icons-material/SendRounded";
 import apiClient from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useCompanyBranding } from "@/hooks/useCompanyBranding";
+import QrReceiptOcrPanel from "@/components/near4you/QrReceiptOcrPanel";
 
 interface UnisusQr {
   qr_id: string;
@@ -104,6 +105,7 @@ export default function Near4YouQrPayinPage() {
     );
   }, [user, branding]);
 
+  const [mainTab, setMainTab] = useState(0);
   const [qrs, setQrs] = useState<UnisusQr[]>([]);
   const [selectedQrId, setSelectedQrId] = useState<string>("");
   const [loadingQrs, setLoadingQrs] = useState(false);
@@ -330,6 +332,16 @@ export default function Near4YouQrPayinPage() {
         </Alert>
       )}
 
+      <Paper variant="outlined" sx={{ mb: 3, borderRadius: 2 }}>
+        <Tabs value={mainTab} onChange={(_, v) => setMainTab(v)} sx={{ px: 2 }}>
+          <Tab label="QR Payin & Payment Submit" />
+          <Tab label="Receipt Upload & OCR Verification" />
+        </Tabs>
+      </Paper>
+
+      {mainTab === 1 ? (
+        <QrReceiptOcrPanel />
+      ) : (
       <Grid container spacing={3}>
         {/* Left Column: QR Display */}
         <Grid size={{ xs: 12, md: 5 }}>
@@ -657,6 +669,7 @@ export default function Near4YouQrPayinPage() {
           </Card>
         </Grid>
       </Grid>
+      )}
     </Box>
   );
 }

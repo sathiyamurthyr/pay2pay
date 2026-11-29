@@ -26,7 +26,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import AsyncSessionLocal
 from app.infrastructure.db.unisus_pay_models import (
     UnisusPayQrCodeModel, UnisusPayPaymentRequestModel, UnisusPayConfigModel,
-    UnisusQrMdrConfigModel, SATHUS_COMPANY_ID, SATHUS_COMPANY_REF_ID, DEFAULT_TENANT_ID
+    UnisusQrMdrConfigModel, UnisusQrReceiptSubmissionModel,
+    SATHUS_COMPANY_ID, SATHUS_COMPANY_REF_ID, DEFAULT_TENANT_ID
 )
 from app.infrastructure.db.topup_request_model import TopupRequestModel
 from app.infrastructure.db.models import (
@@ -83,6 +84,7 @@ class UnisusPayService:
                     await db.commit()
                 conn = await db.connection()
                 await conn.run_sync(lambda sc: UnisusQrMdrConfigModel.__table__.create(sc, checkfirst=True))
+                await conn.run_sync(lambda sc: UnisusQrReceiptSubmissionModel.__table__.create(sc, checkfirst=True))
                 await db.commit()
             except Exception:
                 await db.rollback()

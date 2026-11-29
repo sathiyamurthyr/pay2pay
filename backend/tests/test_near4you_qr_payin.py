@@ -19,6 +19,7 @@ def _compile_bigint_sqlite(type_, compiler, **kw):
     return "INTEGER"
 
 from app.application.unisus_pay_service import UnisusPayService
+from app.application.qr_receipt_ocr_service import QrReceiptOcrService, NOT_DETECTED
 from app.core.database import Base, get_db
 from app.core.security import create_access_token
 from app.infrastructure.db.models import (
@@ -37,6 +38,7 @@ from app.infrastructure.db.unisus_pay_models import (
     UnisusPayPaymentRequestModel,
     UnisusPayQrCodeModel,
     UnisusQrMdrConfigModel,
+    UnisusQrReceiptSubmissionModel,
 )
 from app.main import app
 
@@ -58,6 +60,7 @@ async def near4you_qr_db():
         UnisusPayPaymentRequestModel.__table__,
         UnisusPayConfigModel.__table__,
         UnisusQrMdrConfigModel.__table__,
+        UnisusQrReceiptSubmissionModel.__table__,
     ]
     async with engine.begin() as conn:
         await conn.run_sync(lambda sc: Base.metadata.create_all(sc, tables=tables))
@@ -300,3 +303,147 @@ async def test_admin_qr_sync_3_per_day_limit_and_retailer_db_read(near4you_qr_db
         assert ret_res.status_code == 200
         assert ret_res.json()["data"]["qrs"][0]["qr_id"] == "QR9001"
         assert mock_qr.call_count == calls_before
+
+
+def test_qr_receipt_ocr_parser_extracts_and_marks_missing_not_detected():
+    sample_text = """
+    PhonePe Payment Successful
+    ₹ 2,500.00
+    To: SATHUS TECHNOLOGY PRIVATE LIMITED
+    From: Sathiyamurthy R
+    UPI ID: sathiya@okicici
+    Transaction ID: T2411292105123456
+    UTR: 433412345678
+    29 Nov 2026 09:05 PM
+    HDFC Bank
+    """
+    parsed = QrReceiptOcrService.parse_receipt_text(sample_text, [("433412345678", 92.0)], "pytesseract")
+    d = parsed["ocr_data"]
+    assert d["amount"] == "2500.00"
+    assert d["transaction_id"] == "T2411292105123456"
+    assert d["utr_number"] == "433412345678"
+    assert d["upi_id"] == "sathiya@okicici"
+    assert d["payer_name"] == "Sathiyamurthy R"
+    assert d["payee_name"] == "SATHUS TECHNOLOGY PRIVATE LIMITED"
+    assert d["payment_status"] == "Success"
+    assert d["bank_name"] == "HDFC Bank"
+    assert d["remarks"] == NOT_DETECTED
+
+
+@pytest.mark.asyncio
+async def test_receipt_ocr_upload_confirm_duplicate_isolation_and_admin_verify(near4you_qr_db, tmp_path, monkeypatch):
+    import json
+    from app.application import qr_receipt_ocr_service as mod
+
+    monkeypatch.setattr(mod, "STORAGE_ROOT", tmp_path)
+    _, ids = near4you_qr_db
+    c1 = "c1111111-1111-1111-1111-111111111111"
+    c2 = "b1e02b56-7742-4549-a4ef-31f5378f00a8"
+    adm_headers = _auth_header(ids["adm1"], "ADMIN", 1, c1)
+    r1_headers = _auth_header(ids["r1"], "RETAILER", 1, c1, 101, "N4Y-101")
+    r1b_headers = _auth_header(ids["r1b"], "RETAILER", 1, c1, 102, "N4Y-102")
+    sms_headers = _auth_header(ids["r2"], "RETAILER", 2, c2, 201, "SMS-201")
+
+    fake_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+    monkeypatch.setattr(
+        QrReceiptOcrService,
+        "extract_receipt_data",
+        classmethod(lambda cls, raw_bytes, ext: {
+            "ocr_data": {
+                "transaction_id": "TXN-OCR-111",
+                "utr_number": "433400001111",
+                "amount": "1500.00",
+                "upi_id": "ret1@okaxis",
+                "payer_name": "Retailer One",
+                "payee_name": "Near4You",
+                "payment_date": "29/11/2026",
+                "payment_time": "09:10 PM",
+                "payment_status": "Success",
+                "bank_name": "Axis Bank",
+                "payment_method": "UPI",
+                "remarks": "Not Detected",
+            },
+            "confidence_scores": {"utr_number": 94.0, "amount": 96.0, "overall": 95.0},
+            "ocr_engine": "pytesseract",
+        }),
+    )
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        # 1. Invalid extension rejected
+        bad = await client.post(
+            "/api/v1/unisus/receipts/ocr-extract",
+            headers=r1_headers,
+            files={"file": ("hack.exe", b"MZ123", "application/octet-stream")},
+        )
+        assert bad.status_code == 422
+
+        # 2. SMSPAY retailer blocked (403)
+        blocked = await client.post(
+            "/api/v1/unisus/receipts/ocr-extract",
+            headers=sms_headers,
+            files={"file": ("rcpt.png", fake_png, "image/png")},
+        )
+        assert blocked.status_code == 403
+
+        # 3. Near4You retailer extracts OCR
+        ext_res = await client.post(
+            "/api/v1/unisus/receipts/ocr-extract",
+            headers=r1_headers,
+            files={"file": ("rcpt.png", fake_png, "image/png")},
+        )
+        assert ext_res.status_code == 200
+        ocr_data = ext_res.json()["ocr_data"]
+        scores = ext_res.json()["confidence_scores"]
+        confirmed = {**ocr_data, "amount": "1500.00", "remarks": "Confirmed by retailer"}
+
+        # 4. Submit receipt -> status must be PENDING_VERIFICATION (never auto-verified)
+        sub_res = await client.post(
+            "/api/v1/unisus/receipts/submit",
+            headers=r1_headers,
+            files={"file": ("rcpt.png", fake_png, "image/png")},
+            data={
+                "ocr_data_json": json.dumps(ocr_data),
+                "confidence_scores_json": json.dumps(scores),
+                "confirmed_data_json": json.dumps(confirmed),
+            },
+        )
+        assert sub_res.status_code == 200
+        sub = sub_res.json()["submission"]
+        assert sub["verification_status"] == "PENDING_VERIFICATION"
+        sub_ref = sub["submission_ref"]
+
+        # 5. Duplicate UTR blocked (422)
+        dup_res = await client.post(
+            "/api/v1/unisus/receipts/submit",
+            headers=r1_headers,
+            files={"file": ("rcpt.png", fake_png, "image/png")},
+            data={
+                "ocr_data_json": json.dumps(ocr_data),
+                "confidence_scores_json": json.dumps(scores),
+                "confirmed_data_json": json.dumps(confirmed),
+            },
+        )
+        assert dup_res.status_code == 422
+
+        # 6. Retailer 2 cannot list or view Retailer 1's receipt file
+        r2_list = await client.get("/api/v1/unisus/receipts", headers=r1b_headers)
+        assert r2_list.status_code == 200
+        assert len(r2_list.json()["items"]) == 0
+        assert (await client.get(f"/api/v1/unisus/receipts/{sub_ref}/file", headers=r1b_headers)).status_code == 403
+
+        # 7. Retailer 1 & Admin can view original receipt file
+        assert (await client.get(f"/api/v1/unisus/receipts/{sub_ref}/file", headers=r1_headers)).status_code == 200
+        assert (await client.get(f"/api/v1/unisus/receipts/{sub_ref}/file", headers=adm_headers)).status_code == 200
+
+        # 8. Admin searches & verifies submission
+        adm_list = await client.get("/api/v1/unisus/admin/receipts?search=433400001111", headers=adm_headers)
+        assert adm_list.status_code == 200
+        assert len(adm_list.json()["items"]) == 1
+
+        ver_res = await client.post(
+            f"/api/v1/unisus/admin/receipts/{sub_ref}/verify",
+            headers=adm_headers,
+            json={"action": "VERIFIED", "admin_remarks": "Verified against bank statement"},
+        )
+        assert ver_res.status_code == 200
+        assert ver_res.json()["submission"]["verification_status"] == "VERIFIED"
