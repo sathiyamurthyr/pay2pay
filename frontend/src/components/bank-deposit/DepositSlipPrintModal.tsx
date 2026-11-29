@@ -9,7 +9,6 @@ import {
   Button,
   Box,
   Typography,
-  Divider,
   Chip,
   Alert,
 } from "@mui/material";
@@ -66,6 +65,12 @@ interface DepositSlipPrintModalProps {
 const fmtINR = (v: number) =>
   `₹${Number(v || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
+const splitRupeesPaise = (v: number) => {
+  const fixed = Number(v || 0).toFixed(2);
+  const [rs, ps] = fixed.split(".");
+  return { rs: Number(rs).toLocaleString("en-IN"), ps };
+};
+
 export const DepositSlipPrintModal: React.FC<DepositSlipPrintModalProps> = ({
   open,
   onClose,
@@ -75,254 +80,326 @@ export const DepositSlipPrintModal: React.FC<DepositSlipPrintModalProps> = ({
   if (!slip) return null;
 
   const isReceipt = mode === "receipt" && (slip.txn_status === "CREDITED" || slip.txn_status === "APPROVED");
+  const { rs, ps } = splitRupeesPaise(slip.txn_amount);
+  const acctDigits = (slip.dest_account_number || "").split("");
+  const accTypes = ["CURRENT", "SAVINGS", "OD", "CC"];
 
   const handlePrint = () => {
-    const html = `
+    const digitCells = acctDigits
+      .map((d) => `<span class="digit-box">${d}</span>`)
+      .join("");
+    const acctChecks = accTypes
+      .map((t) => `<span class="chk">${slip.dest_account_type === t ? "☑" : "☐"} ${t}</span>`)
+      .join(" ");
+
+    const slipHtml = `
       <!DOCTYPE html>
       <html>
       <head>
-        <title>${isReceipt ? "Approval Receipt" : "Bank Deposit Instruction Slip"} - ${slip.deposit_ref_no}</title>
+        <title>${isReceipt ? "Approval Receipt" : "Bank Deposit Slip"} - ${slip.deposit_ref_no}</title>
         <style>
-          body { font-family: 'Segoe UI', Arial, sans-serif; color: #0f172a; margin: 24px; }
-          .sheet { border: 2px solid #1e293b; border-radius: 10px; padding: 20px; max-width: 780px; margin: 0 auto; }
-          .hdr { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #cbd5e1; padding-bottom: 12px; margin-bottom: 14px; }
-          .title { font-size: 20px; font-weight: 800; color: #1e3a8a; }
-          .sub { font-size: 12px; color: #475569; margin-top: 2px; }
-          .notice { background: #fef3c7; border: 1px solid #f59e0b; padding: 8px 12px; border-radius: 6px; font-size: 11.5px; color: #92400e; margin-bottom: 14px; font-weight: 600; }
-          .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 18px; margin-bottom: 14px; }
-          .field { border-bottom: 1px dashed #cbd5e1; padding: 5px 0; }
-          .lbl { font-size: 10.5px; text-transform: uppercase; color: #64748b; font-weight: 700; }
-          .val { font-size: 13px; font-weight: 700; color: #0f172a; margin-top: 2px; }
-          .amt-box { background: #f8fafc; border: 1.5px solid #94a3b8; border-radius: 8px; padding: 12px; margin: 12px 0; }
-          .sigs { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-top: 28px; }
-          .sig-box { border: 1px dashed #94a3b8; border-radius: 8px; height: 74px; padding: 10px; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; font-size: 11.5px; color: #475569; font-weight: 600; }
-          @media print { body { margin: 0; } }
+          @page { size: A4 landscape; margin: 10mm; }
+          * { box-sizing: border-box; }
+          body { font-family: 'Segoe UI', Arial, sans-serif; color: #0f172a; margin: 0; padding: 10px; font-size: 11px; }
+          .notice { background: #fef3c7; border: 1px solid #d97706; padding: 6px 10px; border-radius: 4px; font-size: 10.5px; color: #92400e; margin-bottom: 8px; font-weight: 600; text-align: center; }
+          .slip-wrap { display: flex; border: 2px solid #1e3a8a; background: #fff; min-height: 490px; }
+          .left-pane { width: 35%; padding: 12px; border-right: 2px dashed #64748b; display: flex; flex-direction: column; justify-content: space-between; }
+          .right-pane { width: 65%; padding: 12px 14px; display: flex; flex-direction: column; justify-content: space-between; }
+          .bank-hdr { background: #1e3a8a; color: #fff; padding: 7px 10px; display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+          .bank-name { font-size: 14px; font-weight: 800; letter-spacing: 0.4px; }
+          .copy-tag { font-size: 9.5px; font-weight: 700; background: rgba(255,255,255,0.2); padding: 2px 6px; border-radius: 3px; }
+          .row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; gap: 8px; }
+          .lbl { font-size: 9.5px; color: #475569; font-weight: 700; text-transform: uppercase; }
+          .val { font-size: 11px; font-weight: 700; color: #0f172a; }
+          .line-field { border-bottom: 1px solid #94a3b8; padding: 3px 0; margin-bottom: 6px; }
+          .digits-row { display: flex; flex-wrap: wrap; gap: 2px; margin: 4px 0 6px; }
+          .digit-box { display: inline-flex; width: 17px; height: 20px; border: 1px solid #334155; align-items: center; justify-content: center; font-weight: 800; font-family: monospace; font-size: 11px; background: #f8fafc; }
+          .chk { font-size: 9.5px; font-weight: 700; margin-right: 6px; }
+          table { width: 100%; border-collapse: collapse; margin: 6px 0; }
+          th, td { border: 1px solid #475569; padding: 4px 6px; font-size: 10px; }
+          th { background: #e2e8f0; font-weight: 800; text-transform: uppercase; }
+          .num { text-align: right; font-family: monospace; font-weight: 700; }
+          .words-box { border: 1px solid #64748b; padding: 5px 8px; background: #f8fafc; margin: 6px 0; min-height: 34px; }
+          .sig-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; margin-top: 14px; }
+          .sig-cell { border-top: 1px solid #475569; padding-top: 4px; text-align: center; font-size: 9.5px; font-weight: 700; color: #334155; margin-top: 26px; }
+          .stamp-box { border: 1px dashed #64748b; height: 48px; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 3px; font-size: 9px; color: #64748b; font-weight: 700; }
+          @media print { body { padding: 0; } }
         </style>
       </head>
       <body>
-        <div class="sheet">
-          <div class="hdr">
+        ${
+          !isReceipt
+            ? `<div class="notice">DEPOSIT INSTRUCTION SLIP — Prepared via ${slip.company_name} (${slip.retailer_code}). This is NOT a bank-issued acknowledgement. Upload the official bank receipt after deposit.</div>`
+            : `<div class="notice" style="background:#dcfce7;border-color:#16a34a;color:#166534;">APPROVED &amp; CREDITED RECEIPT — Wallet Credit Ref: ${slip.wallet_credit_ref || "N/A"} | Net Credited: ${fmtINR(slip.net_credit_amount)}</div>`
+        }
+        <div class="slip-wrap">
+          <!-- LEFT PANE: CUSTOMER COPY / COUNTERFOIL -->
+          <div class="left-pane">
             <div>
-              <div class="title">${slip.company_name}</div>
-              <div class="sub">${isReceipt ? "DEPOSIT APPROVAL & WALLET CREDIT RECEIPT" : "BANK DEPOSIT INSTRUCTION SLIP"}</div>
-            </div>
-            <div style="text-align:right">
-              <div class="lbl">Deposit Reference No.</div>
-              <div class="val">${slip.deposit_ref_no}</div>
-              <div class="sub">Date: ${slip.deposit_date}</div>
-            </div>
-          </div>
-
-          ${
-            !isReceipt
-              ? `<div class="notice">IMPORTANT: This is a system-generated deposit instruction slip for bank deposit preparation. It is NOT a bank-issued acknowledgement. Please upload the official bank acknowledgement receipt after depositing funds.</div>`
-              : `<div class="notice" style="background:#dcfce7;border-color:#16a34a;color:#166534;">APPROVED &amp; CREDITED — Wallet Credit Ref: ${slip.wallet_credit_ref || "N/A"} | Approved By: ${slip.approved_by || "Admin"}</div>`
-          }
-
-          <div class="grid">
-            <div class="field"><div class="lbl">Retailer Business Name</div><div class="val">${slip.retailer_business_name}</div></div>
-            <div class="field"><div class="lbl">Retailer ID</div><div class="val">${slip.retailer_code}</div></div>
-            <div class="field"><div class="lbl">Destination Bank Name</div><div class="val">${slip.dest_bank_name}</div></div>
-            <div class="field"><div class="lbl">Destination A/C Holder</div><div class="val">${slip.dest_account_holder}</div></div>
-            <div class="field"><div class="lbl">Destination A/C Number</div><div class="val">${slip.dest_account_number}</div></div>
-            <div class="field"><div class="lbl">Destination IFSC &amp; Branch</div><div class="val">${slip.dest_ifsc_code} ${slip.dest_branch_name ? `(${slip.dest_branch_name})` : ""}</div></div>
-            <div class="field"><div class="lbl">Source Bank Name</div><div class="val">${slip.source_bank_name}</div></div>
-            <div class="field"><div class="lbl">Depositor Name</div><div class="val">${slip.depositor_name}</div></div>
-            <div class="field"><div class="lbl">Payment / Deposit Mode</div><div class="val">${slip.deposit_mode}</div></div>
-            <div class="field"><div class="lbl">Cheque / UTR / Ref No.</div><div class="val">${slip.utr_number || slip.cheque_or_utr_no || "—"}</div></div>
-          </div>
-
-          <div class="amt-box">
-            <div style="display:flex;justify-content:space-between;align-items:center;">
-              <div>
-                <div class="lbl">Deposit Amount (Numbers)</div>
-                <div style="font-size:22px;font-weight:800;color:#1e3a8a;">${fmtINR(slip.txn_amount)}</div>
+              <div class="bank-hdr">
+                <div>
+                  <div class="bank-name">${slip.dest_bank_name}</div>
+                  <div style="font-size:9px;opacity:0.9;">Branch: ${slip.dest_branch_name || "Main Branch"}</div>
+                </div>
+                <span class="copy-tag">CUSTOMER COPY</span>
               </div>
-              <div style="text-align:right;max-width:60%;">
-                <div class="lbl">Deposit Amount (In Words)</div>
+              <div class="row">
+                <div><span class="lbl">Date:</span> <span class="val">${slip.deposit_date}</span></div>
+                <div><span class="lbl">Ref:</span> <span class="val">${slip.deposit_ref_no}</span></div>
+              </div>
+              <div style="margin-bottom:4px;">${acctChecks}</div>
+              <div class="lbl">Account Number</div>
+              <div class="digits-row">${digitCells}</div>
+              <div class="line-field"><span class="lbl">Name:</span> <span class="val">${slip.dest_account_holder}</span></div>
+              <div class="line-field"><span class="lbl">IFSC:</span> <span class="val">${slip.dest_ifsc_code}</span> &nbsp; <span class="lbl">Mode:</span> <span class="val">${slip.deposit_mode}</span></div>
+              <div class="line-field"><span class="lbl">Source Bank:</span> <span class="val">${slip.source_bank_name}</span></div>
+              <div class="line-field"><span class="lbl">UTR / Cheque No:</span> <span class="val">${slip.utr_number || slip.cheque_or_utr_no || "—"}</span></div>
+
+              <table>
+                <thead><tr><th>Particulars</th><th class="num">Rupees</th><th class="num">Ps.</th></tr></thead>
+                <tbody>
+                  <tr><td>${slip.deposit_mode} Deposit</td><td class="num">${rs}</td><td class="num">${ps}</td></tr>
+                  <tr><td style="font-weight:800;">TOTAL</td><td class="num">${rs}</td><td class="num">${ps}</td></tr>
+                </tbody>
+              </table>
+
+              <div class="words-box">
+                <div class="lbl">Amount in Words</div>
+                <div class="val" style="font-size:10px;">${slip.amount_in_words}</div>
+              </div>
+            </div>
+
+            <div>
+              <div class="line-field"><span class="lbl">Depositor:</span> <span class="val">${slip.depositor_name}</span></div>
+              <div class="stamp-box">Receiving Officer / Bank Stamp</div>
+            </div>
+          </div>
+
+          <!-- RIGHT PANE: BANK COPY -->
+          <div class="right-pane">
+            <div>
+              <div class="bank-hdr">
+                <div>
+                  <div class="bank-name">${slip.dest_bank_name} — PAY-IN SLIP</div>
+                  <div style="font-size:9.5px;opacity:0.9;">Branch: ${slip.dest_branch_name || "Main Branch"} | Company: ${slip.company_name}</div>
+                </div>
+                <span class="copy-tag">BANK COPY</span>
+              </div>
+
+              <div class="row">
+                <div><span class="lbl">Retailer:</span> <span class="val">${slip.retailer_business_name} (${slip.retailer_code})</span></div>
+                <div><span class="lbl">Deposit Date:</span> <span class="val">${slip.deposit_date}</span></div>
+                <div><span class="lbl">Ref No:</span> <span class="val">${slip.deposit_ref_no}</span></div>
+              </div>
+
+              <div class="row">
+                <div>${acctChecks}</div>
+                <div><span class="lbl">IFSC Code:</span> <span class="val">${slip.dest_ifsc_code}</span></div>
+              </div>
+
+              <div class="lbl">Paid into the Credit of Account Number</div>
+              <div class="digits-row">${digitCells}</div>
+              <div class="line-field"><span class="lbl">Account Holder Name:</span> <span class="val">${slip.dest_account_holder}</span></div>
+
+              <div style="display:grid;grid-template-columns:1fr 1.5fr;gap:8px;">
+                <table>
+                  <thead><tr><th>Cash Notes</th><th class="num">Pcs</th><th class="num">Amount</th></tr></thead>
+                  <tbody>
+                    <tr><td>₹ 500 ×</td><td></td><td></td></tr>
+                    <tr><td>₹ 200 ×</td><td></td><td></td></tr>
+                    <tr><td>₹ 100 ×</td><td></td><td></td></tr>
+                    <tr><td>₹ 50 ×</td><td></td><td></td></tr>
+                    <tr><td>Others / Coins</td><td></td><td></td></tr>
+                    <tr><td style="font-weight:800;">Cash Total</td><td></td><td class="num">${slip.deposit_mode === "CASH" ? rs : ""}</td></tr>
+                  </tbody>
+                </table>
+
+                <table>
+                  <thead><tr><th>Cheque / Transfer Details (${slip.deposit_mode})</th><th>UTR / Chq No.</th><th class="num">Rupees</th><th class="num">Ps.</th></tr></thead>
+                  <tbody>
+                    <tr>
+                      <td>From: ${slip.source_bank_name}</td>
+                      <td>${slip.utr_number || slip.cheque_or_utr_no || "—"}</td>
+                      <td class="num">${rs}</td>
+                      <td class="num">${ps}</td>
+                    </tr>
+                    <tr><td>&nbsp;</td><td></td><td></td><td></td></tr>
+                    <tr><td>&nbsp;</td><td></td><td></td><td></td></tr>
+                    ${
+                      isReceipt
+                        ? `<tr><td colspan="2">Less: Processing (${fmtINR(slip.processing_charge)}) + GST (${fmtINR(slip.gst_amount)})</td><td class="num" colspan="2">-${fmtINR(slip.total_debit_charges)}</td></tr>
+                           <tr><td colspan="2" style="font-weight:800;color:#15803d;">NET CREDITED TO WALLET</td><td class="num" colspan="2" style="color:#15803d;">${fmtINR(slip.net_credit_amount)}</td></tr>`
+                        : `<tr><td colspan="2" style="font-weight:800;">GRAND TOTAL</td><td class="num">${rs}</td><td class="num">${ps}</td></tr>`
+                    }
+                  </tbody>
+                </table>
+              </div>
+
+              <div class="words-box">
+                <div class="lbl">Total Amount in Words</div>
                 <div class="val">${slip.amount_in_words}</div>
               </div>
+              <div class="line-field"><span class="lbl">Depositor Name &amp; Mobile:</span> <span class="val">${slip.depositor_name} ${slip.depositor_mobile ? `(${slip.depositor_mobile})` : ""}</span> &nbsp;|&nbsp; <span class="lbl">Remarks:</span> <span class="val">${slip.retailer_remarks || "—"}</span></div>
             </div>
-            ${
-              isReceipt
-                ? `<hr style="border:none;border-top:1px solid #cbd5e1;margin:10px 0;" />
-                   <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;font-size:12px;">
-                     <div><span class="lbl">Processing Charge</span><div class="val">${fmtINR(slip.processing_charge)}</div></div>
-                     <div><span class="lbl">GST on Charges</span><div class="val">${fmtINR(slip.gst_amount)}</div></div>
-                     <div><span class="lbl">Total Debit Charges</span><div class="val">${fmtINR(slip.total_debit_charges)}</div></div>
-                     <div><span class="lbl">Net Wallet Credit</span><div class="val" style="color:#15803d;">${fmtINR(slip.net_credit_amount)}</div></div>
-                   </div>`
-                : ""
-            }
-          </div>
 
-          <div class="field"><div class="lbl">Remarks</div><div class="val">${slip.retailer_remarks || "—"}</div></div>
-
-          <div class="sigs">
-            <div class="sig-box">Authorized Signature (Depositor / Retailer)</div>
-            <div class="sig-box">Bank Acknowledgement / Stamp Section</div>
+            <div class="sig-grid">
+              <div class="sig-cell">Signature of Depositor</div>
+              <div class="sig-cell">Cashier / Verifying Officer</div>
+              <div class="stamp-box">Bank Seal / Stamp</div>
+            </div>
           </div>
         </div>
         <script>window.onload = function() { window.print(); };</script>
       </body>
       </html>
     `;
-    const win = window.open("", "_blank", "width=900,height=720");
+    const win = window.open("", "_blank", "width=1100,height=720");
     if (win) {
       win.document.open();
-      win.document.write(html);
+      win.document.write(slipHtml);
       win.document.close();
     }
   };
 
   return (
-    <Dialog open={open} onClose={onClose} maxWidth="md" fullWidth>
+    <Dialog open={open} onClose={onClose} maxWidth="lg" fullWidth>
       <DialogTitle sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontWeight: 800 }}>
-        <span>{isReceipt ? "Approval & Wallet Credit Receipt" : "Bank Deposit Instruction Slip"}</span>
+        <span>{isReceipt ? "Approval & Wallet Credit Receipt" : "Bank Pay-In / Deposit Instruction Slip"}</span>
         <Chip label={slip.txn_status.replace(/_/g, " ")} color={isReceipt ? "success" : "primary"} size="small" />
       </DialogTitle>
       <DialogContent dividers>
         {!isReceipt ? (
-          <Alert severity="warning" sx={{ mb: 2, fontSize: "12.5px" }}>
-            This is a generated deposit instruction slip for preparing your bank deposit. It is{" "}
-            <strong>not</strong> an official bank-issued acknowledgement. Upload the actual bank receipt after depositing.
+          <Alert severity="warning" sx={{ mb: 2, fontSize: "12px" }}>
+            <strong>Deposit Instruction Slip:</strong> For bank deposit preparation only. This is <strong>not</strong> a bank-issued acknowledgement. Upload the official bank receipt after depositing.
           </Alert>
         ) : (
-          <Alert severity="success" sx={{ mb: 2, fontSize: "12.5px" }}>
-            Approved by <strong>{slip.approved_by || "Admin"}</strong> • Wallet Credit Ref:{" "}
-            <strong>{slip.wallet_credit_ref}</strong>
+          <Alert severity="success" sx={{ mb: 2, fontSize: "12px" }}>
+            Approved by <strong>{slip.approved_by || "Admin"}</strong> • Wallet Credit Ref: <strong>{slip.wallet_credit_ref}</strong> • Net Credited: <strong>{fmtINR(slip.net_credit_amount)}</strong>
           </Alert>
         )}
 
-        <Box sx={{ border: "1.5px solid #CBD5E1", borderRadius: 2.5, p: 2.5, bgcolor: "#F8FAFC" }}>
-          <Box sx={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 1, mb: 2 }}>
+        {/* Dual-Pane Classic Bank Pay-In Slip Preview */}
+        <Box
+          sx={{
+            display: "grid",
+            gridTemplateColumns: { xs: "1fr", md: "1fr 1.85fr" },
+            border: "2px solid #1E3A8A",
+            borderRadius: 1,
+            bgcolor: "#FFFFFF",
+            overflow: "hidden",
+          }}
+        >
+          {/* Left Counterfoil */}
+          <Box sx={{ p: 2, borderRight: { md: "2px dashed #64748B" }, borderBottom: { xs: "2px dashed #64748B", md: "none" }, display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
             <Box>
-              <Typography variant="h6" sx={{ fontWeight: 800, color: "#1E3A8A" }}>
-                {slip.company_name}
-              </Typography>
-              <Typography variant="caption" color="text.secondary">
-                {slip.retailer_business_name} ({slip.retailer_code})
-              </Typography>
-            </Box>
-            <Box sx={{ textAlign: { xs: "left", sm: "right" } }}>
-              <Typography variant="caption" color="text.secondary">
-                Deposit Ref No.
-              </Typography>
-              <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>
-                {slip.deposit_ref_no}
-              </Typography>
-              <Typography variant="caption" color="text.secondary">
-                Deposit Date: {slip.deposit_date}
-              </Typography>
-            </Box>
-          </Box>
+              <Box sx={{ bgcolor: "#1E3A8A", color: "#FFF", px: 1.25, py: 0.75, mb: 1.25, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <Box>
+                  <Typography variant="subtitle2" fontWeight={800} lineHeight={1.1}>{slip.dest_bank_name}</Typography>
+                  <Typography variant="caption" sx={{ opacity: 0.85, fontSize: "10px" }}>{slip.dest_branch_name || "Main Branch"}</Typography>
+                </Box>
+                <Chip label="CUSTOMER COPY" size="small" sx={{ bgcolor: "rgba(255,255,255,0.2)", color: "#FFF", fontSize: "9px", height: 20 }} />
+              </Box>
 
-          <Divider sx={{ mb: 2 }} />
+              <Typography variant="caption" display="block"><strong>Date:</strong> {slip.deposit_date} | <strong>Ref:</strong> {slip.deposit_ref_no}</Typography>
+              <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.75, fontWeight: 700 }}>A/C NUMBER ({slip.dest_account_type})</Typography>
+              <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.3, my: 0.5 }}>
+                {acctDigits.map((d, idx) => (
+                  <Box key={idx} sx={{ width: 18, height: 22, border: "1px solid #334155", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: "monospace", fontWeight: 800, fontSize: "11px", bgcolor: "#F8FAFC" }}>
+                    {d}
+                  </Box>
+                ))}
+              </Box>
+              <Typography variant="caption" display="block" sx={{ mt: 0.75 }}><strong>Name:</strong> {slip.dest_account_holder}</Typography>
+              <Typography variant="caption" display="block"><strong>IFSC:</strong> {slip.dest_ifsc_code}</Typography>
+              <Typography variant="caption" display="block"><strong>Mode:</strong> {slip.deposit_mode} ({slip.utr_number || slip.cheque_or_utr_no || "—"})</Typography>
 
-          <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" }, gap: 1.5, mb: 2 }}>
-            <Box>
-              <Typography variant="caption" color="text.secondary">Destination Bank</Typography>
-              <Typography variant="body2" fontWeight={700}>{slip.dest_bank_name}</Typography>
-            </Box>
-            <Box>
-              <Typography variant="caption" color="text.secondary">Account Holder Name</Typography>
-              <Typography variant="body2" fontWeight={700}>{slip.dest_account_holder}</Typography>
-            </Box>
-            <Box>
-              <Typography variant="caption" color="text.secondary">Account Number</Typography>
-              <Typography variant="body2" fontWeight={700}>{slip.dest_account_number}</Typography>
-            </Box>
-            <Box>
-              <Typography variant="caption" color="text.secondary">IFSC & Branch</Typography>
-              <Typography variant="body2" fontWeight={700}>
-                {slip.dest_ifsc_code} {slip.dest_branch_name ? `(${slip.dest_branch_name})` : ""}
-              </Typography>
-            </Box>
-            <Box>
-              <Typography variant="caption" color="text.secondary">Source Bank</Typography>
-              <Typography variant="body2" fontWeight={700}>{slip.source_bank_name}</Typography>
-            </Box>
-            <Box>
-              <Typography variant="caption" color="text.secondary">Depositor Name</Typography>
-              <Typography variant="body2" fontWeight={700}>{slip.depositor_name}</Typography>
-            </Box>
-            <Box>
-              <Typography variant="caption" color="text.secondary">Payment / Deposit Mode</Typography>
-              <Typography variant="body2" fontWeight={700}>{slip.deposit_mode}</Typography>
-            </Box>
-            <Box>
-              <Typography variant="caption" color="text.secondary">Cheque / UTR / Reference No.</Typography>
-              <Typography variant="body2" fontWeight={700}>{slip.utr_number || slip.cheque_or_utr_no || "—"}</Typography>
-            </Box>
-          </Box>
-
-          <Box sx={{ p: 1.75, borderRadius: 2, bgcolor: "#FFFFFF", border: "1px solid #CBD5E1", mb: 2 }}>
-            <Box sx={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 1 }}>
-              <Box>
-                <Typography variant="caption" color="text.secondary">Deposit Amount</Typography>
-                <Typography variant="h5" sx={{ fontWeight: 800, color: "#1E3A8A" }}>
-                  {fmtINR(slip.txn_amount)}
+              <Box sx={{ mt: 1, border: "1px solid #475569", p: 0.75, bgcolor: "#F8FAFC" }}>
+                <Box sx={{ display: "flex", justifyContent: "space-between" }}>
+                  <Typography variant="caption" fontWeight={700}>TOTAL</Typography>
+                  <Typography variant="caption" fontWeight={800} fontFamily="monospace">{fmtINR(slip.txn_amount)}</Typography>
+                </Box>
+                <Typography variant="caption" color="text.secondary" sx={{ fontSize: "10px", display: "block", mt: 0.4 }}>
+                  {slip.amount_in_words}
                 </Typography>
               </Box>
-              <Box sx={{ maxWidth: 420 }}>
-                <Typography variant="caption" color="text.secondary">Amount in Words</Typography>
-                <Typography variant="body2" fontWeight={700}>{slip.amount_in_words}</Typography>
-              </Box>
             </Box>
 
-            {isReceipt && (
-              <>
-                <Divider sx={{ my: 1.5 }} />
-                <Box sx={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 1 }}>
-                  <Box>
-                    <Typography variant="caption" color="text.secondary">Processing Charge</Typography>
-                    <Typography variant="body2" fontWeight={700}>{fmtINR(slip.processing_charge)}</Typography>
-                  </Box>
-                  <Box>
-                    <Typography variant="caption" color="text.secondary">GST on Charges</Typography>
-                    <Typography variant="body2" fontWeight={700}>{fmtINR(slip.gst_amount)}</Typography>
-                  </Box>
-                  <Box>
-                    <Typography variant="caption" color="text.secondary">Total Debit</Typography>
-                    <Typography variant="body2" fontWeight={700}>{fmtINR(slip.total_debit_charges)}</Typography>
-                  </Box>
-                  <Box>
-                    <Typography variant="caption" color="text.secondary">Net Wallet Credit</Typography>
-                    <Typography variant="body2" fontWeight={800} color="success.main">
-                      {fmtINR(slip.net_credit_amount)}
-                    </Typography>
-                  </Box>
-                </Box>
-              </>
-            )}
+            <Box sx={{ mt: 2, border: "1px dashed #94A3B8", py: 1.5, textAlign: "center" }}>
+              <Typography variant="caption" color="text.secondary">Depositor: {slip.depositor_name} • Stamp</Typography>
+            </Box>
           </Box>
 
-          <Typography variant="caption" color="text.secondary">Remarks: {slip.retailer_remarks || "—"}</Typography>
+          {/* Right Bank Copy */}
+          <Box sx={{ p: 2, display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
+            <Box>
+              <Box sx={{ bgcolor: "#1E3A8A", color: "#FFF", px: 1.5, py: 0.75, mb: 1.25, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <Box>
+                  <Typography variant="subtitle2" fontWeight={800} lineHeight={1.1}>{slip.dest_bank_name} — PAY-IN SLIP</Typography>
+                  <Typography variant="caption" sx={{ opacity: 0.85, fontSize: "10px" }}>
+                    Branch: {slip.dest_branch_name || "Main Branch"} | {slip.company_name}
+                  </Typography>
+                </Box>
+                <Chip label="BANK COPY" size="small" sx={{ bgcolor: "rgba(255,255,255,0.2)", color: "#FFF", fontSize: "9px", height: 20 }} />
+              </Box>
 
-          <Box sx={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 2, mt: 2.5 }}>
-            <Box sx={{ border: "1px dashed #94A3B8", borderRadius: 1.5, p: 2, textAlign: "center", pt: 5 }}>
-              <Typography variant="caption" fontWeight={600} color="text.secondary">
-                Authorized Signature
+              <Box sx={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 1, mb: 1 }}>
+                <Typography variant="caption"><strong>Retailer:</strong> {slip.retailer_business_name} ({slip.retailer_code})</Typography>
+                <Typography variant="caption"><strong>Date:</strong> {slip.deposit_date}</Typography>
+                <Typography variant="caption"><strong>Ref:</strong> {slip.deposit_ref_no}</Typography>
+              </Box>
+
+              <Typography variant="caption" color="text.secondary" fontWeight={700}>PAID INTO THE CREDIT OF A/C NUMBER</Typography>
+              <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.35, my: 0.5 }}>
+                {acctDigits.map((d, idx) => (
+                  <Box key={idx} sx={{ width: 20, height: 24, border: "1px solid #334155", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: "monospace", fontWeight: 800, fontSize: "12px", bgcolor: "#F8FAFC" }}>
+                    {d}
+                  </Box>
+                ))}
+              </Box>
+              <Typography variant="caption" display="block" sx={{ mb: 1 }}>
+                <strong>Account Holder:</strong> {slip.dest_account_holder} &nbsp;|&nbsp; <strong>IFSC:</strong> {slip.dest_ifsc_code} &nbsp;|&nbsp; <strong>Type:</strong> {slip.dest_account_type}
+              </Typography>
+
+              <Box sx={{ border: "1px solid #475569", borderRadius: 0.5, overflow: "hidden", mb: 1 }}>
+                <Box sx={{ display: "grid", gridTemplateColumns: "1.4fr 1fr 0.8fr", bgcolor: "#E2E8F0", px: 1, py: 0.5, fontWeight: 800, fontSize: "11px" }}>
+                  <span>Particulars ({slip.deposit_mode})</span>
+                  <span>Cheque / UTR No.</span>
+                  <span style={{ textAlign: "right" }}>Amount (₹)</span>
+                </Box>
+                <Box sx={{ display: "grid", gridTemplateColumns: "1.4fr 1fr 0.8fr", px: 1, py: 0.75, fontSize: "12px", borderTop: "1px solid #CBD5E1" }}>
+                  <span>Source Bank: {slip.source_bank_name}</span>
+                  <span>{slip.utr_number || slip.cheque_or_utr_no || "—"}</span>
+                  <span style={{ textAlign: "right", fontFamily: "monospace", fontWeight: 700 }}>{rs}.{ps}</span>
+                </Box>
+                {isReceipt && (
+                  <Box sx={{ display: "flex", justifyContent: "space-between", px: 1, py: 0.75, bgcolor: "#F0FDF4", borderTop: "1px solid #BBF7D0", fontSize: "12px" }}>
+                    <span>Charges: {fmtINR(slip.processing_charge)} + GST: {fmtINR(slip.gst_amount)}</span>
+                    <strong style={{ color: "#15803D" }}>Net Credited: {fmtINR(slip.net_credit_amount)}</strong>
+                  </Box>
+                )}
+              </Box>
+
+              <Box sx={{ border: "1px solid #64748B", p: 0.75, bgcolor: "#F8FAFC", mb: 1 }}>
+                <Typography variant="caption" color="text.secondary" fontWeight={700}>AMOUNT IN WORDS: </Typography>
+                <Typography variant="caption" fontWeight={800}>{slip.amount_in_words}</Typography>
+              </Box>
+              <Typography variant="caption" display="block">
+                <strong>Depositor:</strong> {slip.depositor_name} {slip.depositor_mobile ? `(${slip.depositor_mobile})` : ""} &nbsp;|&nbsp; <strong>Remarks:</strong> {slip.retailer_remarks || "—"}
               </Typography>
             </Box>
-            <Box sx={{ border: "1px dashed #94A3B8", borderRadius: 1.5, p: 2, textAlign: "center", pt: 5 }}>
-              <Typography variant="caption" fontWeight={600} color="text.secondary">
-                Bank Acknowledgement / Stamp
-              </Typography>
+
+            <Box sx={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 1.5, mt: 2 }}>
+              <Box sx={{ borderTop: "1px solid #475569", pt: 0.5, mt: 3, textAlign: "center", fontSize: "10px", fontWeight: 700 }}>Depositor Signature</Box>
+              <Box sx={{ borderTop: "1px solid #475569", pt: 0.5, mt: 3, textAlign: "center", fontSize: "10px", fontWeight: 700 }}>Cashier / Officer</Box>
+              <Box sx={{ border: "1px dashed #64748B", height: 42, display: "flex", alignItems: "flex-end", justifyContent: "center", pb: 0.25, fontSize: "10px", color: "text.secondary" }}>Bank Stamp / Seal</Box>
             </Box>
           </Box>
         </Box>
       </DialogContent>
       <DialogActions sx={{ px: 3, py: 2 }}>
-        <Button onClick={onClose} startIcon={<CloseRoundedIcon />} color="inherit">
-          Close
-        </Button>
-        <Button onClick={handlePrint} variant="outlined" startIcon={<PrintRoundedIcon />}>
-          Print Slip
-        </Button>
-        <Button onClick={handlePrint} variant="contained" startIcon={<DownloadRoundedIcon />}>
-          Save / Download PDF
-        </Button>
+        <Button onClick={onClose} startIcon={<CloseRoundedIcon />} color="inherit">Close</Button>
+        <Button onClick={handlePrint} variant="outlined" startIcon={<PrintRoundedIcon />}>Print Slip</Button>
+        <Button onClick={handlePrint} variant="contained" startIcon={<DownloadRoundedIcon />}>Download PDF</Button>
       </DialogActions>
     </Dialog>
   );
