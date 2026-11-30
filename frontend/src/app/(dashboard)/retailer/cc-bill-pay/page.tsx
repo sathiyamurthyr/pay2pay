@@ -530,37 +530,42 @@ export default function Near4YouCcBillPayPage() {
                               </Box>
                             );
                           }}
-                          renderInput={(params) => (
-                            <TextField
-                              {...params}
-                              size="small"
-                              placeholder="Select credit card bank / biller"
-                              InputProps={{
-                                ...params.InputProps,
-                                startAdornment: (
-                                  <>
-                                    <InputAdornment position="start">
-                                      <Box
-                                        sx={{
-                                          width: 24,
-                                          height: 24,
-                                          borderRadius: 1,
-                                          bgcolor: "var(--brand-surface, #EFF6FF)",
-                                          display: "flex",
-                                          alignItems: "center",
-                                          justifyContent: "center",
-                                          color: "var(--brand-primary, #0F3B7D)",
-                                        }}
-                                      >
-                                        <AccountBalanceRoundedIcon sx={{ fontSize: 15 }} />
-                                      </Box>
-                                    </InputAdornment>
-                                    {params.InputProps.startAdornment}
-                                  </>
-                                ),
-                              }}
-                            />
-                          )}
+                          renderInput={(params) => {
+                            const baseInput = (params as any).slotProps?.input || (params as any).InputProps || {};
+                            return (
+                              <TextField
+                                {...params}
+                                size="small"
+                                placeholder="Select credit card bank / biller"
+                                slotProps={{
+                                  input: {
+                                    ...baseInput,
+                                    startAdornment: (
+                                      <>
+                                        <InputAdornment position="start">
+                                          <Box
+                                            sx={{
+                                              width: 24,
+                                              height: 24,
+                                              borderRadius: 1,
+                                              bgcolor: "var(--brand-surface, #EFF6FF)",
+                                              display: "flex",
+                                              alignItems: "center",
+                                              justifyContent: "center",
+                                              color: "var(--brand-primary, #0F3B7D)",
+                                            }}
+                                          >
+                                            <AccountBalanceRoundedIcon sx={{ fontSize: 15 }} />
+                                          </Box>
+                                        </InputAdornment>
+                                        {baseInput.startAdornment}
+                                      </>
+                                    ),
+                                  },
+                                }}
+                              />
+                            );
+                          }}
                         />
                       </Box>
 
