@@ -4,6 +4,7 @@ export const dynamic = "force-dynamic";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { AlertBanner } from "@/components/common/AlertBanner";
 import {
   Alert,
   Box,
@@ -424,14 +425,10 @@ export default function RetailerCreditCardManagementPage() {
       </Paper>
 
       {error && (
-        <Alert severity="error" onClose={() => setError(null)} sx={{ mb: 2.5, borderRadius: "12px" }}>
-          {error}
-        </Alert>
+        <AlertBanner severity="error" message={error} onClose={() => setError(null)} sx={{ mb: 2.5 }} />
       )}
       {successMsg && (
-        <Alert severity="success" onClose={() => setSuccessMsg(null)} sx={{ mb: 2.5, borderRadius: "12px" }}>
-          {successMsg}
-        </Alert>
+        <AlertBanner severity="success" message={successMsg} onClose={() => setSuccessMsg(null)} sx={{ mb: 2.5 }} />
       )}
 
       {/* 6 Required Dashboard Summary Cards */}

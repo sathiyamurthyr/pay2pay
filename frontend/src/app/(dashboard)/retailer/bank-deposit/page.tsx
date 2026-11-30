@@ -28,6 +28,7 @@ import EditRoundedIcon from "@mui/icons-material/EditRounded";
 import VisibilityRoundedIcon from "@mui/icons-material/VisibilityRounded";
 import CheckCircleRoundedIcon from "@mui/icons-material/CheckCircleRounded";
 import apiClient from "@/lib/api";
+import { AlertBanner } from "@/components/common/AlertBanner";
 import { amountToIndianWords } from "@/utils/inr-words";
 import { BankDepositSlip, EnabledBankOption } from "@/components/bank-deposit/BankDepositSlip";
 import { BankDepositSlipRecord, DepositSlipPrintModal } from "@/components/bank-deposit/DepositSlipPrintModal";
@@ -373,19 +374,23 @@ export default function RetailerBankDepositPage() {
         </Stack>
       </Stack>
 
-      {error && <Alert className="no-print" severity="error" onClose={() => setError(null)} sx={{ mb: 2 }}>{error}</Alert>}
-      {success && <Alert className="no-print" severity="success" onClose={() => setSuccess(null)} sx={{ mb: 2 }}>{success}</Alert>}
+      {error && <AlertBanner className="no-print" severity="error" message={error} onClose={() => setError(null)} sx={{ mb: 2 }} />}
+      {success && <AlertBanner className="no-print" severity="success" message={success} onClose={() => setSuccess(null)} sx={{ mb: 2 }} />}
       {cashMismatch && (
-        <Alert className="no-print" severity="warning" sx={{ mb: 2 }}>
-          Cash denomination total ({fmtINR(cashTotal)}) must equal Deposit Amount ({fmtINR(Number(form.txn_amount) || 0)}).
-        </Alert>
+        <AlertBanner
+          className="no-print"
+          severity="warning"
+          title="Cash Denomination Mismatch"
+          message={`Cash denomination total (${fmtINR(cashTotal)}) must equal Deposit Amount (${fmtINR(Number(form.txn_amount) || 0)}).`}
+          sx={{ mb: 2 }}
+        />
       )}
 
       {/* ═══ UNIFIED BANK DEPOSIT SLIP (EXACT SAME COMPONENT FOR SCREEN & PRINT) ═══ */}
       {loading ? (
         <Box sx={{ py: 6, textAlign: "center" }}><CircularProgress /></Box>
       ) : banks.length === 0 ? (
-        <Alert severity="info">No enabled company bank accounts are configured. Please contact Admin.</Alert>
+        <AlertBanner severity="info" title="No Bank Accounts" message="No enabled company bank accounts are configured. Please contact Admin." />
       ) : (
         <Box sx={{ overflowX: "auto", pb: 1 }}>
           <BankDepositSlip

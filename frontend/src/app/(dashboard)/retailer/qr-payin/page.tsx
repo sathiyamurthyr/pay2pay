@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { AlertBanner } from "@/components/common/AlertBanner";
 import {
   Alert,
   Box,
@@ -334,9 +335,11 @@ export default function Near4YouQrPayinPage() {
   if (!isNear4You) {
     return (
       <Box sx={{ p: 3, maxWidth: 820, mx: "auto" }}>
-        <Alert severity="error" variant="filled">
-          Access Restricted: QR Payin is enabled exclusively for Near4You retailers.
-        </Alert>
+        <AlertBanner
+          severity="error"
+          title="Access Restricted"
+          message="QR Payin is enabled exclusively for Near4You retailers."
+        />
       </Box>
     );
   }
@@ -376,9 +379,12 @@ export default function Near4YouQrPayinPage() {
       </Stack>
 
       {feedback && (
-        <Alert severity={feedback.type} sx={{ mb: 2.5 }} onClose={() => setFeedback(null)}>
-          {feedback.text}
-        </Alert>
+        <AlertBanner
+          severity={feedback.type}
+          message={feedback.text}
+          sx={{ mb: 2.5 }}
+          onClose={() => setFeedback(null)}
+        />
       )}
 
       <Paper variant="outlined" sx={{ mb: 3, borderRadius: 2 }}>

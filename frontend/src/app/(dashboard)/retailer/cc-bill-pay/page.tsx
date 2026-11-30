@@ -43,6 +43,7 @@ import apiClient from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useCompanyBranding } from "@/hooks/useCompanyBranding";
 import { BbpsBillerDropdown } from "@/components/retailer/BbpsBillerDropdown";
+import { AlertBanner, type AlertBannerSeverity } from "@/components/common/AlertBanner";
 
 const NEAR4YOU_COMPANY_ID = "c1111111-1111-1111-1111-111111111111";
 
@@ -92,7 +93,17 @@ export default function Near4YouCcBillPayPage() {
     );
   }, [user, branding]);
 
-  const [feedback, setFeedback] = useState<{ type: "success" | "error" | "info"; text: string } | null>(null);
+  const [feedback, setFeedback] = useState<{
+    type: AlertBannerSeverity;
+    title?: string;
+    text: string;
+    reference?: string;
+  } | null>(null);
+  const [reversalAlert, setReversalAlert] = useState<{
+    title: string;
+    text: string;
+    reference?: string;
+  } | null>(null);
 
   // Billers
   const [billers, setBillers] = useState<any[]>([]);
@@ -175,7 +186,33 @@ export default function Near4YouCcBillPayPage() {
   const handleFetchBill = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
-    if (!selectedBiller || !isCardValid || !isMobileValid) return;
+    setReversalAlert(null);
+
+    if (!selectedBiller) {
+      setFeedback({
+        type: "error",
+        title: "Validation Error",
+        text: "Please select a credit card biller before fetching the bill.",
+      });
+      return;
+    }
+    if (!isFirstDigitValid || !isLast4Valid) {
+      setFeedback({
+        type: "error",
+        title: "Invalid Card Number",
+        text: "Enter the 1st digit (1 numeric digit) and last 4 digits (4 numeric digits) of the credit card.",
+      });
+      return;
+    }
+    if (!isMobileValid) {
+      setFeedback({
+        type: "error",
+        title: "Invalid Mobile Number",
+        text: "Enter a valid 10-digit registered mobile number.",
+      });
+      return;
+    }
+
     try {
       setFetchingBill(true);
       const res = await apiClient.post("/api/v1/bbps/cc/fetch-bill", {
@@ -189,19 +226,76 @@ export default function Near4YouCcBillPayPage() {
       setFetchedBill(bill);
       setFinalTxn(null);
       setPayAmount(String(bill.bill_amount));
+      if (Number(bill.balance_after_debit) < 0) {
+        setFeedback({
+          type: "error",
+          title: "Insufficient Wallet Balance",
+          text: `Your wallet balance (${formatCurrency(bill.wallet_balance)}) is lower than the total debit (${formatCurrency(bill.total_debit)}). Please top up your wallet before paying.`,
+          reference: bill.order_id ? `Order: ${bill.order_id}` : undefined,
+        });
+      }
     } catch (err: any) {
+      const providerDetail = String(err?.response?.data?.detail || "").trim();
       setFeedback({
         type: "error",
-        text: err?.response?.data?.detail || "Failed to fetch credit card bill.",
+        title: "Unable to Fetch Credit Card Bill",
+        text: providerDetail
+          ? `BBPS provider reported: ${providerDetail}`
+          : "Unable to fetch credit card bill from BBPS. Please verify the card details and try again.",
       });
     } finally {
       setFetchingBill(false);
     }
   };
 
+  const applyTransactionAlerts = (txn: any) => {
+    if (!txn) return;
+    const status = String(txn.bbps_status || "").toUpperCase();
+    const refText = [
+      txn.order_id ? `Order: ${txn.order_id}` : null,
+      txn.bbps_operator_id || txn.bbps_txn_id ? `BBPS Ref: ${txn.bbps_operator_id || txn.bbps_txn_id}` : null,
+    ]
+      .filter(Boolean)
+      .join(" | ");
+
+    if (status === "SUCCESS") {
+      setFeedback({
+        type: "success",
+        title: "Payment Successful",
+        text: `Credit card bill payment of ${formatCurrency(txn.bill_amount)} for ${txn.biller_name} has been confirmed by BBPS.`,
+        reference: refText || undefined,
+      });
+    } else if (status === "PENDING") {
+      setFeedback({
+        type: "warning",
+        title: "Payment Pending Confirmation",
+        text:
+          txn.status_message ||
+          "Your payment is awaiting final confirmation from BBPS. Please use Check Status in a moment.",
+        reference: refText || undefined,
+      });
+    } else {
+      setFeedback({
+        type: "error",
+        title: status === "DEBIT_FAILED" ? "Insufficient Wallet Balance" : "Payment Failed",
+        text: txn.status_message || "Credit card bill payment failed.",
+        reference: refText || undefined,
+      });
+    }
+
+    if (String(txn.reversal_status || "").toUpperCase() === "REVERSED") {
+      setReversalAlert({
+        title: "Wallet Reversal Confirmed",
+        text: `${formatCurrency(txn.reversal_amount || txn.total_debit)} has been automatically credited back to your wallet.`,
+        reference: txn.reversal_txn_id ? `Reversal Ref: ${txn.reversal_txn_id}` : undefined,
+      });
+    }
+  };
+
   const handleConfirmAndPay = async () => {
     if (!fetchedBill) return;
     setFeedback(null);
+    setReversalAlert(null);
     try {
       setPaying(true);
       const res = await apiClient.post("/api/v1/bbps/cc/pay", {
@@ -213,11 +307,16 @@ export default function Near4YouCcBillPayPage() {
       });
       const txn = res.data?.transaction;
       setFinalTxn(txn);
+      applyTransactionAlerts(txn);
       await loadHistory();
     } catch (err: any) {
+      const detail = String(err?.response?.data?.detail || "Payment failed.");
+      const isBalanceError = /insufficient|balance|wallet/i.test(detail);
       setFeedback({
         type: "error",
-        text: err?.response?.data?.detail || "Payment failed.",
+        title: isBalanceError ? "Insufficient Wallet Balance" : "Payment Failed",
+        text: detail,
+        reference: fetchedBill?.order_id ? `Order: ${fetchedBill.order_id}` : undefined,
       });
       await loadHistory();
     } finally {
@@ -226,16 +325,21 @@ export default function Near4YouCcBillPayPage() {
   };
 
   const handleCheckStatus = async (orderId: string) => {
+    setFeedback(null);
+    setReversalAlert(null);
     try {
       setCheckingStatus(true);
       const res = await apiClient.get(`/api/v1/bbps/cc/status/${orderId}`);
       const txn = res.data?.transaction;
       setFinalTxn(txn);
+      applyTransactionAlerts(txn);
       await loadHistory();
     } catch (err: any) {
       setFeedback({
         type: "error",
-        text: err?.response?.data?.detail || "Status check failed.",
+        title: "Status Check Failed",
+        text: err?.response?.data?.detail || "Unable to fetch latest transaction status from BBPS.",
+        reference: `Order: ${orderId}`,
       });
     } finally {
       setCheckingStatus(false);
@@ -307,14 +411,17 @@ export default function Near4YouCcBillPayPage() {
     setFinalTxn(null);
     setCustomerPan("");
     setFeedback(null);
+    setReversalAlert(null);
   };
 
   if (!isNear4You) {
     return (
       <Box sx={{ p: 3, maxWidth: 820, mx: "auto" }}>
-        <Alert severity="error" variant="filled">
-          Access Restricted: Credit Card Bill Payment (BBPS) is enabled exclusively for Near4You retailers.
-        </Alert>
+        <AlertBanner
+          severity="error"
+          title="Access Restricted"
+          message="Credit Card Bill Payment (BBPS) is enabled exclusively for Near4You retailers."
+        />
       </Box>
     );
   }
@@ -384,10 +491,28 @@ export default function Near4YouCcBillPayPage() {
         </Button>
       </Stack>
 
-      {feedback && (
-        <Alert severity={feedback.type} sx={{ mb: 1.5 }} onClose={() => setFeedback(null)}>
-          {feedback.text}
-        </Alert>
+      {(feedback || reversalAlert) && (
+        <Stack spacing={1.25} sx={{ mb: 2 }}>
+          {feedback && (
+            <AlertBanner
+              severity={feedback.type}
+              title={feedback.title}
+              message={feedback.text}
+              reference={feedback.reference}
+              onClose={() => setFeedback(null)}
+            />
+          )}
+          {reversalAlert && (
+            <AlertBanner
+              severity="success"
+              title={reversalAlert.title}
+              message={reversalAlert.text}
+              reference={reversalAlert.reference}
+              onClose={() => setReversalAlert(null)}
+              data-testid="alert-banner-reversal"
+            />
+          )}
+        </Stack>
       )}
 
       {/* Main Unified Container */}
@@ -516,7 +641,7 @@ export default function Near4YouCcBillPayPage() {
                     </Box>
                   </Stack>
 
-                  <Box component="form" onSubmit={handleFetchBill}>
+                  <Box component="form" noValidate onSubmit={handleFetchBill}>
                     <Stack spacing={1.6}>
                       {/* Select Credit Card Biller */}
                       <Box>
@@ -730,7 +855,7 @@ export default function Near4YouCcBillPayPage() {
                         variant="contained"
                         size="large"
                         startIcon={!fetchingBill ? <SearchRoundedIcon /> : undefined}
-                        disabled={fetchingBill || !selectedBiller || !isCardValid || !isMobileValid}
+                        disabled={fetchingBill}
                         sx={{
                           mt: 0.5,
                           py: 1.1,
