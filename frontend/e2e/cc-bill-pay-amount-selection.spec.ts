@@ -180,7 +180,7 @@ test.describe("Near4You BBPS CC Payment Amount Selection", () => {
     });
 
     await page.goto("/retailer/cc-bill-pay", { waitUntil: "networkidle" });
-    await page.getByPlaceholder("4035 6212 8649 2008").fill("4035621286492008");
+    await page.getByPlaceholder("Enter credit card number").fill("4035621286492008");
     await page.getByPlaceholder("98765 43210").fill("9176669426");
     await page.getByRole("button", { name: "Fetch Bill" }).click();
 
@@ -247,7 +247,7 @@ test.describe("Near4You BBPS CC Payment Amount Selection", () => {
     });
 
     await page.goto("/retailer/cc-bill-pay", { waitUntil: "networkidle" });
-    await page.getByPlaceholder("4035 6212 8649 2008").fill("4035621286492008");
+    await page.getByPlaceholder("Enter credit card number").fill("4035621286492008");
     await page.getByPlaceholder("98765 43210").fill("9176669426");
     await page.getByRole("button", { name: "Fetch Bill" }).click();
 

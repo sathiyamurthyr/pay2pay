@@ -112,8 +112,19 @@ export default function Near4YouCcBillPayPage() {
 
   // Customer Details
   const [cardNumber, setCardNumber] = useState("");
+  const [syntheticDemoSample, setSyntheticDemoSample] = useState("");
   const [mobileNo, setMobileNo] = useState("");
   const [fetchingBill, setFetchingBill] = useState(false);
+
+  useEffect(() => {
+    // Synthetic UI-only demonstration sample (1-16 digits, starts with 0000 so never a real PAN; never submitted)
+    const len = 16;
+    let digits = "0000";
+    for (let i = 4; i < len; i += 1) {
+      digits += String(Math.floor(Math.random() * 10));
+    }
+    setSyntheticDemoSample(digits.replace(/(\d{4})(?=\d)/g, "$1 "));
+  }, []);
 
   // Fetched Bill & Confirmation
   const [fetchedBill, setFetchedBill] = useState<any | null>(null);
@@ -734,7 +745,7 @@ export default function Near4YouCcBillPayPage() {
                           fullWidth
                           required
                           size="small"
-                          placeholder="4035 6212 8649 2008"
+                          placeholder="Enter credit card number"
                           aria-label="Credit Card Number"
                           value={formattedCardNumber}
                           onChange={(e) => setCardNumber(e.target.value.replace(/\D/g, "").slice(0, 16))}
@@ -744,10 +755,12 @@ export default function Near4YouCcBillPayPage() {
                             setCardNumber(digits);
                           }}
                           error={cardDigits.length > 0 && !isCardValid}
-                          inputProps={{
-                            maxLength: 19,
-                            inputMode: "numeric",
-                            "data-testid": "card-number-input",
+                          slotProps={{
+                            htmlInput: {
+                              maxLength: 19,
+                              inputMode: "numeric",
+                              "data-testid": "card-number-input",
+                            },
                           }}
                           InputProps={{
                             startAdornment: (
@@ -794,7 +807,7 @@ export default function Near4YouCcBillPayPage() {
                               Enter 15–16 numeric digits (auto-split by 4).
                             </Typography>
                           </Stack>
-                          {maskedCardPreview && (
+                          {maskedCardPreview ? (
                             <Typography
                               variant="caption"
                               data-testid="card-masked-preview"
@@ -807,7 +820,20 @@ export default function Near4YouCcBillPayPage() {
                             >
                               {maskedCardPreview}
                             </Typography>
-                          )}
+                          ) : syntheticDemoSample ? (
+                            <Typography
+                              variant="caption"
+                              data-testid="card-demo-sample"
+                              sx={{
+                                fontFamily: "monospace",
+                                fontWeight: 600,
+                                color: "var(--text-muted, #64748B)",
+                                letterSpacing: 0.4,
+                              }}
+                            >
+                              Sample: {syntheticDemoSample}
+                            </Typography>
+                          ) : null}
                         </Stack>
                       </Box>
 

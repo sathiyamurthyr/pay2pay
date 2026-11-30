@@ -200,7 +200,7 @@ test.describe("Near4You CC Bill Payment Searchable Biller Dropdown", () => {
     await expect(trigger).toContainText("ICIC00000NATSI");
 
     // Enter 16-digit card (split by 4) + 10-digit mobile and verify Fetch Bill payload uses actual billerId
-    await page.getByPlaceholder("4035 6212 8649 2008").fill("4111222233331672");
+    await page.getByPlaceholder("Enter credit card number").fill("4111222233331672");
     await expect(page.getByTestId("card-digit-count")).toHaveText("16 / 16 digits");
     await expect(page.getByTestId("card-masked-preview")).toHaveText("4XXXXXXXXXXX1672");
     await page.getByPlaceholder("98765 43210").fill("9876543210");
