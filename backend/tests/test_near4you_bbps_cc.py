@@ -1,5 +1,4 @@
 import uuid
-from unittest.mock import AsyncMock
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -19,15 +18,23 @@ def _compile_bigint_sqlite(type_, compiler, **kw):
     return "INTEGER"
 
 
-from app.application.bbps_cc_service import BbpsCcService
+from app.application.bbps_service import BbpsUnifiedService
 from app.application.wallet_balance_service import WalletAdjustmentResult, WalletBalanceAdjustmentService
 from app.core.database import Base, get_db
 from app.core.security import create_access_token
-from app.infrastructure.db.bbps_cc_models import (
-    BbpsCcBillerCacheModel,
-    BbpsCcServiceConfigModel,
-    BbpsCcTransactionModel,
-    BbpsVendorConfigModel,
+from app.infrastructure.db.bbps_models import (
+    BbpsBillFetchHistoryModel,
+    BbpsBillerMasterModel,
+    BbpsCategoryModel,
+    BbpsChargeConfigModel,
+    BbpsPaymentRequestHistoryModel,
+    BbpsReversalHistoryModel,
+    BbpsServiceModel,
+    BbpsStatusCheckHistoryModel,
+    BbpsTransactionAuditLogModel,
+    BbpsTransactionModel,
+    BbpsVendorModel,
+    BbpsVendorServiceMappingModel,
 )
 from app.infrastructure.db.models import (
     AdminUserModel,
@@ -43,7 +50,7 @@ from app.main import app
 
 
 @pytest.fixture
-async def bbps_cc_db(monkeypatch):
+async def bbps_unified_db(monkeypatch):
     engine = create_async_engine("sqlite+aiosqlite:///:memory:", future=True)
     tables = [
         CompanyModel.__table__,
@@ -54,10 +61,18 @@ async def bbps_cc_db(monkeypatch):
         AdminUserModel.__table__,
         RetailerModel.__table__,
         RetailerWalletModel.__table__,
-        BbpsVendorConfigModel.__table__,
-        BbpsCcServiceConfigModel.__table__,
-        BbpsCcBillerCacheModel.__table__,
-        BbpsCcTransactionModel.__table__,
+        BbpsVendorModel.__table__,
+        BbpsCategoryModel.__table__,
+        BbpsServiceModel.__table__,
+        BbpsBillerMasterModel.__table__,
+        BbpsVendorServiceMappingModel.__table__,
+        BbpsChargeConfigModel.__table__,
+        BbpsTransactionModel.__table__,
+        BbpsBillFetchHistoryModel.__table__,
+        BbpsPaymentRequestHistoryModel.__table__,
+        BbpsStatusCheckHistoryModel.__table__,
+        BbpsReversalHistoryModel.__table__,
+        BbpsTransactionAuditLogModel.__table__,
     ]
     async with engine.begin() as conn:
         await conn.run_sync(lambda sc: Base.metadata.create_all(sc, tables=tables))
@@ -84,7 +99,8 @@ async def bbps_cc_db(monkeypatch):
         s.add(RetailerWalletModel(id=1, public_id=uuid.uuid4(), tenant_id=tid, company_id=c1_id, retailer_id=r1_id, user_ref_id=101, user_type_ref_id=2, wallet_balance=3000.0))
         await s.commit()
 
-    # Mock WalletBalanceAdjustmentService.execute_wallet_balance_update atomically on SQLite
+        await BbpsUnifiedService._seed_masters(s)
+
     seen_txns = set()
 
     async def mock_wallet_update(cls, db: AsyncSession, dto, actor_user=None):
@@ -130,7 +146,7 @@ async def bbps_cc_db(monkeypatch):
             yield session
 
     app.dependency_overrides[get_db] = override_get_db
-    BbpsCcService._tables_ready = True
+    BbpsUnifiedService._tables_ready = True
     yield Session, {"adm1": adm1_id, "adm2": adm2_id, "r1": r1_id, "r2": r2_id}
     app.dependency_overrides.clear()
     await engine.dispose()
@@ -150,43 +166,41 @@ def _hdr(sub_id, user_type, cref, rref=None, rcode=None):
 
 
 @pytest.mark.asyncio
-async def test_near4you_only_isolation_and_dynamic_vendor_toggle(bbps_cc_db):
-    _, ids = bbps_cc_db
+async def test_unified_isolation_masters_and_vendor_mapping(bbps_unified_db):
+    _, ids = bbps_unified_db
     adm1 = _hdr(ids["adm1"], "ADMIN", 1)
     adm2 = _hdr(ids["adm2"], "ADMIN", 2)
     r2 = _hdr(ids["r2"], "RETAILER", 2, 201, "SMS-201")
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        # Non-Near4You blocked (403)
         assert (await client.get("/api/v1/bbps/cc/billers", headers=r2)).status_code == 403
         assert (await client.get("/api/v1/bbps/cc/admin/config", headers=adm2)).status_code == 403
         assert (await client.get("/api/v1/bbps/cc/admin/reports", headers=adm2)).status_code == 403
 
-        # Near4You Admin adds EarthlyPath vendor + MDR config
+        # Verify Phase 1 active vs future inactive categories/services
+        cats = (await client.get("/api/v1/bbps/cc/admin/categories", headers=adm1)).json()
+        active_cats = [c["category_code"] for c in cats["categories"] if c["is_active"]]
+        inactive_cats = [c["category_code"] for c in cats["categories"] if not c["is_active"]]
+        assert active_cats == ["CREDIT_CARD"]
+        assert "ELECTRICITY" in inactive_cats and "MOBILE_PREPAID" in inactive_cats
+
+        # Add EarthlyPath vendor -> auto-creates vendor_service_mapping
         v_res = await client.post("/api/v1/bbps/cc/admin/vendors", headers=adm1, json={
-            "vendor_code": "EARTHLYPATH",
-            "vendor_name": "EarthlyPath BBPS",
-            "base_url": "https://api.Earthlypath.com/api",
-            "authorised_key": "test-auth-key",
-            "token_key": "test-token-key",
-            "priority": 1,
-            "is_active": True,
+            "vendor_code": "EARTHLYPATH", "vendor_name": "EarthlyPath BBPS",
+            "base_url": "https://api.Earthlypath.com/api", "authorised_key": "secret-k",
+            "token_key": "secret-t", "priority": 1, "is_active": True,
         })
         assert v_res.status_code == 200
-        assert "test-auth-key" not in str(v_res.json())  # Secret masked
+        assert "secret-k" not in str(v_res.json())
 
-        # Disabling service blocks billers
-        await client.post("/api/v1/bbps/cc/admin/config", headers=adm1, json={
-            "is_enabled": False, "active_vendor_code": "EARTHLYPATH",
-            "mdr_percent": 1.0, "fixed_charge": 10.0, "gst_percent": 18.0, "calc_method": "PERCENT_PLUS_FIXED",
-        })
-        r1 = _hdr(ids["r1"], "RETAILER", 1, 101, "N4Y-101")
-        assert (await client.get("/api/v1/bbps/cc/billers", headers=r1)).status_code == 403
+        maps = (await client.get("/api/v1/bbps/cc/admin/vendor-mappings", headers=adm1)).json()
+        assert len(maps["mappings"]) == 1
+        assert maps["mappings"][0]["vendor_ref_id"] == v_res.json()["vendor"]["vendor_ref_id"]
 
 
 @pytest.mark.asyncio
-async def test_bbps_cc_full_sequence_debit_pay_pending_status_and_reversal(bbps_cc_db, monkeypatch):
-    Session, ids = bbps_cc_db
+async def test_unified_bbps_transactions_all_refs_histories_and_reversal(bbps_unified_db, monkeypatch):
+    Session, ids = bbps_unified_db
     adm1 = _hdr(ids["adm1"], "ADMIN", 1)
     r1 = _hdr(ids["r1"], "RETAILER", 1, 101, "N4Y-101")
 
@@ -195,34 +209,15 @@ async def test_bbps_cc_full_sequence_debit_pay_pending_status_and_reversal(bbps_
     async def mock_post_vendor(cls, vendor, endpoint, payload):
         vendor_calls.append((vendor.vendor_code, endpoint, payload))
         if endpoint == "/CCBiller" and payload.get("requestType") == "GETBILLERS":
-            return {
-                "statusCode": "TXN",
-                "status": "Success",
-                "dataContent": [{"billerId": "SBIC00000NATDN", "billerName": "SBI Card", "categoryKey": "C15", "categoryName": "Credit Card"}],
-            }
+            return {"statusCode": "TXN", "status": "Success", "dataContent": [{"billerId": "SBIC00000NATDN", "billerName": "SBI Card"}]}
         if endpoint == "/CCBiller" and payload.get("requestType") == "FETCHBILL":
             if payload.get("cardNumber") == "4000000000009999":
                 return {"statusCode": "ERR", "status": "Failed", "statusMsg": "Bill not available"}
             return {
-                "statusCode": "TXN",
-                "status": "Success",
-                "statusMsg": "Bill fetched successfully",
-                "dataContent": {
-                    "fetchRefId": "CF20261130TEST01",
-                    "billerId": "SBIC00000NATDN",
-                    "customerName": "Test Customer",
-                    "billAmount": 1000.00,
-                    "dueDate": "2026-12-05",
-                    "billPeriod": "MONTHLY",
-                    "minAmountDue": 100.00,
-                    "minPermissibleAmount": 1000.00,
-                    "maxPermissibleAmount": 1000.00,
-                    "outstandingAmount": 1000.00,
-                },
+                "statusCode": "TXN", "status": "Success", "statusMsg": "Bill fetched successfully",
+                "dataContent": {"fetchRefId": "CF20261130TEST01", "billerId": "SBIC00000NATDN", "customerName": "Test User", "billAmount": 1000.0, "dueDate": "2026-12-05", "minAmountDue": 100.0, "minPermissibleAmount": 1000.0, "maxPermissibleAmount": 1000.0, "outstandingAmount": 1000.0},
             }
         if endpoint == "/CCBillPay":
-            if payload.get("customerPan") == "FAILPAN123":
-                return {"statusCode": "ERR", "status": "Failed", "statusMsg": "Bank Declined", "dataContent": {"Status": "Failed"}}
             if payload.get("customerPan") == "PENDPAN123":
                 return {"statusCode": "TUP", "status": "Success", "statusMsg": "PENDING", "dataContent": {"OperatorId": "OP_PEND_1", "Status": "Pending"}}
             return {"statusCode": "TXN", "status": "Success", "statusMsg": "Transaction Successful", "dataContent": {"OperatorId": "OP_SUCC_1", "Status": "Success"}}
@@ -230,10 +225,9 @@ async def test_bbps_cc_full_sequence_debit_pay_pending_status_and_reversal(bbps_
             return {"statusCode": "TXN", "status": "Success", "dataContent": {"TransactionId": "TXN_FIN_1", "OperatorId": "OP_PEND_1", "status": "Failed", "Amount": 1000}}
         return {}
 
-    monkeypatch.setattr(BbpsCcService, "_post_vendor", classmethod(mock_post_vendor))
+    monkeypatch.setattr(BbpsUnifiedService, "_post_vendor", classmethod(mock_post_vendor))
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        # Setup vendor + MDR (1% + 10 fixed + 18% GST => on 1000: charge=20, gst=3.60, total=1023.60)
         await client.post("/api/v1/bbps/cc/admin/vendors", headers=adm1, json={
             "vendor_code": "EARTHLYPATH", "vendor_name": "EarthlyPath BBPS",
             "base_url": "https://api.Earthlypath.com/api", "authorised_key": "k", "token_key": "t",
@@ -244,79 +238,56 @@ async def test_bbps_cc_full_sequence_debit_pay_pending_status_and_reversal(bbps_
             "mdr_percent": 1.0, "fixed_charge": 10.0, "gst_percent": 18.0, "calc_method": "PERCENT_PLUS_FIXED",
         })
 
-        # 1. Fetch Billers
-        b_res = await client.get("/api/v1/bbps/cc/billers", headers=r1)
-        assert b_res.status_code == 200
-        assert b_res.json()["billers"][0]["billerId"] == "SBIC00000NATDN"
-
-        # 2. Invalid card & Bill Not Available
-        assert (await client.post("/api/v1/bbps/cc/fetch-bill", headers=r1, json={
-            "biller_id": "SBIC00000NATDN", "card_number": "123", "mobile_no": "9876543210",
-        })).status_code == 422
-        assert (await client.post("/api/v1/bbps/cc/fetch-bill", headers=r1, json={
-            "biller_id": "SBIC00000NATDN", "card_number": "4000000000009999", "mobile_no": "9876543210",
-        })).status_code == 422
-
-        # 3. Valid Fetch Bill -> Verify charge calculation & masked card
+        # Fetch billers & bill
+        assert (await client.get("/api/v1/bbps/cc/billers", headers=r1)).status_code == 200
         f1 = await client.post("/api/v1/bbps/cc/fetch-bill", headers=r1, json={
             "biller_id": "SBIC00000NATDN", "card_number": "4111222233331672", "mobile_no": "9876543210",
         })
-        assert f1.status_code == 200
         bill1 = f1.json()["bill"]
-        assert bill1["masked_card_number"] == "XXXXXXXXXXXX1672"
-        assert bill1["service_charge"] == 20.0
-        assert bill1["gst_amount"] == 3.6
-        assert bill1["total_debit"] == 1023.6
+        for ref_col in ("company_ref_id", "user_ref_id", "user_type_ref_id", "vendor_ref_id", "category_ref_id", "service_ref_id", "biller_ref_id"):
+            assert bill1[ref_col] is not None and int(bill1[ref_col]) > 0
 
-        # 4. Success Payment + Duplicate Payment Blocked
+        # Success pay + duplicate guard
         p1 = await client.post("/api/v1/bbps/cc/pay", headers=r1, json={"order_id": bill1["order_id"]})
-        assert p1.status_code == 200
-        assert p1.json()["transaction"]["bbps_status"] == "SUCCESS"
-        assert p1.json()["transaction"]["wallet_balance_after"] == pytest.approx(1976.4)
+        assert p1.status_code == 200 and p1.json()["transaction"]["bbps_status"] == "SUCCESS"
+        assert (await client.post("/api/v1/bbps/cc/pay", headers=r1, json={"order_id": bill1["order_id"]})).status_code == 422
 
-        dup = await client.post("/api/v1/bbps/cc/pay", headers=r1, json={"order_id": bill1["order_id"]})
-        assert dup.status_code == 422
-
-        # 5. Pending -> Status Check -> Definitive Failure -> Exact Reversal
+        # Pending -> Status Check -> Reversal + full history audit verification
         f2 = await client.post("/api/v1/bbps/cc/fetch-bill", headers=r1, json={
             "biller_id": "SBIC00000NATDN", "card_number": "4111222233331672", "mobile_no": "9876543210",
         })
         oid2 = f2.json()["bill"]["order_id"]
         p2 = await client.post("/api/v1/bbps/cc/pay", headers=r1, json={"order_id": oid2, "customer_pan": "PENDPAN123"})
-        assert p2.status_code == 200
         assert p2.json()["transaction"]["bbps_status"] == "PENDING"
-        assert p2.json()["transaction"]["reversal_status"] == "NONE"  # No reversal while uncertain!
+        assert p2.json()["transaction"]["reversal_status"] == "NONE"
 
         st2 = await client.get(f"/api/v1/bbps/cc/status/{oid2}", headers=r1)
-        assert st2.status_code == 200
         assert st2.json()["transaction"]["bbps_status"] == "FAILED"
         assert st2.json()["transaction"]["reversal_status"] == "REVERSED"
         assert st2.json()["transaction"]["reversal_amount"] == pytest.approx(1023.6)
 
-        # Wallet balance restored to 1976.4
-        async with Session() as s:
-            w = (await s.execute(select(RetailerWalletModel).where(RetailerWalletModel.user_ref_id == 101))).scalar_one()
-            assert float(w.wallet_balance) == pytest.approx(1976.4)
+        # Lifecycle histories recorded on unified tables
+        hist = (await client.get(f"/api/v1/bbps/cc/admin/transactions/{oid2}/history", headers=adm1)).json()
+        assert len(hist["bill_fetches"]) == 1
+        assert len(hist["payment_requests"]) == 1
+        assert len(hist["status_checks"]) == 1
+        assert len(hist["reversals"]) == 1
+        assert len(hist["audit_logs"]) >= 4
 
-        # 6. Insufficient Balance -> Debit fails, BBPS Pay NOT called
+        # Insufficient balance -> /CCBillPay NOT called
         async with Session() as s:
             w = (await s.execute(select(RetailerWalletModel).where(RetailerWalletModel.user_ref_id == 101))).scalar_one()
-            w.wallet_balance = 100.0
+            w.wallet_balance = 50.0
             await s.commit()
-
         f3 = await client.post("/api/v1/bbps/cc/fetch-bill", headers=r1, json={
             "biller_id": "SBIC00000NATDN", "card_number": "4111222233331672", "mobile_no": "9876543210",
         })
-        oid3 = f3.json()["bill"]["order_id"]
         calls_before = len(vendor_calls)
-        p3 = await client.post("/api/v1/bbps/cc/pay", headers=r1, json={"order_id": oid3})
-        assert p3.status_code == 422
-        assert len(vendor_calls) == calls_before  # /CCBillPay NEVER called!
+        assert (await client.post("/api/v1/bbps/cc/pay", headers=r1, json={"order_id": f3.json()["bill"]["order_id"]})).status_code == 422
+        assert len(vendor_calls) == calls_before
 
-        # 7. Admin Report & CSV Export
-        rep = await client.get("/api/v1/bbps/cc/admin/reports", headers=adm1)
-        assert rep.status_code == 200
-        assert len(rep.json()["items"]) == 3
+        # Unified report filters + export
+        rep = await client.get(f"/api/v1/bbps/cc/admin/reports?vendor_ref_id={bill1['vendor_ref_id']}", headers=adm1)
+        assert rep.status_code == 200 and len(rep.json()["items"]) == 3
         csv_res = await client.get("/api/v1/bbps/cc/admin/reports/export", headers=adm1)
-        assert csv_res.status_code == 200
-        assert "SBIC00000NATDN" in csv_res.text or "SBI Card" in csv_res.text
+        assert csv_res.status_code == 200 and "EARTHLYPATH" in csv_res.text

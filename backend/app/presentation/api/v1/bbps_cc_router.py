@@ -1,6 +1,7 @@
 """
-Near4You Credit Card Bill Payment (BBPS) Router.
-Strictly isolated to Near4You (company_ref_id == 1). All other companies receive HTTP 403.
+Unified Near4You BBPS Router (Phase 1: Credit Card Bill Payment).
+Backed by the unified `bbps_transactions` engine and supporting master/history tables.
+Strictly isolated to Near4You (`company_ref_id == 1`). All other companies receive HTTP 403.
 """
 
 from __future__ import annotations
@@ -17,19 +18,27 @@ from pydantic import BaseModel, Field
 from sqlalchemy import desc, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.application.bbps_cc_service import bbps_cc_service
+from app.application.bbps_service import bbps_unified_service
 from app.application.dependencies import (
     get_current_token_payload,
     get_optional_current_user,
 )
 from app.application.menu_favorite_service import MenuFavoriteService
 from app.core.database import get_db
-from app.infrastructure.db.bbps_cc_models import (
-    BbpsCcTransactionModel,
+from app.infrastructure.db.bbps_models import (
+    BbpsBillFetchHistoryModel,
+    BbpsCategoryModel,
+    BbpsPaymentRequestHistoryModel,
+    BbpsReversalHistoryModel,
+    BbpsServiceModel,
+    BbpsStatusCheckHistoryModel,
+    BbpsTransactionAuditLogModel,
+    BbpsTransactionModel,
+    BbpsVendorServiceMappingModel,
     NEAR4YOU_COMPANY_REF_ID,
 )
 
-router = APIRouter(prefix="/bbps/cc", tags=["Near4You Credit Card BBPS"])
+router = APIRouter(prefix="/bbps/cc", tags=["Near4You Unified BBPS (Phase 1 CC)"])
 
 
 async def verify_near4you_member(
@@ -44,13 +53,14 @@ async def verify_near4you_member(
     if int(identity.company_ref_id) != NEAR4YOU_COMPANY_REF_ID:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access Denied: Near4You Credit Card BBPS is exclusively enabled for Near4You.",
+            detail="Access Denied: Near4You BBPS is exclusively enabled for Near4You.",
         )
     sub_uuid = uuid.UUID(str(payload.get("sub") or identity.user_public_id))
+    user_ref_id = int(identity.retailer_ref_id or identity.user_ref_id or 0)
     return {
-        "user_id": sub_uuid,
-        "user_ref_id": identity.user_ref_id,
-        "retailer_ref_id": identity.retailer_ref_id,
+        "user_uuid": sub_uuid,
+        "user_ref_id": user_ref_id,
+        "user_type_ref_id": int(identity.user_type_ref_id or (1 if identity.is_admin else 2)),
         "retailer_code": identity.retailer_code,
         "actor_email": identity.actor_email,
         "is_admin": identity.is_admin,
@@ -101,7 +111,7 @@ class ServiceConfigIn(BaseModel):
 
 
 # ------------------------------------------------------------------
-# Retailer Endpoints (Near4You Only)
+# Retailer Endpoints (Near4You Only -> Unified `bbps_transactions`)
 # ------------------------------------------------------------------
 
 
@@ -112,7 +122,7 @@ async def get_cc_billers(
     db: AsyncSession = Depends(get_db),
 ):
     try:
-        res = await bbps_cc_service.get_billers(db=db, force_refresh=refresh)
+        res = await bbps_unified_service.get_billers(db=db, company_ref_id=caller["company_ref_id"], force_refresh=refresh)
         return {"code": 200, "success": True, **res}
     except PermissionError as pe:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(pe))
@@ -127,12 +137,14 @@ async def fetch_cc_bill(
     db: AsyncSession = Depends(get_db),
 ):
     try:
-        data = await bbps_cc_service.fetch_bill(
+        data = await bbps_unified_service.fetch_bill(
             db=db,
-            retailer_id=caller["user_id"],
-            retailer_ref_id=caller.get("retailer_ref_id"),
-            retailer_code=caller.get("retailer_code"),
-            retailer_name=caller.get("actor_email") or caller.get("retailer_code"),
+            company_ref_id=caller["company_ref_id"],
+            user_ref_id=caller["user_ref_id"],
+            user_type_ref_id=caller["user_type_ref_id"],
+            user_uuid=caller["user_uuid"],
+            user_code=caller.get("retailer_code"),
+            user_name=caller.get("actor_email") or caller.get("retailer_code"),
             biller_id=req.biller_id,
             biller_name=req.biller_name,
             card_number=req.card_number,
@@ -154,11 +166,13 @@ async def confirm_and_pay_cc_bill(
     db: AsyncSession = Depends(get_db),
 ):
     try:
-        txn = await bbps_cc_service.confirm_and_pay(
+        txn = await bbps_unified_service.confirm_and_pay(
             db=db,
-            retailer_id=caller["user_id"],
-            retailer_ref_id=caller.get("retailer_ref_id"),
-            retailer_code=caller.get("retailer_code"),
+            company_ref_id=caller["company_ref_id"],
+            user_ref_id=caller["user_ref_id"],
+            user_type_ref_id=caller["user_type_ref_id"],
+            user_uuid=caller["user_uuid"],
+            user_code=caller.get("retailer_code"),
             actor_email=caller.get("actor_email") or caller.get("retailer_code") or "retailer",
             order_id=req.order_id,
             confirmed_amount=req.confirmed_amount,
@@ -181,10 +195,11 @@ async def check_cc_bill_status(
     db: AsyncSession = Depends(get_db),
 ):
     try:
-        txn = await bbps_cc_service.check_status(
+        txn = await bbps_unified_service.check_status(
             db=db,
+            company_ref_id=caller["company_ref_id"],
             order_id=order_id,
-            retailer_id=caller["user_id"],
+            user_ref_id=caller["user_ref_id"],
             is_admin=bool(caller.get("is_admin")),
             actor_email=caller.get("actor_email") or "system",
         )
@@ -202,15 +217,15 @@ async def list_retailer_cc_transactions(
     caller: dict = Depends(verify_near4you_member),
     db: AsyncSession = Depends(get_db),
 ):
-    await bbps_cc_service.ensure_tables(db)
-    stmt = select(BbpsCcTransactionModel).where(
-        BbpsCcTransactionModel.company_ref_id == NEAR4YOU_COMPANY_REF_ID,
-        BbpsCcTransactionModel.retailer_id == caller["user_id"],
+    await bbps_unified_service.ensure_tables_and_seed(db)
+    stmt = select(BbpsTransactionModel).where(
+        BbpsTransactionModel.company_ref_id == caller["company_ref_id"],
+        BbpsTransactionModel.user_ref_id == caller["user_ref_id"],
     )
     if status_filter and status_filter.upper() != "ALL":
-        stmt = stmt.where(BbpsCcTransactionModel.bbps_status == status_filter.upper())
-    rows = (await db.execute(stmt.order_by(desc(BbpsCcTransactionModel.created_at)).limit(limit))).scalars().all()
-    return {"code": 200, "success": True, "items": [bbps_cc_service.serialize_transaction(r) for r in rows]}
+        stmt = stmt.where(BbpsTransactionModel.bbps_status == status_filter.upper())
+    rows = (await db.execute(stmt.order_by(desc(BbpsTransactionModel.created_at)).limit(limit))).scalars().all()
+    return {"code": 200, "success": True, "items": [bbps_unified_service.serialize_transaction(r) for r in rows]}
 
 
 @router.get("/transactions/{order_id}")
@@ -219,17 +234,17 @@ async def get_cc_transaction_detail(
     caller: dict = Depends(verify_near4you_member),
     db: AsyncSession = Depends(get_db),
 ):
-    await bbps_cc_service.ensure_tables(db)
-    stmt = select(BbpsCcTransactionModel).where(
-        BbpsCcTransactionModel.company_ref_id == NEAR4YOU_COMPANY_REF_ID,
-        BbpsCcTransactionModel.order_id == order_id.strip(),
+    await bbps_unified_service.ensure_tables_and_seed(db)
+    stmt = select(BbpsTransactionModel).where(
+        BbpsTransactionModel.company_ref_id == caller["company_ref_id"],
+        BbpsTransactionModel.order_id == order_id.strip(),
     )
     if not caller.get("is_admin"):
-        stmt = stmt.where(BbpsCcTransactionModel.retailer_id == caller["user_id"])
+        stmt = stmt.where(BbpsTransactionModel.user_ref_id == caller["user_ref_id"])
     row = (await db.execute(stmt)).scalars().first()
     if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Transaction not found.")
-    return {"code": 200, "success": True, "transaction": bbps_cc_service.serialize_transaction(row)}
+    return {"code": 200, "success": True, "transaction": bbps_unified_service.serialize_transaction(row)}
 
 
 # ------------------------------------------------------------------
@@ -237,10 +252,54 @@ async def get_cc_transaction_detail(
 # ------------------------------------------------------------------
 
 
+@router.get("/admin/categories")
+async def admin_list_categories(caller: dict = Depends(verify_near4you_member), db: AsyncSession = Depends(get_db)):
+    _require_admin(caller)
+    await bbps_unified_service.ensure_tables_and_seed(db)
+    cats = (await db.execute(select(BbpsCategoryModel).order_by(BbpsCategoryModel.bbps_categories_ref_id.asc()))).scalars().all()
+    svcs = (await db.execute(select(BbpsServiceModel).order_by(BbpsServiceModel.bbps_services_ref_id.asc()))).scalars().all()
+    return {
+        "code": 200,
+        "success": True,
+        "categories": [{"category_ref_id": c.bbps_categories_ref_id, "category_code": c.category_code, "category_name": c.category_name, "api_category_key": c.api_category_key, "is_active": c.is_active} for c in cats],
+        "services": [{"service_ref_id": s.bbps_services_ref_id, "category_ref_id": s.category_ref_id, "service_code": s.service_code, "service_name": s.service_name, "is_active": s.is_active} for s in svcs],
+    }
+
+
 @router.get("/admin/vendors")
 async def admin_list_vendors(caller: dict = Depends(verify_near4you_member), db: AsyncSession = Depends(get_db)):
     _require_admin(caller)
-    return {"code": 200, "success": True, "vendors": await bbps_cc_service.list_vendors(db)}
+    return {"code": 200, "success": True, "vendors": await bbps_unified_service.list_vendors(db, caller["company_ref_id"])}
+
+
+@router.get("/admin/vendor-mappings")
+async def admin_list_vendor_mappings(caller: dict = Depends(verify_near4you_member), db: AsyncSession = Depends(get_db)):
+    _require_admin(caller)
+    await bbps_unified_service.ensure_tables_and_seed(db)
+    rows = (
+        await db.execute(
+            select(BbpsVendorServiceMappingModel).where(
+                BbpsVendorServiceMappingModel.company_ref_id == caller["company_ref_id"]
+            )
+        )
+    ).scalars().all()
+    return {
+        "code": 200,
+        "success": True,
+        "mappings": [
+            {
+                "mapping_ref_id": m.bbps_vendor_service_mapping_ref_id,
+                "company_ref_id": m.company_ref_id,
+                "vendor_ref_id": m.vendor_ref_id,
+                "category_ref_id": m.category_ref_id,
+                "service_ref_id": m.service_ref_id,
+                "biller_ref_id": m.biller_ref_id,
+                "priority": m.priority,
+                "is_enabled": m.is_enabled,
+            }
+            for m in rows
+        ],
+    }
 
 
 @router.post("/admin/vendors")
@@ -251,8 +310,9 @@ async def admin_upsert_vendor(
 ):
     _require_admin(caller)
     try:
-        v = await bbps_cc_service.upsert_vendor(
+        v = await bbps_unified_service.upsert_vendor(
             db=db,
+            company_ref_id=caller["company_ref_id"],
             vendor_code=req.vendor_code,
             vendor_name=req.vendor_name,
             base_url=req.base_url,
@@ -276,7 +336,9 @@ async def admin_toggle_vendor(
 ):
     _require_admin(caller)
     try:
-        v = await bbps_cc_service.toggle_vendor(db, vendor_code, req.is_active, caller.get("actor_email") or "admin")
+        v = await bbps_unified_service.toggle_vendor(
+            db, caller["company_ref_id"], vendor_code, req.is_active, caller.get("actor_email") or "admin"
+        )
         return {"code": 200, "success": True, "vendor": v}
     except LookupError as le:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(le))
@@ -285,8 +347,8 @@ async def admin_toggle_vendor(
 @router.get("/admin/config")
 async def admin_get_cc_config(caller: dict = Depends(verify_near4you_member), db: AsyncSession = Depends(get_db)):
     _require_admin(caller)
-    cfg = await bbps_cc_service.get_service_config(db)
-    return {"code": 200, "success": True, "config": bbps_cc_service.serialize_service_config(cfg)}
+    cfg = await bbps_unified_service.get_service_config(db, caller["company_ref_id"])
+    return {"code": 200, "success": True, "config": cfg}
 
 
 @router.post("/admin/config")
@@ -296,8 +358,9 @@ async def admin_save_cc_config(
     db: AsyncSession = Depends(get_db),
 ):
     _require_admin(caller)
-    cfg = await bbps_cc_service.save_service_config(
+    cfg = await bbps_unified_service.save_service_config(
         db=db,
+        company_ref_id=caller["company_ref_id"],
         is_enabled=req.is_enabled,
         active_vendor_code=req.active_vendor_code,
         mdr_percent=req.mdr_percent,
@@ -306,14 +369,14 @@ async def admin_save_cc_config(
         calc_method=req.calc_method,
         actor_email=caller.get("actor_email") or "admin",
     )
-    return {"code": 200, "success": True, "config": cfg, "msg": "Credit Card BBPS configuration saved."}
+    return {"code": 200, "success": True, "config": cfg, "msg": "BBPS configuration saved."}
 
 
 @router.get("/admin/balance")
 async def admin_get_vendor_balance(caller: dict = Depends(verify_near4you_member), db: AsyncSession = Depends(get_db)):
     _require_admin(caller)
     try:
-        return {"code": 200, "success": True, **(await bbps_cc_service.get_vendor_balance(db))}
+        return {"code": 200, "success": True, **(await bbps_unified_service.get_vendor_balance(db, caller["company_ref_id"]))}
     except (PermissionError, RuntimeError) as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc))
 
@@ -323,6 +386,10 @@ async def admin_bbps_reports(
     search: Optional[str] = Query(None),
     status_filter: Optional[str] = Query(None, alias="status"),
     biller: Optional[str] = Query(None),
+    vendor_ref_id: Optional[int] = Query(None),
+    category_ref_id: Optional[int] = Query(None),
+    service_ref_id: Optional[int] = Query(None),
+    user_type_ref_id: Optional[int] = Query(None),
     date_from: Optional[str] = Query(None),
     date_to: Optional[str] = Query(None),
     limit: int = Query(100, ge=1, le=500),
@@ -330,35 +397,80 @@ async def admin_bbps_reports(
     db: AsyncSession = Depends(get_db),
 ):
     _require_admin(caller)
-    await bbps_cc_service.ensure_tables(db)
-    stmt = select(BbpsCcTransactionModel).where(BbpsCcTransactionModel.company_ref_id == NEAR4YOU_COMPANY_REF_ID)
+    await bbps_unified_service.ensure_tables_and_seed(db)
+    stmt = select(BbpsTransactionModel).where(BbpsTransactionModel.company_ref_id == caller["company_ref_id"])
+    if vendor_ref_id is not None:
+        stmt = stmt.where(BbpsTransactionModel.vendor_ref_id == vendor_ref_id)
+    if category_ref_id is not None:
+        stmt = stmt.where(BbpsTransactionModel.category_ref_id == category_ref_id)
+    if service_ref_id is not None:
+        stmt = stmt.where(BbpsTransactionModel.service_ref_id == service_ref_id)
+    if user_type_ref_id is not None:
+        stmt = stmt.where(BbpsTransactionModel.user_type_ref_id == user_type_ref_id)
     if status_filter and status_filter.upper() != "ALL":
         if status_filter.upper() == "REVERSED":
-            stmt = stmt.where(BbpsCcTransactionModel.reversal_status == "REVERSED")
+            stmt = stmt.where(BbpsTransactionModel.reversal_status == "REVERSED")
         else:
-            stmt = stmt.where(BbpsCcTransactionModel.bbps_status == status_filter.upper())
+            stmt = stmt.where(BbpsTransactionModel.bbps_status == status_filter.upper())
     if biller and biller.strip():
         q = f"%{biller.strip()}%"
-        stmt = stmt.where(or_(BbpsCcTransactionModel.biller_name.ilike(q), BbpsCcTransactionModel.biller_id.ilike(q)))
+        stmt = stmt.where(or_(BbpsTransactionModel.biller_name.ilike(q), BbpsTransactionModel.biller_id.ilike(q)))
     if search and search.strip():
         q = f"%{search.strip()}%"
         stmt = stmt.where(
             or_(
-                BbpsCcTransactionModel.order_id.ilike(q),
-                BbpsCcTransactionModel.bbps_operator_id.ilike(q),
-                BbpsCcTransactionModel.bbps_txn_id.ilike(q),
-                BbpsCcTransactionModel.fetch_ref_id.ilike(q),
-                BbpsCcTransactionModel.retailer_code.ilike(q),
-                BbpsCcTransactionModel.retailer_name.ilike(q),
+                BbpsTransactionModel.order_id.ilike(q),
+                BbpsTransactionModel.bbps_operator_id.ilike(q),
+                BbpsTransactionModel.bbps_txn_id.ilike(q),
+                BbpsTransactionModel.fetch_ref_id.ilike(q),
+                BbpsTransactionModel.user_code.ilike(q),
+                BbpsTransactionModel.user_name.ilike(q),
             )
         )
     if date_from:
-        stmt = stmt.where(BbpsCcTransactionModel.created_at >= datetime.fromisoformat(f"{date_from}T00:00:00+00:00"))
+        stmt = stmt.where(BbpsTransactionModel.created_at >= datetime.fromisoformat(f"{date_from}T00:00:00+00:00"))
     if date_to:
-        stmt = stmt.where(BbpsCcTransactionModel.created_at <= datetime.fromisoformat(f"{date_to}T23:59:59+00:00"))
+        stmt = stmt.where(BbpsTransactionModel.created_at <= datetime.fromisoformat(f"{date_to}T23:59:59+00:00"))
 
-    rows = (await db.execute(stmt.order_by(desc(BbpsCcTransactionModel.created_at)).limit(limit))).scalars().all()
-    return {"code": 200, "success": True, "count": len(rows), "items": [bbps_cc_service.serialize_transaction(r) for r in rows]}
+    rows = (await db.execute(stmt.order_by(desc(BbpsTransactionModel.created_at)).limit(limit))).scalars().all()
+    return {"code": 200, "success": True, "count": len(rows), "items": [bbps_unified_service.serialize_transaction(r) for r in rows]}
+
+
+@router.get("/admin/transactions/{order_id}/history")
+async def admin_bbps_txn_history(
+    order_id: str,
+    caller: dict = Depends(verify_near4you_member),
+    db: AsyncSession = Depends(get_db),
+):
+    _require_admin(caller)
+    await bbps_unified_service.ensure_tables_and_seed(db)
+    txn = (
+        await db.execute(
+            select(BbpsTransactionModel).where(
+                BbpsTransactionModel.order_id == order_id.strip(),
+                BbpsTransactionModel.company_ref_id == caller["company_ref_id"],
+            )
+        )
+    ).scalars().first()
+    if not txn:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Transaction not found.")
+
+    tid = txn.bbps_transactions_ref_id
+    fetches = (await db.execute(select(BbpsBillFetchHistoryModel).where(BbpsBillFetchHistoryModel.bbps_transactions_ref_id == tid))).scalars().all()
+    pays = (await db.execute(select(BbpsPaymentRequestHistoryModel).where(BbpsPaymentRequestHistoryModel.bbps_transactions_ref_id == tid))).scalars().all()
+    checks = (await db.execute(select(BbpsStatusCheckHistoryModel).where(BbpsStatusCheckHistoryModel.bbps_transactions_ref_id == tid))).scalars().all()
+    revs = (await db.execute(select(BbpsReversalHistoryModel).where(BbpsReversalHistoryModel.bbps_transactions_ref_id == tid))).scalars().all()
+    audits = (await db.execute(select(BbpsTransactionAuditLogModel).where(BbpsTransactionAuditLogModel.bbps_transactions_ref_id == tid))).scalars().all()
+    return {
+        "code": 200,
+        "success": True,
+        "transaction": bbps_unified_service.serialize_transaction(txn),
+        "bill_fetches": [{"fetch_ref_id": f.fetch_ref_id, "created_at": f.created_at.isoformat()} for f in fetches],
+        "payment_requests": [{"vendor_txn_id": p.vendor_txn_id, "status_code": p.status_code, "created_at": p.created_at.isoformat()} for p in pays],
+        "status_checks": [{"checked_status": c.checked_status, "created_at": c.created_at.isoformat()} for c in checks],
+        "reversals": [{"reversal_txn_id": r.reversal_txn_id, "reversal_amount": float(r.reversal_amount), "reversal_status": r.reversal_status} for r in revs],
+        "audit_logs": [{"event_type": a.event_type, "actor_email": a.actor_email, "details": a.details, "created_at": a.created_at.isoformat()} for a in audits],
+    }
 
 
 @router.get("/admin/reports/export")
@@ -368,30 +480,30 @@ async def admin_bbps_reports_export(
     db: AsyncSession = Depends(get_db),
 ):
     _require_admin(caller)
-    await bbps_cc_service.ensure_tables(db)
-    stmt = select(BbpsCcTransactionModel).where(BbpsCcTransactionModel.company_ref_id == NEAR4YOU_COMPANY_REF_ID)
+    await bbps_unified_service.ensure_tables_and_seed(db)
+    stmt = select(BbpsTransactionModel).where(BbpsTransactionModel.company_ref_id == caller["company_ref_id"])
     if status_filter and status_filter.upper() != "ALL":
-        stmt = stmt.where(BbpsCcTransactionModel.bbps_status == status_filter.upper())
-    rows = (await db.execute(stmt.order_by(desc(BbpsCcTransactionModel.created_at)).limit(1000))).scalars().all()
+        stmt = stmt.where(BbpsTransactionModel.bbps_status == status_filter.upper())
+    rows = (await db.execute(stmt.order_by(desc(BbpsTransactionModel.created_at)).limit(1000))).scalars().all()
 
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow([
-        "Order ID", "Retailer", "Service", "Biller", "Masked Card", "Bill Number",
-        "Bill Amount", "Service Charge", "GST", "Total Debit", "BBPS Ref",
+        "Order ID", "Vendor", "Category", "Service", "Retailer", "Biller", "Masked Identifier",
+        "Bill Number", "Bill Amount", "Service Charge", "GST", "Total Debit", "BBPS Ref",
         "Payment Status", "Wallet Debit Status", "Reversal Status", "Created At",
     ])
     for r in rows:
         writer.writerow([
-            r.order_id, r.retailer_name or r.retailer_code, r.service_name, r.biller_name,
-            r.masked_card_number, r.bill_number, float(r.bill_amount), float(r.service_charge),
-            float(r.gst_amount), float(r.total_debit), r.bbps_operator_id or r.bbps_txn_id or "",
-            r.bbps_status, r.wallet_debit_status, r.reversal_status,
-            r.created_at.isoformat() if r.created_at else "",
+            r.order_id, r.vendor_code, r.category_name, r.service_name,
+            r.user_name or r.user_code, r.biller_name, r.masked_identifier, r.bill_number,
+            float(r.bill_amount), float(r.service_charge), float(r.gst_amount), float(r.total_debit),
+            r.bbps_operator_id or r.bbps_txn_id or "", r.bbps_status, r.wallet_debit_status,
+            r.reversal_status, r.created_at.isoformat() if r.created_at else "",
         ])
     buf.seek(0)
     return StreamingResponse(
         iter([buf.getvalue()]),
         media_type="text/csv",
-        headers={"Content-Disposition": "attachment; filename=near4you_bbps_cc_report.csv"},
+        headers={"Content-Disposition": "attachment; filename=near4you_bbps_unified_report.csv"},
     )

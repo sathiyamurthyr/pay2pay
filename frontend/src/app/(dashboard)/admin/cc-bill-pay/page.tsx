@@ -74,6 +74,7 @@ export default function Near4YouAdminCcBillPayPage() {
   // Report Filters
   const [search, setSearch] = useState("");
   const [billerFilter, setBillerFilter] = useState("");
+  const [vendorFilter, setVendorFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
@@ -109,6 +110,7 @@ export default function Near4YouAdminCcBillPayPage() {
       const params: Record<string, string> = {};
       if (search.trim()) params.search = search.trim();
       if (billerFilter.trim()) params.biller = billerFilter.trim();
+      if (vendorFilter) params.vendor_ref_id = vendorFilter;
       if (statusFilter !== "ALL") params.status = statusFilter;
       if (dateFrom) params.date_from = dateFrom;
       if (dateTo) params.date_to = dateTo;
@@ -119,7 +121,7 @@ export default function Near4YouAdminCcBillPayPage() {
     } finally {
       setLoadingReports(false);
     }
-  }, [isNear4You, search, billerFilter, statusFilter, dateFrom, dateTo]);
+  }, [isNear4You, search, billerFilter, vendorFilter, statusFilter, dateFrom, dateTo]);
 
   const loadConfigAndVendors = useCallback(async () => {
     if (!isNear4You) return;
@@ -278,13 +280,21 @@ export default function Near4YouAdminCcBillPayPage() {
         {tab === 0 && (
           <Box sx={{ p: 3 }}>
             <Grid container spacing={1.5} sx={{ mb: 3 }}>
-              <Grid size={{ xs: 12, sm: 3 }}>
+              <Grid size={{ xs: 12, sm: 2.5 }}>
                 <TextField fullWidth size="small" label="Order ID / BBPS Ref / Retailer" value={search} onChange={(e) => setSearch(e.target.value)} />
               </Grid>
-              <Grid size={{ xs: 12, sm: 2.5 }}>
+              <Grid size={{ xs: 12, sm: 2 }}>
                 <TextField fullWidth size="small" label="Biller / Bank" value={billerFilter} onChange={(e) => setBillerFilter(e.target.value)} />
               </Grid>
               <Grid size={{ xs: 12, sm: 2 }}>
+                <TextField select fullWidth size="small" label="Vendor" value={vendorFilter} onChange={(e) => setVendorFilter(e.target.value)}>
+                  <MenuItem value="">All Vendors</MenuItem>
+                  {vendors.map((v) => (
+                    <MenuItem key={v.vendor_code} value={String(v.vendor_ref_id)}>{v.vendor_name}</MenuItem>
+                  ))}
+                </TextField>
+              </Grid>
+              <Grid size={{ xs: 12, sm: 1.5 }}>
                 <TextField select fullWidth size="small" label="Status" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
                   <MenuItem value="ALL">All</MenuItem>
                   <MenuItem value="SUCCESS">Success</MenuItem>
@@ -293,10 +303,10 @@ export default function Near4YouAdminCcBillPayPage() {
                   <MenuItem value="REVERSED">Reversed</MenuItem>
                 </TextField>
               </Grid>
-              <Grid size={{ xs: 6, sm: 1.5 }}>
+              <Grid size={{ xs: 6, sm: 1.25 }}>
                 <TextField fullWidth size="small" type="date" label="From" InputLabelProps={{ shrink: true }} value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} />
               </Grid>
-              <Grid size={{ xs: 6, sm: 1.5 }}>
+              <Grid size={{ xs: 6, sm: 1.25 }}>
                 <TextField fullWidth size="small" type="date" label="To" InputLabelProps={{ shrink: true }} value={dateTo} onChange={(e) => setDateTo(e.target.value)} />
               </Grid>
               <Grid size={{ xs: 12, sm: 1.5 }}>
@@ -312,6 +322,8 @@ export default function Near4YouAdminCcBillPayPage() {
                 <TableHead>
                   <TableRow>
                     <TableCell>Order ID</TableCell>
+                    <TableCell>Vendor</TableCell>
+                    <TableCell>Service</TableCell>
                     <TableCell>Retailer</TableCell>
                     <TableCell>Biller</TableCell>
                     <TableCell>Masked Card</TableCell>
@@ -333,6 +345,8 @@ export default function Near4YouAdminCcBillPayPage() {
                     reports.map((r) => (
                       <TableRow key={r.order_id} hover>
                         <TableCell sx={{ fontFamily: "monospace", fontWeight: 600 }}>{r.order_id}</TableCell>
+                        <TableCell>{r.vendor_code}</TableCell>
+                        <TableCell>{r.service_name}</TableCell>
                         <TableCell>{r.retailer_name || r.retailer_code}</TableCell>
                         <TableCell>{r.biller_name}</TableCell>
                         <TableCell>{r.masked_card_number}</TableCell>
