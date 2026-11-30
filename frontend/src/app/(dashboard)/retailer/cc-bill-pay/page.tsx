@@ -314,10 +314,11 @@ export default function Near4YouCcBillPayPage() {
     <Box sx={{ p: { xs: 1.5, md: 2 }, maxWidth: 1200, mx: "auto" }}>
       {/* Top Header */}
       <Stack
-        direction={{ xs: "column", sm: "row" }}
+        direction="row"
         justifyContent="space-between"
-        alignItems={{ xs: "flex-start", sm: "center" }}
-        spacing={1.5}
+        alignItems="center"
+        flexWrap="wrap"
+        gap={1.5}
         sx={{ mb: 1.5 }}
       >
         <Stack direction="row" spacing={1.25} alignItems="center">
@@ -345,17 +346,25 @@ export default function Near4YouCcBillPayPage() {
         <Button
           variant="outlined"
           size="small"
-          startIcon={<AddRoundedIcon />}
+          startIcon={<AddRoundedIcon sx={{ fontSize: 18 }} />}
           onClick={resetFlow}
           sx={{
             borderColor: "var(--brand-border)",
             color: "var(--brand-primary, primary.main)",
             bgcolor: "var(--surface, #FFFFFF)",
             fontWeight: 600,
+            fontSize: "0.875rem",
             textTransform: "none",
             borderRadius: 2.5,
             px: 2,
             py: 0.75,
+            minHeight: 36,
+            whiteSpace: "nowrap",
+            flexShrink: 0,
+            "& .MuiButton-startIcon": {
+              mr: 0.75,
+              ml: 0,
+            },
             "&:hover": {
               borderColor: "var(--brand-primary, primary.main)",
               bgcolor: "var(--brand-surface)",
