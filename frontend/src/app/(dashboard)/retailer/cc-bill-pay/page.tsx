@@ -111,8 +111,7 @@ export default function Near4YouCcBillPayPage() {
   const [selectedBiller, setSelectedBiller] = useState<any | null>(null);
 
   // Customer Details
-  const [cardFirstDigit, setCardFirstDigit] = useState("");
-  const [cardLast4, setCardLast4] = useState("");
+  const [cardNumber, setCardNumber] = useState("");
   const [mobileNo, setMobileNo] = useState("");
   const [fetchingBill, setFetchingBill] = useState(false);
 
@@ -132,13 +131,14 @@ export default function Near4YouCcBillPayPage() {
 
   const activeVisualStep = finalTxn ? 2 : fetchedBill ? 1 : 0;
 
-  const isFirstDigitValid = /^\d$/.test(cardFirstDigit);
-  const isLast4Valid = /^\d{4}$/.test(cardLast4);
-  const isCardValid = isFirstDigitValid && isLast4Valid;
+  const cardDigits = cardNumber.replace(/\D/g, "").slice(0, 16);
+  const formattedCardNumber = cardDigits.replace(/(\d{4})(?=\d)/g, "$1 ");
+  const isCardValid = /^\d{15,16}$/.test(cardDigits);
   const isMobileValid = /^\d{10}$/.test(mobileNo);
-  const combinedMaskedCard = `${isFirstDigitValid ? cardFirstDigit : "X"}${"X".repeat(11)}${
-    cardLast4 ? cardLast4.padEnd(4, "X") : "XXXX"
-  }`;
+  const maskedCardPreview =
+    cardDigits.length >= 6
+      ? `${cardDigits[0]}${"X".repeat(cardDigits.length - 5)}${cardDigits.slice(-4)}`
+      : "";
 
   const loadBillers = useCallback(
     async (refresh = false) => {
@@ -196,11 +196,11 @@ export default function Near4YouCcBillPayPage() {
       });
       return;
     }
-    if (!isFirstDigitValid || !isLast4Valid) {
+    if (!isCardValid) {
       setFeedback({
         type: "error",
         title: "Invalid Card Number",
-        text: "Enter the 1st digit (1 numeric digit) and last 4 digits (4 numeric digits) of the credit card.",
+        text: "Please enter a valid 15 or 16-digit credit card number.",
       });
       return;
     }
@@ -218,8 +218,7 @@ export default function Near4YouCcBillPayPage() {
       const res = await apiClient.post("/api/v1/bbps/cc/fetch-bill", {
         biller_id: selectedBiller.billerId,
         biller_name: selectedBiller.billerName,
-        card_first_digit: cardFirstDigit,
-        card_last4: cardLast4,
+        card_number: cardDigits,
         mobile_no: mobileNo,
       });
       const bill = res.data?.bill;
@@ -302,8 +301,7 @@ export default function Near4YouCcBillPayPage() {
         order_id: fetchedBill.order_id,
         confirmed_amount: fetchedBill.is_variable_amount ? parseFloat(payAmount) : undefined,
         customer_pan: customerPan.trim() || undefined,
-        card_first_digit: cardFirstDigit,
-        card_last4: cardLast4,
+        card_number: cardDigits,
       });
       const txn = res.data?.transaction;
       setFinalTxn(txn);
@@ -404,8 +402,7 @@ export default function Near4YouCcBillPayPage() {
   };
 
   const resetFlow = () => {
-    setCardFirstDigit("");
-    setCardLast4("");
+    setCardNumber("");
     setMobileNo("");
     setFetchedBill(null);
     setFinalTxn(null);
@@ -679,89 +676,76 @@ export default function Near4YouCcBillPayPage() {
                         />
                       </Box>
 
-                      {/* Credit Card Number (First Digit + Masked Middle + Last 4 Digits) */}
+                      {/* Credit Card Number (Split in 4s + Live Digit Count) */}
                       <Box>
-                        <Typography variant="body2" fontWeight={600} sx={{ color: "var(--text-primary, #0F172A)", mb: 0.75 }}>
-                          Credit Card Number <Box component="span" sx={{ color: "var(--danger, #DC2626)" }}>*</Box>
-                        </Typography>
-                        <Stack direction="row" spacing={1} alignItems="center">
-                          <TextField
-                            required
-                            size="small"
-                            placeholder="4"
-                            aria-label="Credit Card First Digit"
-                            value={cardFirstDigit}
-                            onChange={(e) => setCardFirstDigit(e.target.value.replace(/\D/g, "").slice(0, 1))}
-                            onPaste={(e) => {
-                              e.preventDefault();
-                              const digits = e.clipboardData.getData("text").replace(/\D/g, "").slice(0, 1);
-                              setCardFirstDigit(digits);
-                            }}
-                            error={cardFirstDigit.length > 0 && !isFirstDigitValid}
-                            inputProps={{
-                              maxLength: 1,
-                              minLength: 1,
-                              inputMode: "numeric",
-                              pattern: "[0-9]{1}",
-                              "data-testid": "card-first-digit-input",
-                              style: { textAlign: "center", fontWeight: 700 },
-                            }}
-                            sx={{ width: 64, flexShrink: 0 }}
-                          />
-                          <Box
+                        <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 0.75 }}>
+                          <Typography variant="body2" fontWeight={600} sx={{ color: "var(--text-primary, #0F172A)" }}>
+                            Credit Card Number <Box component="span" sx={{ color: "var(--danger, #DC2626)" }}>*</Box>
+                          </Typography>
+                          <Typography
+                            variant="caption"
+                            data-testid="card-digit-count"
                             sx={{
-                              flex: 1,
-                              height: 40,
-                              px: 1.25,
-                              borderRadius: 1,
-                              border: "1px dashed #CBD5E1",
-                              bgcolor: "#F8FAFC",
-                              display: "flex",
-                              alignItems: "center",
-                              justifyContent: "center",
-                              fontFamily: "monospace",
-                              fontSize: 13,
                               fontWeight: 700,
-                              letterSpacing: 1.5,
-                              color: "#64748B",
-                              userSelect: "none",
+                              fontFamily: "monospace",
+                              px: 0.9,
+                              py: 0.2,
+                              borderRadius: 1,
+                              bgcolor: isCardValid ? "#DCFCE7" : "#F1F5F9",
+                              color: isCardValid ? "#166534" : "#475569",
                             }}
-                            aria-label="Masked middle digits"
                           >
-                            XXXXXXXXXXX
-                          </Box>
-                          <TextField
-                            required
-                            size="small"
-                            placeholder="1672"
-                            aria-label="Credit Card Last 4 Digits"
-                            value={cardLast4}
-                            onChange={(e) => setCardLast4(e.target.value.replace(/\D/g, "").slice(0, 4))}
-                            onPaste={(e) => {
-                              e.preventDefault();
-                              const digits = e.clipboardData.getData("text").replace(/\D/g, "").slice(0, 4);
-                              setCardLast4(digits);
-                            }}
-                            error={cardLast4.length > 0 && !isLast4Valid}
-                            inputProps={{
-                              maxLength: 4,
-                              minLength: 4,
-                              inputMode: "numeric",
-                              pattern: "[0-9]{4}",
-                              "data-testid": "card-last4-input",
-                              style: { textAlign: "center", fontWeight: 700, letterSpacing: 1.5 },
-                            }}
-                            sx={{ width: 112, flexShrink: 0 }}
-                          />
+                            {cardDigits.length} / 16 digits
+                          </Typography>
                         </Stack>
+                        <TextField
+                          fullWidth
+                          required
+                          size="small"
+                          placeholder="4035 6212 8649 2008"
+                          aria-label="Credit Card Number"
+                          value={formattedCardNumber}
+                          onChange={(e) => setCardNumber(e.target.value.replace(/\D/g, "").slice(0, 16))}
+                          onPaste={(e) => {
+                            e.preventDefault();
+                            const digits = e.clipboardData.getData("text").replace(/\D/g, "").slice(0, 16);
+                            setCardNumber(digits);
+                          }}
+                          error={cardDigits.length > 0 && !isCardValid}
+                          inputProps={{
+                            maxLength: 19,
+                            inputMode: "numeric",
+                            "data-testid": "card-number-input",
+                          }}
+                          InputProps={{
+                            startAdornment: (
+                              <InputAdornment position="start">
+                                <Box
+                                  sx={{
+                                    width: 24,
+                                    height: 24,
+                                    borderRadius: 1,
+                                    bgcolor: "var(--brand-surface, #EFF6FF)",
+                                    display: "flex",
+                                    alignItems: "center",
+                                    justifyContent: "center",
+                                    color: "var(--brand-primary, #0F3B7D)",
+                                  }}
+                                >
+                                  <CreditCardRoundedIcon sx={{ fontSize: 15 }} />
+                                </Box>
+                              </InputAdornment>
+                            ),
+                            sx: { fontWeight: 700, letterSpacing: 1.25, fontFamily: "monospace" },
+                          }}
+                        />
                         <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mt: 0.6 }}>
                           <Stack direction="row" spacing={0.6} alignItems="center">
                             <InfoOutlinedIcon
                               sx={{
                                 fontSize: 14,
                                 color:
-                                  (cardFirstDigit.length > 0 && !isFirstDigitValid) ||
-                                  (cardLast4.length > 0 && !isLast4Valid)
+                                  cardDigits.length > 0 && !isCardValid
                                     ? "var(--danger, #DC2626)"
                                     : "var(--text-muted, #64748B)",
                               }}
@@ -770,27 +754,28 @@ export default function Near4YouCcBillPayPage() {
                               variant="caption"
                               sx={{
                                 color:
-                                  (cardFirstDigit.length > 0 && !isFirstDigitValid) ||
-                                  (cardLast4.length > 0 && !isLast4Valid)
+                                  cardDigits.length > 0 && !isCardValid
                                     ? "var(--danger, #DC2626)"
                                     : "var(--text-muted, #64748B)",
                               }}
                             >
-                              Enter 1st digit &amp; last 4 digits only.
+                              Enter 15–16 numeric digits (auto-split by 4).
                             </Typography>
                           </Stack>
-                          <Typography
-                            variant="caption"
-                            data-testid="card-masked-preview"
-                            sx={{
-                              fontFamily: "monospace",
-                              fontWeight: 700,
-                              color: isCardValid ? "#A20A3A" : "var(--text-muted, #64748B)",
-                              letterSpacing: 0.5,
-                            }}
-                          >
-                            {combinedMaskedCard}
-                          </Typography>
+                          {maskedCardPreview && (
+                            <Typography
+                              variant="caption"
+                              data-testid="card-masked-preview"
+                              sx={{
+                                fontFamily: "monospace",
+                                fontWeight: 700,
+                                color: isCardValid ? "#A20A3A" : "var(--text-muted, #64748B)",
+                                letterSpacing: 0.5,
+                              }}
+                            >
+                              {maskedCardPreview}
+                            </Typography>
+                          )}
                         </Stack>
                       </Box>
 
@@ -940,7 +925,7 @@ export default function Near4YouCcBillPayPage() {
                       Bill Summary &amp; Charges
                     </Typography>
                     <Typography variant="body2" sx={{ color: "var(--text-muted, #64748B)", fontSize: "0.84rem" }}>
-                      Select your credit card biller, enter the first digit, last 4 digits and registered mobile number, then click{" "}
+                      Select your credit card biller, enter the credit card number and registered mobile number, then click{" "}
                       <strong>Fetch Bill</strong> to review the bill and charges before paying.
                     </Typography>
                   </Box>

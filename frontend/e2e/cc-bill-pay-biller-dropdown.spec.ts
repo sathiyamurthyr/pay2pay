@@ -171,9 +171,9 @@ test.describe("Near4You CC Bill Payment Searchable Biller Dropdown", () => {
     await expect(trigger).toContainText("ICICI Bank Credit Card");
     await expect(trigger).toContainText("ICIC00000NATSI");
 
-    // Enter 1st digit + last 4 digits + 10-digit mobile and verify Fetch Bill payload uses actual billerId
-    await page.getByTestId("card-first-digit-input").fill("4");
-    await page.getByTestId("card-last4-input").fill("1672");
+    // Enter 16-digit card (split by 4) + 10-digit mobile and verify Fetch Bill payload uses actual billerId
+    await page.getByTestId("card-number-input").fill("4111222233331672");
+    await expect(page.getByTestId("card-digit-count")).toHaveText("16 / 16 digits");
     await expect(page.getByTestId("card-masked-preview")).toHaveText("4XXXXXXXXXXX1672");
     await page.getByPlaceholder("98765 43210").fill("9876543210");
     await page.getByRole("button", { name: "Fetch Bill" }).click();
@@ -182,7 +182,6 @@ test.describe("Near4You CC Bill Payment Searchable Biller Dropdown", () => {
     await expect(page.getByText("4XXXXXXXXXXX1672").first()).toBeVisible();
     expect(capturedFetchPayload).toBeTruthy();
     expect(capturedFetchPayload?.biller_id).toBe("ICIC00000NATSI");
-    expect(capturedFetchPayload?.card_first_digit).toBe("4");
-    expect(capturedFetchPayload?.card_last4).toBe("1672");
+    expect(capturedFetchPayload?.card_number).toBe("4111222233331672");
   });
 });

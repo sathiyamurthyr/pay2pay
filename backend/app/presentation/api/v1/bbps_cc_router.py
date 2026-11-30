@@ -76,9 +76,7 @@ def _require_admin(caller: Dict[str, Any]) -> None:
 class FetchBillIn(BaseModel):
     biller_id: str = Field(..., min_length=2, max_length=100)
     biller_name: Optional[str] = Field(None, max_length=200)
-    # Two-field card identification: first digit + last 4 digits (5 digits total, never the full PAN)
-    card_first_digit: str = Field(..., min_length=1, max_length=1, pattern=r"^\d$")
-    card_last4: str = Field(..., min_length=4, max_length=4, pattern=r"^\d{4}$")
+    card_number: str = Field(..., min_length=15, max_length=25)
     mobile_no: str = Field(..., min_length=10, max_length=10, pattern=r"^\d{10}$")
 
 
@@ -86,8 +84,6 @@ class PayBillIn(BaseModel):
     order_id: str = Field(..., min_length=6, max_length=80)
     confirmed_amount: Optional[float] = Field(None, gt=0)
     customer_pan: Optional[str] = Field(None, max_length=20)
-    card_first_digit: Optional[str] = Field(None, min_length=1, max_length=1, pattern=r"^\d$")
-    card_last4: Optional[str] = Field(None, min_length=4, max_length=4, pattern=r"^\d{4}$")
     card_number: Optional[str] = Field(None, max_length=25)
 
 
@@ -151,8 +147,7 @@ async def fetch_cc_bill(
             user_name=caller.get("actor_email") or caller.get("retailer_code"),
             biller_id=req.biller_id,
             biller_name=req.biller_name,
-            card_first_digit=req.card_first_digit,
-            card_last4=req.card_last4,
+            card_number=req.card_number,
             mobile_no=req.mobile_no,
         )
         return {"code": 200, "success": True, "bill": data}
@@ -182,8 +177,6 @@ async def confirm_and_pay_cc_bill(
             order_id=req.order_id,
             confirmed_amount=req.confirmed_amount,
             customer_pan=req.customer_pan,
-            card_first_digit=req.card_first_digit,
-            card_last4=req.card_last4,
             card_number=req.card_number,
         )
         return {"code": 200, "success": True, "transaction": txn}

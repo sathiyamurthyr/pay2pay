@@ -879,22 +879,17 @@ class BbpsUnifiedService:
         user_name: Optional[str],
         biller_id: str,
         biller_name: Optional[str],
-        card_first_digit: str,
-        card_last4: str,
+        card_number: str,
         mobile_no: str,
     ) -> Dict[str, Any]:
         cat, svc = await cls.resolve_category_and_service(db, "CREDIT_CARD", "CC_BILL_PAY")
-        raw_first = (card_first_digit or "").strip()
-        raw_last4 = (card_last4 or "").strip()
+        raw_card = (card_number or "").replace(" ", "").replace("-", "").strip()
         raw_mobile = (mobile_no or "").strip()
-        if not raw_first.isdigit() or len(raw_first) != 1:
-            raise ValueError("Enter exactly the first numeric digit of the credit card.")
-        if not raw_last4.isdigit() or len(raw_last4) != 4:
-            raise ValueError("Enter exactly the last 4 numeric digits of the credit card.")
+        if not raw_card.isdigit() or not (15 <= len(raw_card) <= 16):
+            raise ValueError("Enter a valid 15 or 16-digit credit card number.")
         if not raw_mobile.isdigit() or len(raw_mobile) != 10:
             raise ValueError("Enter a valid 10-digit registered mobile number.")
-        # Never fabricate middle digits; mask all 11 middle digits with X
-        clean_card = f"{raw_first}{'X' * 11}{raw_last4}"
+        clean_card = raw_card
         clean_mobile = raw_mobile
 
         vendor = await cls.resolve_active_vendor(db, company_ref_id, cat.bbps_categories_ref_id, svc.bbps_services_ref_id)
@@ -950,7 +945,7 @@ class BbpsUnifiedService:
             or dc.get("maskedIdentifier")
             or ""
         ).strip()
-        resolved_masked = mask_identifier(bbps_masked) if len(bbps_masked.replace(" ", "")) >= 6 else clean_card
+        resolved_masked = mask_identifier(bbps_masked) if len(bbps_masked.replace(" ", "")) >= 6 else mask_identifier(clean_card)
 
         txn = BbpsTransactionModel(
             order_id=order_id,
@@ -1042,8 +1037,6 @@ class BbpsUnifiedService:
         order_id: str,
         confirmed_amount: Optional[float] = None,
         customer_pan: Optional[str] = None,
-        card_first_digit: Optional[str] = None,
-        card_last4: Optional[str] = None,
         card_number: Optional[str] = None,
     ) -> Dict[str, Any]:
         await cls.ensure_tables_and_seed(db)
@@ -1132,9 +1125,7 @@ class BbpsUnifiedService:
             "amount": f"{charges['bill_amount']:.2f}",
             "customerPan": (customer_pan or "").strip(),
         }
-        if card_first_digit and card_last4 and card_first_digit.isdigit() and card_last4.isdigit():
-            pay_body["cardNumber"] = f"{card_first_digit.strip()}{'X' * 11}{card_last4.strip()}"
-        elif card_number and card_number.strip():
+        if card_number and card_number.strip():
             pay_body["cardNumber"] = "".join(ch for ch in card_number if ch.isdigit())
 
         try:
