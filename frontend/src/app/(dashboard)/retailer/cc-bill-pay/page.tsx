@@ -429,67 +429,75 @@ export default function Near4YouCcBillPayPage() {
   return (
     <Box sx={{ p: { xs: 1.5, md: 2 }, maxWidth: 1200, mx: "auto" }}>
       {/* Top Header */}
-      <Stack
-        direction="row"
-        justifyContent="space-between"
-        alignItems="center"
-        flexWrap="wrap"
-        gap={1.5}
-        sx={{ mb: 1.5 }}
+      <Box
+        sx={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: 1.5,
+          width: "100%",
+          mb: 1.75,
+        }}
       >
-        <Stack direction="row" spacing={1.25} alignItems="center">
+        <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, minWidth: 0 }}>
           <IconButton
             onClick={() => router.back()}
             size="small"
+            aria-label="Go back"
             sx={{
+              width: 36,
+              height: 36,
               color: "var(--text-primary, #0F172A)",
               border: "1px solid var(--border, #E2E8F0)",
               bgcolor: "var(--surface, #FFFFFF)",
+              flexShrink: 0,
             }}
           >
             <ArrowBackRoundedIcon fontSize="small" />
           </IconButton>
-          <Box>
+          <Box sx={{ minWidth: 0 }}>
             <Typography variant="h6" fontWeight={700} sx={{ color: "var(--text-primary, #0F172A)", lineHeight: 1.2 }}>
               Credit Card Bill Payment
             </Typography>
-            <Typography variant="caption" sx={{ color: "var(--text-muted, #64748B)", display: "block", mt: 0.2 }}>
+            <Typography variant="caption" sx={{ color: "var(--text-muted, #64748B)", display: "block", mt: 0.25 }}>
               Pay your credit card bill instantly via BBPS.
             </Typography>
           </Box>
-        </Stack>
+        </Box>
 
         <Button
-          variant="outlined"
+          variant="contained"
           size="small"
-          startIcon={<AddRoundedIcon sx={{ fontSize: 18 }} />}
+          startIcon={<AddRoundedIcon sx={{ fontSize: 18, color: "#FFFFFF" }} />}
           onClick={resetFlow}
           sx={{
-            borderColor: "var(--brand-border)",
-            color: "var(--brand-primary, primary.main)",
-            bgcolor: "var(--surface, #FFFFFF)",
-            fontWeight: 600,
+            ml: "auto",
+            bgcolor: "#A20A3A",
+            color: "#FFFFFF",
+            fontWeight: 700,
             fontSize: "0.875rem",
             textTransform: "none",
             borderRadius: 2.5,
-            px: 2,
-            py: 0.75,
-            minHeight: 36,
+            px: 2.25,
+            py: 0.85,
+            minHeight: 38,
             whiteSpace: "nowrap",
             flexShrink: 0,
+            boxShadow: "0 2px 6px rgba(162, 10, 58, 0.24)",
             "& .MuiButton-startIcon": {
               mr: 0.75,
               ml: 0,
             },
             "&:hover": {
-              borderColor: "var(--brand-primary, primary.main)",
-              bgcolor: "var(--brand-surface)",
+              bgcolor: "#880831",
+              boxShadow: "0 4px 10px rgba(162, 10, 58, 0.3)",
             },
           }}
         >
           New Payment
         </Button>
-      </Stack>
+      </Box>
 
       {(feedback || reversalAlert) && (
         <Stack spacing={1.25} sx={{ mb: 2 }}>
