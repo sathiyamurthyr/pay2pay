@@ -69,6 +69,8 @@ def mask_identifier(val: str) -> str:
         return f"XXXXXXXXXXXX{digits}"
     if len(digits) < 4:
         return "XXXX"
+    if len(digits) >= 6:
+        return f"{digits[0]}{'X' * (len(digits) - 5)}{digits[-4:]}"
     return f"{'X' * (len(digits) - 4)}{digits[-4:]}"
 
 

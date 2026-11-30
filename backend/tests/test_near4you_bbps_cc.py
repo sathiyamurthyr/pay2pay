@@ -254,7 +254,7 @@ async def test_unified_bbps_transactions_all_refs_histories_and_reversal(bbps_un
         })
         assert f1.status_code == 200
         bill1 = f1.json()["bill"]
-        assert bill1["masked_card_number"] == "XXXXXXXXXXXX1672"
+        assert bill1["masked_card_number"] == "4XXXXXXXXXXX1672"
         for ref_col in ("company_ref_id", "user_ref_id", "user_type_ref_id", "vendor_ref_id", "category_ref_id", "service_ref_id", "biller_ref_id"):
             assert bill1[ref_col] is not None and int(bill1[ref_col]) > 0
 

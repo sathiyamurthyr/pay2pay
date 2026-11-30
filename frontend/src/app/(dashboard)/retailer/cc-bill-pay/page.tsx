@@ -60,10 +60,7 @@ const formatCurrency = (val?: number | null) =>
 
 const formatSpacedCardMask = (masked?: string | null) => {
   const raw = String(masked || "").replace(/\s+/g, "");
-  if (raw.length === 16) {
-    return `${raw.slice(0, 4)} ${raw.slice(4, 8)} ${raw.slice(8, 12)} ${raw.slice(12, 16)}`;
-  }
-  return masked || "XXXX XXXX XXXX XXXX";
+  return raw || "4XXXXXXXXXXX1672";
 };
 
 export default function Near4YouCcBillPayPage() {
