@@ -377,6 +377,13 @@ app.include_router(unisus_pay_router.router, prefix=f"{settings.API_V1_STR}/api/
 app.include_router(unisus_pay_router.router, prefix="/api")
 app.include_router(unisus_pay_router.router, prefix="")
 
+from app.presentation.api.v1 import bbps_cc_router
+app.include_router(bbps_cc_router.router, prefix=settings.API_V1_STR)
+app.include_router(bbps_cc_router.router, prefix="/v1")
+app.include_router(bbps_cc_router.router, prefix=f"{settings.API_V1_STR}/api/v1")
+app.include_router(bbps_cc_router.router, prefix="/api")
+app.include_router(bbps_cc_router.router, prefix="")
+
 from app.presentation.api.v1 import admin_transaction_operations_router
 app.include_router(admin_transaction_operations_router.router, prefix=settings.API_V1_STR)
 app.include_router(admin_transaction_operations_router.router, prefix="/v1")
@@ -580,6 +587,13 @@ app.include_router(unisus_pay_router.router, prefix="/v1")
 app.include_router(unisus_pay_router.router, prefix=f"{settings.API_V1_STR}/api/v1")
 app.include_router(unisus_pay_router.router, prefix="/api")
 app.include_router(unisus_pay_router.router, prefix="")
+
+from app.presentation.api.v1 import bbps_cc_router
+app.include_router(bbps_cc_router.router, prefix=settings.API_V1_STR)
+app.include_router(bbps_cc_router.router, prefix="/v1")
+app.include_router(bbps_cc_router.router, prefix=f"{settings.API_V1_STR}/api/v1")
+app.include_router(bbps_cc_router.router, prefix="/api")
+app.include_router(bbps_cc_router.router, prefix="")
 
 from app.presentation.api.v1 import demo_portal_router
 app.include_router(demo_portal_router.router, prefix=settings.API_V1_STR)

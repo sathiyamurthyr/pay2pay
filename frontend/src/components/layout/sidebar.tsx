@@ -448,11 +448,27 @@ export const Sidebar: React.FC<SidebarProps> = ({ alwaysExpanded = true }) => {
           });
         }
       }
+      const hasAdminCc = baseNav.some((c) => c.items.some((it) => it.href === "/admin/cc-bill-pay"));
+      if (!hasAdminCc) {
+        baseNav = baseNav.map((c) => ({ ...c, items: [...c.items] }));
+        const payinCat =
+          baseNav.find((c) => c.category.toLowerCase().includes("payin")) ||
+          baseNav.find((c) => c.category.toLowerCase().includes("report")) ||
+          baseNav[0];
+        if (payinCat) {
+          payinCat.items.unshift({
+            label: "Near4You CC BBPS",
+            href: "/admin/cc-bill-pay",
+            icon: CreditCard,
+            badge: "Near4You",
+          });
+        }
+      }
     } else {
       baseNav = baseNav
         .map((c) => ({
           ...c,
-          items: c.items.filter((it) => it.href !== "/admin/qr-payin"),
+          items: c.items.filter((it) => it.href !== "/admin/qr-payin" && it.href !== "/admin/cc-bill-pay"),
         }))
         .filter((c) => c.items.length > 0);
     }

@@ -821,10 +821,25 @@ export const RetailerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
           });
         }
       }
+      const hasCcBbps = categories.some((c) => c.items.some((it) => it.path === "/retailer/cc-bill-pay"));
+      if (!hasCcBbps) {
+        const payCat =
+          categories.find((c) => c.title.toUpperCase().includes("PAYMENTS")) ||
+          categories.find((c) => c.title.toUpperCase().includes("WALLET")) ||
+          categories[0];
+        if (payCat) {
+          payCat.items.push({
+            label: "CC Bill Pay (BBPS)",
+            path: "/retailer/cc-bill-pay",
+            icon: CreditCardIcon,
+            badge: "Near4You",
+          });
+        }
+      }
     } else {
       categories = categories.map((c) => ({
         ...c,
-        items: c.items.filter((it) => it.path !== "/retailer/qr-payin"),
+        items: c.items.filter((it) => it.path !== "/retailer/qr-payin" && it.path !== "/retailer/cc-bill-pay"),
       }));
     }
 
