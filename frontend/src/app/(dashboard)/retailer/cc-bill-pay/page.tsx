@@ -4,7 +4,6 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   Alert,
-  Autocomplete,
   Box,
   Button,
   Card,
@@ -43,6 +42,7 @@ import SearchRoundedIcon from "@mui/icons-material/SearchRounded";
 import apiClient from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useCompanyBranding } from "@/hooks/useCompanyBranding";
+import { BbpsBillerDropdown } from "@/components/retailer/BbpsBillerDropdown";
 
 const NEAR4YOU_COMPANY_ID = "c1111111-1111-1111-1111-111111111111";
 
@@ -525,65 +525,14 @@ export default function Near4YouCcBillPayPage() {
                             <RefreshRoundedIcon sx={{ fontSize: 16 }} />
                           </IconButton>
                         </Stack>
-                        <Autocomplete
-                          options={billers}
+                        <BbpsBillerDropdown
+                          billers={billers}
                           loading={loadingBillers}
                           value={selectedBiller}
-                          onChange={(_, val) => {
+                          onChange={(val) => {
                             setSelectedBiller(val);
                             setFetchedBill(null);
                             setFinalTxn(null);
-                          }}
-                          getOptionLabel={(opt) => opt?.billerName || ""}
-                          isOptionEqualToValue={(opt, val) => opt.billerId === val?.billerId}
-                          renderOption={(props, opt) => {
-                            const { key, ...rest } = props;
-                            return (
-                              <Box component="li" key={opt.billerId} {...rest} sx={{ display: "flex", alignItems: "center", gap: 1.2 }}>
-                                <AccountBalanceRoundedIcon sx={{ fontSize: 18, color: "var(--brand-primary, #0F3B7D)" }} />
-                                <Box>
-                                  <Typography variant="body2" fontWeight={600}>{opt.billerName}</Typography>
-                                  <Typography variant="caption" color="text.secondary">{opt.billerId}</Typography>
-                                </Box>
-                              </Box>
-                            );
-                          }}
-                          renderInput={(params) => {
-                            const slotInput = (params as any).slotProps?.input || {};
-                            return (
-                              <TextField
-                                {...params}
-                                size="small"
-                                placeholder="Select credit card bank / biller"
-                                slotProps={{
-                                  ...(params as any).slotProps,
-                                  input: {
-                                    ...slotInput,
-                                    startAdornment: (
-                                      <>
-                                        <InputAdornment position="start">
-                                          <Box
-                                            sx={{
-                                              width: 24,
-                                              height: 24,
-                                              borderRadius: 1,
-                                              bgcolor: "var(--brand-surface, #EFF6FF)",
-                                              display: "flex",
-                                              alignItems: "center",
-                                              justifyContent: "center",
-                                              color: "var(--brand-primary, #0F3B7D)",
-                                            }}
-                                          >
-                                            <AccountBalanceRoundedIcon sx={{ fontSize: 15 }} />
-                                          </Box>
-                                        </InputAdornment>
-                                        {slotInput.startAdornment}
-                                      </>
-                                    ),
-                                  },
-                                }}
-                              />
-                            );
                           }}
                         />
                       </Box>
