@@ -211,7 +211,7 @@ async def test_unified_bbps_transactions_all_refs_histories_and_reversal(bbps_un
         if endpoint == "/CCBiller" and payload.get("requestType") == "GETBILLERS":
             return {"statusCode": "TXN", "status": "Success", "dataContent": [{"billerId": "SBIC00000NATDN", "billerName": "SBI Card"}]}
         if endpoint == "/CCBiller" and payload.get("requestType") == "FETCHBILL":
-            if payload.get("cardNumber") == "4000000000009999":
+            if payload.get("cardNumber") == "9999":
                 return {"statusCode": "ERR", "status": "Failed", "statusMsg": "Bill not available"}
             return {
                 "statusCode": "TXN", "status": "Success", "statusMsg": "Bill fetched successfully",
@@ -238,12 +238,23 @@ async def test_unified_bbps_transactions_all_refs_histories_and_reversal(bbps_un
             "mdr_percent": 1.0, "fixed_charge": 10.0, "gst_percent": 18.0, "calc_method": "PERCENT_PLUS_FIXED",
         })
 
-        # Fetch billers & bill
+        # Fetch billers & validate 4-digit card input (reject <4, >4, non-digits)
         assert (await client.get("/api/v1/bbps/cc/billers", headers=r1)).status_code == 200
-        f1 = await client.post("/api/v1/bbps/cc/fetch-bill", headers=r1, json={
+        assert (await client.post("/api/v1/bbps/cc/fetch-bill", headers=r1, json={
+            "biller_id": "SBIC00000NATDN", "card_number": "123", "mobile_no": "9876543210",
+        })).status_code == 422
+        assert (await client.post("/api/v1/bbps/cc/fetch-bill", headers=r1, json={
             "biller_id": "SBIC00000NATDN", "card_number": "4111222233331672", "mobile_no": "9876543210",
+        })).status_code == 422
+        assert (await client.post("/api/v1/bbps/cc/fetch-bill", headers=r1, json={
+            "biller_id": "SBIC00000NATDN", "card_number": "12ab", "mobile_no": "9876543210",
+        })).status_code == 422
+        f1 = await client.post("/api/v1/bbps/cc/fetch-bill", headers=r1, json={
+            "biller_id": "SBIC00000NATDN", "card_number": "1672", "mobile_no": "9876543210",
         })
+        assert f1.status_code == 200
         bill1 = f1.json()["bill"]
+        assert bill1["masked_card_number"] == "XXXXXXXXXXXX1672"
         for ref_col in ("company_ref_id", "user_ref_id", "user_type_ref_id", "vendor_ref_id", "category_ref_id", "service_ref_id", "biller_ref_id"):
             assert bill1[ref_col] is not None and int(bill1[ref_col]) > 0
 
@@ -254,7 +265,7 @@ async def test_unified_bbps_transactions_all_refs_histories_and_reversal(bbps_un
 
         # Pending -> Status Check -> Reversal + full history audit verification
         f2 = await client.post("/api/v1/bbps/cc/fetch-bill", headers=r1, json={
-            "biller_id": "SBIC00000NATDN", "card_number": "4111222233331672", "mobile_no": "9876543210",
+            "biller_id": "SBIC00000NATDN", "card_number": "1672", "mobile_no": "9876543210",
         })
         oid2 = f2.json()["bill"]["order_id"]
         p2 = await client.post("/api/v1/bbps/cc/pay", headers=r1, json={"order_id": oid2, "customer_pan": "PENDPAN123"})
@@ -280,7 +291,7 @@ async def test_unified_bbps_transactions_all_refs_histories_and_reversal(bbps_un
             w.wallet_balance = 50.0
             await s.commit()
         f3 = await client.post("/api/v1/bbps/cc/fetch-bill", headers=r1, json={
-            "biller_id": "SBIC00000NATDN", "card_number": "4111222233331672", "mobile_no": "9876543210",
+            "biller_id": "SBIC00000NATDN", "card_number": "1672", "mobile_no": "9876543210",
         })
         calls_before = len(vendor_calls)
         assert (await client.post("/api/v1/bbps/cc/pay", headers=r1, json={"order_id": f3.json()["bill"]["order_id"]})).status_code == 422

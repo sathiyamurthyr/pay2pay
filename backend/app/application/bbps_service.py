@@ -65,7 +65,9 @@ def _d2(val: Any) -> Decimal:
 
 def mask_identifier(val: str) -> str:
     digits = "".join(ch for ch in (val or "") if ch.isdigit())
-    if len(digits) <= 4:
+    if len(digits) == 4:
+        return f"XXXXXXXXXXXX{digits}"
+    if len(digits) < 4:
         return "XXXX"
     return f"{'X' * (len(digits) - 4)}{digits[-4:]}"
 
@@ -876,12 +878,14 @@ class BbpsUnifiedService:
         mobile_no: str,
     ) -> Dict[str, Any]:
         cat, svc = await cls.resolve_category_and_service(db, "CREDIT_CARD", "CC_BILL_PAY")
-        clean_card = "".join(ch for ch in (card_number or "") if ch.isdigit())
-        clean_mobile = "".join(ch for ch in (mobile_no or "") if ch.isdigit())
-        if len(clean_card) < 12 or len(clean_card) > 19:
-            raise ValueError("Enter a valid credit card number (12–19 digits).")
-        if len(clean_mobile) != 10:
-            raise ValueError("Enter a valid 10-digit mobile number.")
+        raw_card = (card_number or "").strip()
+        raw_mobile = (mobile_no or "").strip()
+        if not raw_card.isdigit() or len(raw_card) != 4:
+            raise ValueError("Enter exactly the last 4 numeric digits of the credit card.")
+        if not raw_mobile.isdigit() or len(raw_mobile) != 10:
+            raise ValueError("Enter a valid 10-digit registered mobile number.")
+        clean_card = raw_card
+        clean_mobile = raw_mobile
 
         vendor = await cls.resolve_active_vendor(db, company_ref_id, cat.bbps_categories_ref_id, svc.bbps_services_ref_id)
 

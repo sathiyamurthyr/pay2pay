@@ -385,7 +385,10 @@ export default function Near4YouCcBillPayPage() {
                         display: "flex",
                         alignItems: "center",
                         gap: 1.5,
-                        "&:hover": { borderColor: "primary.main", bgcolor: "#f0f9ff" },
+                        "&:hover": {
+                          borderColor: "var(--primary, primary.main)",
+                          bgcolor: "action.hover",
+                        },
                       }}
                     >
                       <CreditCardRoundedIcon color="primary" />
@@ -414,22 +417,50 @@ export default function Near4YouCcBillPayPage() {
                 <TextField
                   fullWidth
                   required
-                  label="Credit Card Number (12–19 digits)"
+                  label="Credit Card Number (Last 4 Digits)"
+                  placeholder="Enter last 4 digits"
                   value={cardNumber}
-                  onChange={(e) => setCardNumber(e.target.value.replace(/\D/g, ""))}
-                  inputProps={{ maxLength: 19 }}
+                  onChange={(e) => setCardNumber(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                  onPaste={(e) => {
+                    e.preventDefault();
+                    const digits = e.clipboardData.getData("text").replace(/\D/g, "").slice(0, 4);
+                    setCardNumber(digits);
+                  }}
+                  error={cardNumber.length > 0 && !/^\d{4}$/.test(cardNumber)}
+                  helperText={
+                    cardNumber.length > 0 && !/^\d{4}$/.test(cardNumber)
+                      ? "Must be exactly 4 numeric digits"
+                      : "Enter only the last 4 digits of the credit card"
+                  }
+                  inputProps={{ maxLength: 4, minLength: 4, inputMode: "numeric", pattern: "[0-9]{4}" }}
                 />
                 <TextField
                   fullWidth
                   required
-                  label="Registered 10-Digit Mobile Number"
+                  label="Registered Mobile Number"
+                  placeholder="Enter 10-digit mobile number"
                   value={mobileNo}
-                  onChange={(e) => setMobileNo(e.target.value.replace(/\D/g, ""))}
-                  inputProps={{ maxLength: 10 }}
+                  onChange={(e) => setMobileNo(e.target.value.replace(/\D/g, "").slice(0, 10))}
+                  onPaste={(e) => {
+                    e.preventDefault();
+                    const digits = e.clipboardData.getData("text").replace(/\D/g, "").slice(0, 10);
+                    setMobileNo(digits);
+                  }}
+                  error={mobileNo.length > 0 && !/^\d{10}$/.test(mobileNo)}
+                  helperText={
+                    mobileNo.length > 0 && !/^\d{10}$/.test(mobileNo)
+                      ? "Must be a valid 10-digit mobile number"
+                      : undefined
+                  }
+                  inputProps={{ maxLength: 10, minLength: 10, inputMode: "numeric", pattern: "[0-9]{10}" }}
                 />
                 <Stack direction="row" spacing={1.5} justifyContent="flex-end">
                   <Button variant="outlined" onClick={() => setStep(0)}>Back</Button>
-                  <Button type="submit" variant="contained" disabled={fetchingBill}>
+                  <Button
+                    type="submit"
+                    variant="contained"
+                    disabled={fetchingBill || !/^\d{4}$/.test(cardNumber) || !/^\d{10}$/.test(mobileNo)}
+                  >
                     {fetchingBill ? "Fetching Bill..." : "Fetch Bill"}
                   </Button>
                 </Stack>
