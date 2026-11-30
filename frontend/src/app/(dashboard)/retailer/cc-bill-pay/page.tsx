@@ -39,6 +39,7 @@ import PendingActionsRoundedIcon from "@mui/icons-material/PendingActionsRounded
 import ErrorOutlineRoundedIcon from "@mui/icons-material/ErrorOutlineRounded";
 import AccountBalanceRoundedIcon from "@mui/icons-material/AccountBalanceRounded";
 import ReceiptLongRoundedIcon from "@mui/icons-material/ReceiptLongRounded";
+import SearchRoundedIcon from "@mui/icons-material/SearchRounded";
 import apiClient from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useCompanyBranding } from "@/hooks/useCompanyBranding";
@@ -305,16 +306,16 @@ export default function Near4YouCcBillPayPage() {
   }
 
   return (
-    <Box sx={{ p: { xs: 2, md: 3 }, maxWidth: 1240, mx: "auto" }}>
+    <Box sx={{ p: { xs: 1.5, md: 2 }, maxWidth: 1200, mx: "auto" }}>
       {/* Top Header */}
       <Stack
         direction={{ xs: "column", sm: "row" }}
         justifyContent="space-between"
         alignItems={{ xs: "flex-start", sm: "center" }}
-        spacing={2}
-        sx={{ mb: 2.5 }}
+        spacing={1.5}
+        sx={{ mb: 1.5 }}
       >
-        <Stack direction="row" spacing={1.5} alignItems="center">
+        <Stack direction="row" spacing={1.25} alignItems="center">
           <IconButton
             onClick={() => router.back()}
             size="small"
@@ -327,10 +328,10 @@ export default function Near4YouCcBillPayPage() {
             <ArrowBackRoundedIcon fontSize="small" />
           </IconButton>
           <Box>
-            <Typography variant="h5" fontWeight={700} sx={{ color: "var(--text-primary, #0F172A)", lineHeight: 1.2 }}>
+            <Typography variant="h6" fontWeight={700} sx={{ color: "var(--text-primary, #0F172A)", lineHeight: 1.2 }}>
               Credit Card Bill Payment
             </Typography>
-            <Typography variant="body2" sx={{ color: "var(--text-muted, #64748B)", mt: 0.25 }}>
+            <Typography variant="caption" sx={{ color: "var(--text-muted, #64748B)", display: "block", mt: 0.2 }}>
               Pay your credit card bill instantly via BBPS.
             </Typography>
           </Box>
@@ -338,6 +339,7 @@ export default function Near4YouCcBillPayPage() {
 
         <Button
           variant="outlined"
+          size="small"
           startIcon={<AddRoundedIcon />}
           onClick={resetFlow}
           sx={{
@@ -346,8 +348,9 @@ export default function Near4YouCcBillPayPage() {
             bgcolor: "var(--surface, #FFFFFF)",
             fontWeight: 600,
             textTransform: "none",
-            borderRadius: 2,
+            borderRadius: 2.5,
             px: 2,
+            py: 0.75,
             "&:hover": {
               borderColor: "var(--brand-primary, primary.main)",
               bgcolor: "var(--brand-surface)",
@@ -359,7 +362,7 @@ export default function Near4YouCcBillPayPage() {
       </Stack>
 
       {feedback && (
-        <Alert severity={feedback.type} sx={{ mb: 2.5 }} onClose={() => setFeedback(null)}>
+        <Alert severity={feedback.type} sx={{ mb: 1.5 }} onClose={() => setFeedback(null)}>
           {feedback.text}
         </Alert>
       )}
@@ -368,18 +371,18 @@ export default function Near4YouCcBillPayPage() {
       <Paper
         variant="outlined"
         sx={{
-          borderRadius: 3,
+          borderRadius: 2.5,
           borderColor: "var(--border, #E2E8F0)",
           bgcolor: "var(--surface, #FFFFFF)",
           overflow: "hidden",
-          mb: 3.5,
+          mb: 2,
         }}
       >
-        {/* Horizontal 3-Step Bar */}
+        {/* Compact Horizontal 3-Step Bar */}
         <Box
           sx={{
-            px: { xs: 2, md: 6 },
-            py: 2.2,
+            px: { xs: 2, md: 5 },
+            py: 1.35,
             borderBottom: "1px solid var(--border, #E2E8F0)",
             bgcolor: "var(--surface, #FFFFFF)",
           }}
@@ -390,16 +393,16 @@ export default function Near4YouCcBillPayPage() {
               const isCompleted = activeVisualStep > idx;
               return (
                 <React.Fragment key={item.num}>
-                  <Stack direction="row" alignItems="center" spacing={1.2} sx={{ flexShrink: 0 }}>
+                  <Stack direction="row" alignItems="center" spacing={1} sx={{ flexShrink: 0 }}>
                     <Box
                       sx={{
-                        width: 28,
-                        height: 28,
+                        width: 26,
+                        height: 26,
                         borderRadius: "50%",
                         display: "flex",
                         alignItems: "center",
                         justifyContent: "center",
-                        fontSize: 13,
+                        fontSize: 12,
                         fontWeight: 700,
                         bgcolor:
                           isActive || isCompleted
@@ -418,6 +421,7 @@ export default function Near4YouCcBillPayPage() {
                       variant="body2"
                       fontWeight={isActive || isCompleted ? 700 : 500}
                       sx={{
+                        fontSize: "0.85rem",
                         color:
                           isActive || isCompleted
                             ? "var(--brand-primary, #0F3B7D)"
@@ -436,7 +440,7 @@ export default function Near4YouCcBillPayPage() {
                           activeVisualStep > idx
                             ? "var(--brand-primary, #0F3B7D)"
                             : "var(--border, #E2E8F0)",
-                        mx: { xs: 1, sm: 2.5 },
+                        mx: { xs: 1, sm: 2 },
                       }}
                     />
                   )}
@@ -447,8 +451,8 @@ export default function Near4YouCcBillPayPage() {
         </Box>
 
         {/* Two-Column Split Content */}
-        <Box sx={{ p: { xs: 2, md: 3 }, bgcolor: "var(--background-secondary, #F8FAFC)" }}>
-          <Grid container spacing={2.5} alignItems="stretch">
+        <Box sx={{ p: { xs: 1.5, md: 2 }, bgcolor: "var(--background-secondary, #F8FAFC)" }}>
+          <Grid container spacing={2} alignItems="stretch">
             {/* Left Column: Fetch Bill Form */}
             <Grid size={{ xs: 12, md: 5 }}>
               <Card
@@ -460,14 +464,14 @@ export default function Near4YouCcBillPayPage() {
                   bgcolor: "var(--surface, #FFFFFF)",
                 }}
               >
-                <CardContent sx={{ p: { xs: 2.5, md: 3 } }}>
+                <CardContent sx={{ p: { xs: 2, md: 2.25 }, "&:last-child": { pb: 2.25 } }}>
                   {/* Form Card Header */}
-                  <Stack direction="row" spacing={1.75} alignItems="center" sx={{ mb: 3 }}>
+                  <Stack direction="row" spacing={1.5} alignItems="center" sx={{ mb: 2 }}>
                     <Box
                       sx={{
-                        width: 44,
-                        height: 44,
-                        borderRadius: 2,
+                        width: 40,
+                        height: 40,
+                        borderRadius: "50%",
                         bgcolor: "var(--brand-surface, #EFF6FF)",
                         border: "1px solid var(--brand-border)",
                         display: "flex",
@@ -477,10 +481,10 @@ export default function Near4YouCcBillPayPage() {
                         flexShrink: 0,
                       }}
                     >
-                      <CreditCardRoundedIcon />
+                      <CreditCardRoundedIcon fontSize="small" />
                     </Box>
                     <Box>
-                      <Typography variant="subtitle1" fontWeight={700} sx={{ color: "var(--text-primary, #0F172A)" }}>
+                      <Typography variant="subtitle1" fontWeight={700} sx={{ color: "var(--text-primary, #0F172A)", lineHeight: 1.25 }}>
                         Credit Card Bill Payment
                       </Typography>
                       <Typography variant="caption" sx={{ color: "var(--text-muted, #64748B)" }}>
@@ -490,7 +494,7 @@ export default function Near4YouCcBillPayPage() {
                   </Stack>
 
                   <Box component="form" onSubmit={handleFetchBill}>
-                    <Stack spacing={2.4}>
+                    <Stack spacing={1.6}>
                       {/* Select Credit Card Biller */}
                       <Box>
                         <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 0.75 }}>
@@ -592,13 +596,26 @@ export default function Near4YouCcBillPayPage() {
                           InputProps={{
                             startAdornment: (
                               <InputAdornment position="start">
-                                <CreditCardRoundedIcon sx={{ fontSize: 19, color: "var(--text-muted, #64748B)" }} />
+                                <Box
+                                  sx={{
+                                    width: 24,
+                                    height: 24,
+                                    borderRadius: 1,
+                                    bgcolor: "var(--brand-surface, #EFF6FF)",
+                                    display: "flex",
+                                    alignItems: "center",
+                                    justifyContent: "center",
+                                    color: "var(--brand-primary, #0F3B7D)",
+                                  }}
+                                >
+                                  <CreditCardRoundedIcon sx={{ fontSize: 15 }} />
+                                </Box>
                               </InputAdornment>
                             ),
                             sx: { fontWeight: 600, letterSpacing: 1 },
                           }}
                         />
-                        <Stack direction="row" spacing={0.6} alignItems="center" sx={{ mt: 0.75 }}>
+                        <Stack direction="row" spacing={0.6} alignItems="center" sx={{ mt: 0.5 }}>
                           <InfoOutlinedIcon
                             sx={{
                               fontSize: 14,
@@ -648,7 +665,20 @@ export default function Near4YouCcBillPayPage() {
                             startAdornment: (
                               <InputAdornment position="start">
                                 <Stack direction="row" spacing={0.75} alignItems="center">
-                                  <PhoneRoundedIcon sx={{ fontSize: 18, color: "var(--text-muted, #64748B)" }} />
+                                  <Box
+                                    sx={{
+                                      width: 24,
+                                      height: 24,
+                                      borderRadius: 1,
+                                      bgcolor: "var(--brand-surface, #EFF6FF)",
+                                      display: "flex",
+                                      alignItems: "center",
+                                      justifyContent: "center",
+                                      color: "var(--brand-primary, #0F3B7D)",
+                                    }}
+                                  >
+                                    <PhoneRoundedIcon sx={{ fontSize: 15 }} />
+                                  </Box>
                                   <Typography variant="body2" fontWeight={600} sx={{ color: "var(--text-primary, #0F172A)" }}>
                                     +91
                                   </Typography>
@@ -677,18 +707,27 @@ export default function Near4YouCcBillPayPage() {
                         fullWidth
                         variant="contained"
                         size="large"
+                        startIcon={!fetchingBill ? <SearchRoundedIcon /> : undefined}
                         disabled={fetchingBill || !selectedBiller || !isCardValid || !isMobileValid}
                         sx={{
-                          mt: 1,
-                          py: 1.25,
-                          borderRadius: 2,
+                          mt: 0.5,
+                          py: 1.1,
+                          borderRadius: 2.5,
                           fontWeight: 700,
                           textTransform: "none",
                           fontSize: "0.95rem",
+                          boxShadow: "none",
                           bgcolor: "var(--brand-primary, primary.main)",
+                          color: "#FFFFFF",
                           "&:hover": {
                             bgcolor: "var(--brand-primary, primary.dark)",
-                            opacity: 0.94,
+                            boxShadow: "none",
+                            opacity: 0.92,
+                          },
+                          "&.Mui-disabled": {
+                            bgcolor: "var(--brand-primary, primary.main)",
+                            color: "#FFFFFF",
+                            opacity: 0.45,
                           },
                         }}
                       >
@@ -715,7 +754,7 @@ export default function Near4YouCcBillPayPage() {
                   variant="outlined"
                   sx={{
                     height: "100%",
-                    minHeight: 380,
+                    minHeight: { xs: 260, md: "100%" },
                     borderRadius: 2.5,
                     borderStyle: "dashed",
                     borderColor: "var(--border-strong, #CBD5E1)",
@@ -725,11 +764,11 @@ export default function Near4YouCcBillPayPage() {
                     justifyContent: "center",
                   }}
                 >
-                  <Box sx={{ textAlign: "center", px: 3, maxWidth: 380 }}>
+                  <Box sx={{ textAlign: "center", px: 2.5, py: 3, maxWidth: 360 }}>
                     <Box
                       sx={{
-                        width: 56,
-                        height: 56,
+                        width: 48,
+                        height: 48,
                         borderRadius: "50%",
                         bgcolor: "var(--brand-surface, #EFF6FF)",
                         color: "var(--brand-primary, #0F3B7D)",
@@ -737,15 +776,15 @@ export default function Near4YouCcBillPayPage() {
                         alignItems: "center",
                         justifyContent: "center",
                         mx: "auto",
-                        mb: 2,
+                        mb: 1.5,
                       }}
                     >
-                      <ReceiptLongRoundedIcon fontSize="medium" />
+                      <ReceiptLongRoundedIcon fontSize="small" />
                     </Box>
                     <Typography variant="subtitle1" fontWeight={700} sx={{ color: "var(--text-primary, #0F172A)", mb: 0.5 }}>
                       Bill Summary &amp; Charges
                     </Typography>
-                    <Typography variant="body2" sx={{ color: "var(--text-muted, #64748B)" }}>
+                    <Typography variant="body2" sx={{ color: "var(--text-muted, #64748B)", fontSize: "0.84rem" }}>
                       Select your credit card biller, enter the last 4 digits and registered mobile number, then click{" "}
                       <strong>Fetch Bill</strong> to review the bill and charges before paying.
                     </Typography>
@@ -764,7 +803,7 @@ export default function Near4YouCcBillPayPage() {
                     bgcolor: "var(--surface, #FFFFFF)",
                   }}
                 >
-                  <CardContent sx={{ p: { xs: 2.5, md: 3 } }}>
+                  <CardContent sx={{ p: { xs: 2, md: 2.25 }, "&:last-child": { pb: 2.25 } }}>
                     {/* Green Success Banner */}
                     <Box
                       sx={{
