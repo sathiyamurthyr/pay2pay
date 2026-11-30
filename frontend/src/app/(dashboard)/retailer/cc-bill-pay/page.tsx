@@ -59,8 +59,16 @@ const formatCurrency = (val?: number | null) =>
   })}`;
 
 const formatSpacedCardMask = (masked?: string | null) => {
-  const raw = String(masked || "").replace(/\s+/g, "");
-  return raw || "4XXXXXXXXXXX1672";
+  const val = String(masked || "").trim();
+  if (!val) return "XXXX XXXX XXXX XXXX";
+  const compact = val.replace(/\s+/g, "");
+  if (/^\d{4}$/.test(compact)) {
+    return `XXXX XXXX XXXX ${compact}`;
+  }
+  if (/^X{12}\d{4}$/i.test(compact)) {
+    return `XXXX XXXX XXXX ${compact.slice(-4)}`;
+  }
+  return val;
 };
 
 export default function Near4YouCcBillPayPage() {
@@ -112,7 +120,7 @@ export default function Near4YouCcBillPayPage() {
 
   const activeVisualStep = finalTxn ? 2 : fetchedBill ? 1 : 0;
 
-  const isCardValid = /^\d{15,16}$/.test(cardNumber);
+  const isCardValid = /^\d{4}$/.test(cardNumber);
   const isMobileValid = /^\d{10}$/.test(mobileNo);
 
   const loadBillers = useCallback(
@@ -571,25 +579,25 @@ export default function Near4YouCcBillPayPage() {
                         />
                       </Box>
 
-                      {/* Credit Card Number */}
+                      {/* Credit Card Last 4 Digits */}
                       <Box>
                         <Typography variant="body2" fontWeight={600} sx={{ color: "var(--text-primary, #0F172A)", mb: 0.75 }}>
-                          Credit Card Number <Box component="span" sx={{ color: "var(--danger, #DC2626)" }}>*</Box>
+                          Credit Card Last 4 Digits <Box component="span" sx={{ color: "var(--danger, #DC2626)" }}>*</Box>
                         </Typography>
                         <TextField
                           fullWidth
                           required
                           size="small"
-                          placeholder="Enter 16-digit credit card number"
+                          placeholder="Enter last 4 digits"
                           value={cardNumber}
-                          onChange={(e) => setCardNumber(e.target.value.replace(/\D/g, "").slice(0, 16))}
+                          onChange={(e) => setCardNumber(e.target.value.replace(/\D/g, "").slice(0, 4))}
                           onPaste={(e) => {
                             e.preventDefault();
-                            const digits = e.clipboardData.getData("text").replace(/\D/g, "").slice(0, 16);
+                            const digits = e.clipboardData.getData("text").replace(/\D/g, "").slice(0, 4);
                             setCardNumber(digits);
                           }}
                           error={cardNumber.length > 0 && !isCardValid}
-                          inputProps={{ maxLength: 16, minLength: 15, inputMode: "numeric", pattern: "[0-9]{15,16}" }}
+                          inputProps={{ maxLength: 4, minLength: 4, inputMode: "numeric", pattern: "[0-9]{4}" }}
                           InputProps={{
                             startAdornment: (
                               <InputAdornment position="start">
@@ -631,7 +639,7 @@ export default function Near4YouCcBillPayPage() {
                                   : "var(--text-muted, #64748B)",
                             }}
                           >
-                            Enter 15 or 16 numeric digits (masked after fetch).
+                            Enter exactly 4 numeric digits only.
                           </Typography>
                         </Stack>
                       </Box>

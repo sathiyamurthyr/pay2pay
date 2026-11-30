@@ -64,14 +64,17 @@ def _d2(val: Any) -> Decimal:
 
 
 def mask_identifier(val: str) -> str:
-    digits = "".join(ch for ch in (val or "") if ch.isdigit())
-    if len(digits) == 4:
-        return f"XXXXXXXXXXXX{digits}"
-    if len(digits) < 4:
-        return "XXXX"
+    raw = (val or "").strip().upper().replace(" ", "")
+    digits = "".join(ch for ch in raw if ch.isdigit())
+    if len(raw) >= 12 and raw[0].isdigit() and "X" in raw and len(digits) >= 5:
+        return f"{raw[0]}{'X' * (len(raw) - 5)}{digits[-4:]}"
     if len(digits) >= 6:
         return f"{digits[0]}{'X' * (len(digits) - 5)}{digits[-4:]}"
-    return f"{'X' * (len(digits) - 4)}{digits[-4:]}"
+    if len(digits) == 4:
+        return f"XXXX XXXX XXXX {digits}"
+    if len(digits) < 4:
+        return "XXXX"
+    return f"XXXX XXXX XXXX {digits[-4:]}"
 
 
 def mask_mobile(mobile: str) -> str:
@@ -882,8 +885,8 @@ class BbpsUnifiedService:
         cat, svc = await cls.resolve_category_and_service(db, "CREDIT_CARD", "CC_BILL_PAY")
         raw_card = (card_number or "").strip()
         raw_mobile = (mobile_no or "").strip()
-        if not raw_card.isdigit() or len(raw_card) not in (15, 16):
-            raise ValueError("Enter a valid 15 or 16-digit credit card number.")
+        if not raw_card.isdigit() or len(raw_card) != 4:
+            raise ValueError("Enter exactly the last 4 numeric digits of the credit card.")
         if not raw_mobile.isdigit() or len(raw_mobile) != 10:
             raise ValueError("Enter a valid 10-digit registered mobile number.")
         clean_card = raw_card
@@ -936,6 +939,14 @@ class BbpsUnifiedService:
         min_perm = float(_d2(dc.get("minPermissibleAmount") or bill_amt))
         max_perm = float(_d2(dc.get("maxPermissibleAmount") or bill_amt))
 
+        bbps_masked = str(
+            dc.get("maskedCardNumber")
+            or dc.get("cardNumber")
+            or dc.get("maskedIdentifier")
+            or ""
+        ).strip()
+        resolved_masked = mask_identifier(bbps_masked) if len(bbps_masked.replace(" ", "")) >= 6 else mask_identifier(clean_card)
+
         txn = BbpsTransactionModel(
             order_id=order_id,
             tenant_id=DEFAULT_TENANT_ID,
@@ -954,7 +965,7 @@ class BbpsUnifiedService:
             service_name=svc.service_name,
             biller_id=biller_row.biller_id,
             biller_name=biller_row.biller_name,
-            masked_identifier=mask_identifier(clean_card),
+            masked_identifier=resolved_masked,
             masked_mobile=mask_mobile(clean_mobile),
             customer_name=(dc.get("customerName") or "").strip() or None,
             fetch_ref_id=str(dc["fetchRefId"]),
