@@ -76,7 +76,7 @@ def _require_admin(caller: Dict[str, Any]) -> None:
 class FetchBillIn(BaseModel):
     biller_id: str = Field(..., min_length=2, max_length=100)
     biller_name: Optional[str] = Field(None, max_length=200)
-    card_number: str = Field(..., min_length=4, max_length=4, pattern=r"^\d{4}$")
+    card_number: str = Field(..., min_length=15, max_length=16, pattern=r"^\d{15,16}$")
     mobile_no: str = Field(..., min_length=10, max_length=10, pattern=r"^\d{10}$")
 
 

@@ -880,8 +880,8 @@ class BbpsUnifiedService:
         cat, svc = await cls.resolve_category_and_service(db, "CREDIT_CARD", "CC_BILL_PAY")
         raw_card = (card_number or "").strip()
         raw_mobile = (mobile_no or "").strip()
-        if not raw_card.isdigit() or len(raw_card) != 4:
-            raise ValueError("Enter exactly the last 4 numeric digits of the credit card.")
+        if not raw_card.isdigit() or len(raw_card) not in (15, 16):
+            raise ValueError("Enter a valid 15 or 16-digit credit card number.")
         if not raw_mobile.isdigit() or len(raw_mobile) != 10:
             raise ValueError("Enter a valid 10-digit registered mobile number.")
         clean_card = raw_card
