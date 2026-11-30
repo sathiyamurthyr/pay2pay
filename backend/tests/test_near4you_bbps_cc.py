@@ -213,6 +213,17 @@ async def test_unified_bbps_transactions_all_refs_histories_and_reversal(bbps_un
         if endpoint == "/CCBiller" and payload.get("requestType") == "FETCHBILL":
             if payload.get("cardNumber") == "9999":
                 return {"statusCode": "ERR", "status": "Failed", "statusMsg": "Bill not available"}
+            if payload.get("mobileNo") == "9000000002":
+                # Partial/minimum payment supported by biller
+                return {
+                    "statusCode": "TXN", "status": "Success", "statusMsg": "Bill fetched successfully",
+                    "dataContent": {
+                        "fetchRefId": "CF20261130PART01", "billerId": "SBIC00000NATDN",
+                        "customerName": "Partial User", "billAmount": 1000.0, "dueDate": "2026-12-05",
+                        "minAmountDue": 100.0, "minPermissibleAmount": 100.0, "maxPermissibleAmount": 1000.0,
+                        "outstandingAmount": 1000.0,
+                    },
+                }
             return {
                 "statusCode": "TXN", "status": "Success", "statusMsg": "Bill fetched successfully",
                 "dataContent": {"fetchRefId": "CF20261130TEST01", "billerId": "SBIC00000NATDN", "customerName": "Test User", "billAmount": 1000.0, "dueDate": "2026-12-05", "minAmountDue": 100.0, "minPermissibleAmount": 1000.0, "maxPermissibleAmount": 1000.0, "outstandingAmount": 1000.0},
@@ -255,8 +266,37 @@ async def test_unified_bbps_transactions_all_refs_histories_and_reversal(bbps_un
         assert f1.status_code == 200
         bill1 = f1.json()["bill"]
         assert bill1["masked_card_number"] == "4XXXXXXXXXXX1672"
+        assert bill1["supports_min_due"] is False
         for ref_col in ("company_ref_id", "user_ref_id", "user_type_ref_id", "vendor_ref_id", "category_ref_id", "service_ref_id", "biller_ref_id"):
             assert bill1[ref_col] is not None and int(bill1[ref_col]) > 0
+
+        # Unsupported partial payment must be rejected on backend
+        calls_before_unsup = len(vendor_calls)
+        assert (await client.post("/api/v1/bbps/cc/pay", headers=r1, json={
+            "order_id": bill1["order_id"], "payment_mode": "MINIMUM",
+        })).status_code == 422
+        assert len(vendor_calls) == calls_before_unsup
+
+        # Supported Minimum Due payment -> dynamic MDR + GST recalculation
+        f_min = await client.post("/api/v1/bbps/cc/fetch-bill", headers=r1, json={
+            "biller_id": "SBIC00000NATDN", "card_number": "4111222233331672", "mobile_no": "9000000002",
+        })
+        assert f_min.status_code == 200
+        bill_min = f_min.json()["bill"]
+        assert bill_min["supports_min_due"] is True
+        assert bill_min["min_due_charges"]["bill_amount"] == 100.0
+        assert bill_min["min_due_charges"]["service_charge"] == 11.0
+        assert bill_min["min_due_charges"]["gst_amount"] == pytest.approx(1.98)
+        assert bill_min["min_due_charges"]["total_debit"] == pytest.approx(112.98)
+        p_min = await client.post("/api/v1/bbps/cc/pay", headers=r1, json={
+            "order_id": bill_min["order_id"], "payment_mode": "MINIMUM",
+        })
+        assert p_min.status_code == 200
+        txn_min = p_min.json()["transaction"]
+        assert txn_min["payment_mode"] == "MINIMUM"
+        assert txn_min["bill_amount"] == 100.0
+        assert txn_min["total_debit"] == pytest.approx(112.98)
+        assert txn_min["original_outstanding_amount"] == 1000.0
 
         # Success pay + duplicate guard
         p1 = await client.post("/api/v1/bbps/cc/pay", headers=r1, json={"order_id": bill1["order_id"]})
@@ -299,6 +339,6 @@ async def test_unified_bbps_transactions_all_refs_histories_and_reversal(bbps_un
 
         # Unified report filters + export
         rep = await client.get(f"/api/v1/bbps/cc/admin/reports?vendor_ref_id={bill1['vendor_ref_id']}", headers=adm1)
-        assert rep.status_code == 200 and len(rep.json()["items"]) == 3
+        assert rep.status_code == 200 and len(rep.json()["items"]) == 4
         csv_res = await client.get("/api/v1/bbps/cc/admin/reports/export", headers=adm1)
         assert csv_res.status_code == 200 and "EARTHLYPATH" in csv_res.text

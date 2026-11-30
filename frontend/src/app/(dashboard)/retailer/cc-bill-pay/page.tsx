@@ -117,9 +117,28 @@ export default function Near4YouCcBillPayPage() {
 
   // Fetched Bill & Confirmation
   const [fetchedBill, setFetchedBill] = useState<any | null>(null);
+  const [paymentMode, setPaymentMode] = useState<"FULL" | "MINIMUM">("FULL");
   const [payAmount, setPayAmount] = useState("");
   const [customerPan, setCustomerPan] = useState("");
   const [paying, setPaying] = useState(false);
+
+  const activeCharges = useMemo(() => {
+    if (!fetchedBill) return null;
+    if (paymentMode === "MINIMUM" && fetchedBill.supports_min_due && fetchedBill.min_due_charges) {
+      return fetchedBill.min_due_charges;
+    }
+    return (
+      fetchedBill.full_charges || {
+        bill_amount: fetchedBill.bill_amount,
+        service_charge: fetchedBill.service_charge,
+        gst_amount: fetchedBill.gst_amount,
+        total_debit: fetchedBill.total_debit,
+        balance_after_debit: fetchedBill.balance_after_debit,
+      }
+    );
+  }, [fetchedBill, paymentMode]);
+
+  const isBalanceSufficient = activeCharges ? Number(activeCharges.balance_after_debit) >= 0 : true;
 
   // Final Transaction
   const [finalTxn, setFinalTxn] = useState<any | null>(null);
@@ -223,6 +242,7 @@ export default function Near4YouCcBillPayPage() {
       });
       const bill = res.data?.bill;
       setFetchedBill(bill);
+      setPaymentMode("FULL");
       setFinalTxn(null);
       setPayAmount(String(bill.bill_amount));
       if (Number(bill.balance_after_debit) < 0) {
@@ -292,14 +312,21 @@ export default function Near4YouCcBillPayPage() {
   };
 
   const handleConfirmAndPay = async () => {
-    if (!fetchedBill) return;
+    if (!fetchedBill || !isBalanceSufficient) return;
+    if (paymentMode === "MINIMUM" && !fetchedBill.supports_min_due) return;
     setFeedback(null);
     setReversalAlert(null);
     try {
       setPaying(true);
       const res = await apiClient.post("/api/v1/bbps/cc/pay", {
         order_id: fetchedBill.order_id,
-        confirmed_amount: fetchedBill.is_variable_amount ? parseFloat(payAmount) : undefined,
+        payment_mode: paymentMode,
+        confirmed_amount:
+          paymentMode === "MINIMUM"
+            ? Number(activeCharges?.bill_amount ?? fetchedBill.min_amount_due)
+            : fetchedBill.is_variable_amount
+            ? parseFloat(payAmount)
+            : undefined,
         customer_pan: customerPan.trim() || undefined,
         card_number: cardDigits,
       });
@@ -368,14 +395,18 @@ export default function Near4YouCcBillPayPage() {
             <table>
               <tr><th>Transaction ID</th><td>${finalTxn.order_id}</td></tr>
               <tr><th>BBPS Reference</th><td>${finalTxn.bbps_operator_id || finalTxn.bbps_txn_id || "-"}</td></tr>
-              <tr><th>Biller Name</th><td>${finalTxn.biller_name}</td></tr>
-              <tr><th>Masked Card</th><td>${finalTxn.masked_card_number}</td></tr>
-              <tr><th>Bill Amount</th><td>${formatCurrency(finalTxn.bill_amount)}</td></tr>
-              <tr><th>Service Charge</th><td>${formatCurrency(finalTxn.service_charge)}</td></tr>
+              <tr><th>Biller / Bank Name</th><td>${finalTxn.biller_name}</td></tr>
+              <tr><th>Masked Card Number</th><td>${formatSpacedCardMask(finalTxn.masked_card_number)}</td></tr>
+              <tr><th>Customer Name</th><td>${finalTxn.customer_name || "-"}</td></tr>
+              <tr><th>Bill Number</th><td>${finalTxn.bill_number || "-"}</td></tr>
+              <tr><th>Payment Mode</th><td>${finalTxn.payment_mode === "MINIMUM" ? "Minimum Payment" : "Full Payment"}</td></tr>
+              <tr><th>Original Outstanding Amount</th><td>${formatCurrency(finalTxn.original_outstanding_amount ?? finalTxn.outstanding_amount)}</td></tr>
+              <tr><th>Selected Payment Amount</th><td>${formatCurrency(finalTxn.bill_amount)}</td></tr>
+              <tr><th>Service Charge / MDR</th><td>${formatCurrency(finalTxn.service_charge)}</td></tr>
               <tr><th>GST</th><td>${formatCurrency(finalTxn.gst_amount)}</td></tr>
-              <tr><th>Total Debit</th><td><strong>${formatCurrency(finalTxn.total_debit)}</strong></td></tr>
+              <tr><th>Total Wallet Debit</th><td><strong>${formatCurrency(finalTxn.total_debit)}</strong></td></tr>
               <tr><th>Payment Status</th><td>${finalTxn.bbps_status}</td></tr>
-              <tr><th>Date / Time</th><td>${finalTxn.created_at || "-"}</td></tr>
+              <tr><th>Date / Time</th><td>${finalTxn.created_at ? new Date(finalTxn.created_at).toLocaleString("en-IN") : "-"}</td></tr>
               ${
                 finalTxn.reversal_status === "REVERSED"
                   ? `<tr><th>Reversal Reference</th><td>${finalTxn.reversal_txn_id} (${formatCurrency(finalTxn.reversal_amount)})</td></tr>`
@@ -405,6 +436,7 @@ export default function Near4YouCcBillPayPage() {
     setCardNumber("");
     setMobileNo("");
     setFetchedBill(null);
+    setPaymentMode("FULL");
     setFinalTxn(null);
     setCustomerPan("");
     setFeedback(null);
@@ -1055,36 +1087,153 @@ export default function Near4YouCcBillPayPage() {
                       </Stack>
                     </Box>
 
-                    {/* Highlighted Total Outstanding Box */}
-                    <Box
-                      sx={{
-                        p: 1.75,
-                        borderRadius: 2,
-                        bgcolor: "var(--brand-surface, #EFF6FF)",
-                        border: "1px solid var(--brand-border)",
-                        mb: 2,
-                      }}
-                    >
-                      <Stack direction="row" justifyContent="space-between" alignItems="center">
-                        <Typography variant="body2" fontWeight={700} sx={{ color: "var(--text-primary, #0F172A)" }}>
-                          Total Outstanding Amount
+                    {/* Payment Amount Selection: Option A (Full Payment) vs Option B (Minimum Payment) */}
+                    <Box sx={{ mb: 2 }}>
+                      <Typography variant="body2" fontWeight={700} sx={{ color: "var(--text-primary, #0F172A)", mb: 1 }}>
+                        Select Payment Option
+                      </Typography>
+                      <Grid container spacing={1.25}>
+                        <Grid size={{ xs: 12, sm: 6 }}>
+                          <Box
+                            role="button"
+                            tabIndex={0}
+                            data-testid="payment-option-full"
+                            onClick={() => setPaymentMode("FULL")}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                setPaymentMode("FULL");
+                              }
+                            }}
+                            sx={{
+                              p: 1.5,
+                              borderRadius: 2,
+                              cursor: "pointer",
+                              border: paymentMode === "FULL" ? "2px solid #A20A3A" : "1px solid var(--border, #E2E8F0)",
+                              bgcolor: paymentMode === "FULL" ? "#FDF2F5" : "#FFFFFF",
+                              transition: "all 0.15s ease",
+                            }}
+                          >
+                            <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 0.4 }}>
+                              <Typography variant="caption" fontWeight={700} sx={{ color: paymentMode === "FULL" ? "#A20A3A" : "#334155" }}>
+                                Full Payment
+                              </Typography>
+                              <Chip
+                                size="small"
+                                label={paymentMode === "FULL" ? "Selected" : "Option A"}
+                                sx={{
+                                  height: 20,
+                                  fontSize: "0.7rem",
+                                  fontWeight: 700,
+                                  bgcolor: paymentMode === "FULL" ? "#A20A3A" : "#F1F5F9",
+                                  color: paymentMode === "FULL" ? "#FFFFFF" : "#475569",
+                                }}
+                              />
+                            </Stack>
+                            <Typography variant="subtitle1" fontWeight={800} sx={{ color: "#0F172A" }}>
+                              {formatCurrency(fetchedBill.outstanding_amount)}
+                            </Typography>
+                            <Typography variant="caption" sx={{ color: "#64748B", display: "block" }}>
+                              Pay Full Amount (Total Outstanding)
+                            </Typography>
+                          </Box>
+                        </Grid>
+
+                        <Grid size={{ xs: 12, sm: 6 }}>
+                          <Box
+                            role="button"
+                            aria-disabled={!fetchedBill.supports_min_due}
+                            tabIndex={fetchedBill.supports_min_due ? 0 : -1}
+                            data-testid="payment-option-minimum"
+                            onClick={() => {
+                              if (fetchedBill.supports_min_due) setPaymentMode("MINIMUM");
+                            }}
+                            onKeyDown={(e) => {
+                              if (fetchedBill.supports_min_due && (e.key === "Enter" || e.key === " ")) {
+                                e.preventDefault();
+                                setPaymentMode("MINIMUM");
+                              }
+                            }}
+                            sx={{
+                              p: 1.5,
+                              borderRadius: 2,
+                              cursor: fetchedBill.supports_min_due ? "pointer" : "not-allowed",
+                              opacity: fetchedBill.supports_min_due ? 1 : 0.65,
+                              border:
+                                paymentMode === "MINIMUM"
+                                  ? "2px solid #A20A3A"
+                                  : "1px solid var(--border, #E2E8F0)",
+                              bgcolor:
+                                !fetchedBill.supports_min_due
+                                  ? "#F8FAFC"
+                                  : paymentMode === "MINIMUM"
+                                  ? "#FDF2F5"
+                                  : "#FFFFFF",
+                              transition: "all 0.15s ease",
+                            }}
+                          >
+                            <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 0.4 }}>
+                              <Typography variant="caption" fontWeight={700} sx={{ color: paymentMode === "MINIMUM" ? "#A20A3A" : "#334155" }}>
+                                Minimum Payment
+                              </Typography>
+                              <Chip
+                                size="small"
+                                label={
+                                  !fetchedBill.supports_min_due
+                                    ? "Not Supported"
+                                    : paymentMode === "MINIMUM"
+                                    ? "Selected"
+                                    : "Option B"
+                                }
+                                sx={{
+                                  height: 20,
+                                  fontSize: "0.7rem",
+                                  fontWeight: 700,
+                                  bgcolor:
+                                    !fetchedBill.supports_min_due
+                                      ? "#E2E8F0"
+                                      : paymentMode === "MINIMUM"
+                                      ? "#A20A3A"
+                                      : "#F1F5F9",
+                                  color: paymentMode === "MINIMUM" ? "#FFFFFF" : "#475569",
+                                }}
+                              />
+                            </Stack>
+                            <Typography variant="subtitle1" fontWeight={800} sx={{ color: "#0F172A" }}>
+                              {formatCurrency(fetchedBill.min_amount_due)}
+                            </Typography>
+                            <Typography variant="caption" sx={{ color: "#64748B", display: "block" }}>
+                              Pay Minimum Due
+                            </Typography>
+                          </Box>
+                        </Grid>
+                      </Grid>
+
+                      {!fetchedBill.supports_min_due && (
+                        <Typography
+                          variant="caption"
+                          data-testid="min-due-unsupported-note"
+                          sx={{ color: "#64748B", display: "block", mt: 0.75, fontWeight: 500 }}
+                        >
+                          {fetchedBill.min_due_unsupported_reason ||
+                            "Partial or minimum due payment is not supported by this biller. Only full payment is available."}
                         </Typography>
-                        <Typography variant="h6" fontWeight={800} sx={{ color: "var(--brand-primary, #0F3B7D)" }}>
-                          {formatCurrency(fetchedBill.outstanding_amount)}
-                        </Typography>
-                      </Stack>
-                      <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mt: 0.5 }}>
-                        <Typography variant="caption" fontWeight={500} sx={{ color: "var(--text-secondary, #334155)" }}>
-                          Minimum Amount Due
-                        </Typography>
-                        <Typography variant="body2" fontWeight={700} sx={{ color: "var(--text-primary, #0F172A)" }}>
-                          {formatCurrency(fetchedBill.min_amount_due)}
-                        </Typography>
-                      </Stack>
+                      )}
                     </Box>
 
-                    {/* Variable Amount Input (only if BBPS allows variable amount) */}
-                    {fetchedBill.is_variable_amount && (
+                    {/* Mandatory Minimum Due Business Rule Notice */}
+                    {paymentMode === "MINIMUM" && fetchedBill.supports_min_due && (
+                      <AlertBanner
+                        severity="warning"
+                        title="Minimum Due Payment Notice"
+                        message="Paying the minimum due does not clear the remaining credit card outstanding. The unpaid balance may continue accruing interest and other charges according to the card issuer's terms."
+                        sx={{ mb: 2 }}
+                        data-testid="min-due-interest-warning"
+                      />
+                    )}
+
+                    {/* Variable Amount Input (only if BBPS allows variable amount & Full mode) */}
+                    {fetchedBill.is_variable_amount && paymentMode === "FULL" && (
                       <TextField
                         fullWidth
                         size="small"
@@ -1096,7 +1245,7 @@ export default function Near4YouCcBillPayPage() {
                       />
                     )}
 
-                    {/* Charge Breakdown Box */}
+                    {/* Dynamic Charge Breakdown Box */}
                     <Box
                       sx={{
                         border: "1px solid var(--border, #E2E8F0)",
@@ -1111,10 +1260,10 @@ export default function Near4YouCcBillPayPage() {
                         sx={{ px: 1.75, py: 0.9, borderBottom: "1px solid var(--border, #E2E8F0)" }}
                       >
                         <Typography variant="body2" sx={{ color: "var(--text-secondary, #334155)" }}>
-                          Bill Amount
+                          Selected Payment Amount ({paymentMode === "MINIMUM" ? "Minimum" : "Full"})
                         </Typography>
-                        <Typography variant="body2" fontWeight={600}>
-                          {formatCurrency(fetchedBill.is_variable_amount ? Number(payAmount || 0) : fetchedBill.bill_amount)}
+                        <Typography variant="body2" fontWeight={600} data-testid="summary-bill-amount">
+                          {formatCurrency(activeCharges?.bill_amount ?? fetchedBill.bill_amount)}
                         </Typography>
                       </Stack>
                       <Stack
@@ -1125,8 +1274,8 @@ export default function Near4YouCcBillPayPage() {
                         <Typography variant="body2" sx={{ color: "var(--text-secondary, #334155)" }}>
                           Service Charge / MDR
                         </Typography>
-                        <Typography variant="body2" fontWeight={600}>
-                          {formatCurrency(fetchedBill.service_charge)}
+                        <Typography variant="body2" fontWeight={600} data-testid="summary-service-charge">
+                          {formatCurrency(activeCharges?.service_charge ?? fetchedBill.service_charge)}
                         </Typography>
                       </Stack>
                       <Stack
@@ -1137,8 +1286,8 @@ export default function Near4YouCcBillPayPage() {
                         <Typography variant="body2" sx={{ color: "var(--text-secondary, #334155)" }}>
                           GST on Service Charge
                         </Typography>
-                        <Typography variant="body2" fontWeight={600}>
-                          {formatCurrency(fetchedBill.gst_amount)}
+                        <Typography variant="body2" fontWeight={600} data-testid="summary-gst-amount">
+                          {formatCurrency(activeCharges?.gst_amount ?? fetchedBill.gst_amount)}
                         </Typography>
                       </Stack>
                       <Stack
@@ -1148,37 +1297,50 @@ export default function Near4YouCcBillPayPage() {
                         sx={{ px: 1.75, py: 1.15, bgcolor: "var(--brand-surface, #EFF6FF)" }}
                       >
                         <Typography variant="body2" fontWeight={800} sx={{ color: "var(--text-primary, #0F172A)" }}>
-                          Total Debit Amount
+                          Total Wallet Debit
                         </Typography>
-                        <Typography variant="subtitle1" fontWeight={800} sx={{ color: "var(--brand-primary, #0F3B7D)" }}>
-                          {formatCurrency(fetchedBill.total_debit)}
+                        <Typography
+                          variant="subtitle1"
+                          fontWeight={800}
+                          data-testid="summary-total-debit"
+                          sx={{ color: "var(--brand-primary, #0F3B7D)" }}
+                        >
+                          {formatCurrency(activeCharges?.total_debit ?? fetchedBill.total_debit)}
                         </Typography>
                       </Stack>
                     </Box>
 
-                    {/* Wallet Balance & Optional PAN */}
+                    {/* Wallet Balance & Insufficient Balance Validation */}
                     <Stack
                       direction={{ xs: "column", sm: "row" }}
                       justifyContent="space-between"
                       spacing={1}
-                      sx={{ mb: 1.75, px: 0.5 }}
+                      sx={{ mb: 1.5, px: 0.5 }}
                     >
                       <Typography variant="caption" sx={{ color: "var(--text-muted, #64748B)" }}>
-                        Wallet Balance: <strong>{formatCurrency(fetchedBill.available_wallet_balance)}</strong>
+                        Available Wallet Balance: <strong>{formatCurrency(fetchedBill.available_wallet_balance)}</strong>
                       </Typography>
                       <Typography
                         variant="caption"
+                        data-testid="summary-balance-after"
                         sx={{
-                          color:
-                            fetchedBill.balance_after_debit < 0
-                              ? "var(--danger, #DC2626)"
-                              : "var(--success, #16A34A)",
+                          color: !isBalanceSufficient ? "var(--danger, #DC2626)" : "var(--success, #16A34A)",
                           fontWeight: 700,
                         }}
                       >
-                        Balance After Debit: {formatCurrency(fetchedBill.balance_after_debit)}
+                        Balance After Debit: {formatCurrency(activeCharges?.balance_after_debit ?? fetchedBill.balance_after_debit)}
                       </Typography>
                     </Stack>
+
+                    {!isBalanceSufficient && (
+                      <AlertBanner
+                        severity="error"
+                        title="Insufficient Wallet Balance"
+                        message={`Required balance: ${formatCurrency(activeCharges?.total_debit ?? fetchedBill.total_debit)} | Available balance: ${formatCurrency(fetchedBill.available_wallet_balance)}. Please top up your wallet to continue.`}
+                        sx={{ mb: 2 }}
+                        data-testid="insufficient-balance-alert"
+                      />
+                    )}
 
                     <TextField
                       fullWidth
@@ -1215,7 +1377,7 @@ export default function Near4YouCcBillPayPage() {
                           fullWidth
                           variant="contained"
                           size="large"
-                          disabled={paying || fetchedBill.balance_after_debit < 0}
+                          disabled={paying || !isBalanceSufficient}
                           onClick={handleConfirmAndPay}
                           sx={{
                             py: 1.15,
@@ -1234,7 +1396,7 @@ export default function Near4YouCcBillPayPage() {
                               <CircularProgress size={18} color="inherit" />
                               <span>Processing...</span>
                             </Stack>
-                          ) : fetchedBill.balance_after_debit < 0 ? (
+                          ) : !isBalanceSufficient ? (
                             "Insufficient Wallet Balance"
                           ) : (
                             "Confirm & Pay"
@@ -1296,38 +1458,68 @@ export default function Near4YouCcBillPayPage() {
 
                     <Grid container spacing={1.5}>
                       <Grid size={{ xs: 6 }}>
-                        <Typography variant="caption" color="text.secondary">Order / Transaction ID</Typography>
-                        <Typography fontWeight={700}>{finalTxn.order_id}</Typography>
-                      </Grid>
-                      <Grid size={{ xs: 6 }}>
-                        <Typography variant="caption" color="text.secondary">BBPS Reference</Typography>
-                        <Typography fontWeight={700}>{finalTxn.bbps_operator_id || finalTxn.bbps_txn_id || "-"}</Typography>
-                      </Grid>
-                      <Grid size={{ xs: 6 }}>
-                        <Typography variant="caption" color="text.secondary">Biller</Typography>
+                        <Typography variant="caption" color="text.secondary">Biller / Bank Name</Typography>
                         <Typography fontWeight={600}>{finalTxn.biller_name}</Typography>
                       </Grid>
                       <Grid size={{ xs: 6 }}>
-                        <Typography variant="caption" color="text.secondary">Masked Card</Typography>
+                        <Typography variant="caption" color="text.secondary">Masked Card Number</Typography>
                         <Typography fontWeight={600}>{formatSpacedCardMask(finalTxn.masked_card_number)}</Typography>
                       </Grid>
                       <Grid size={{ xs: 6 }}>
-                        <Typography variant="caption" color="text.secondary">Bill Amount</Typography>
-                        <Typography>{formatCurrency(finalTxn.bill_amount)}</Typography>
+                        <Typography variant="caption" color="text.secondary">Customer Name</Typography>
+                        <Typography fontWeight={600}>{finalTxn.customer_name || "-"}</Typography>
                       </Grid>
                       <Grid size={{ xs: 6 }}>
-                        <Typography variant="caption" color="text.secondary">Service Charge + GST</Typography>
-                        <Typography>{formatCurrency(finalTxn.service_charge + finalTxn.gst_amount)}</Typography>
+                        <Typography variant="caption" color="text.secondary">Bill Number</Typography>
+                        <Typography fontWeight={600}>{finalTxn.bill_number || "-"}</Typography>
                       </Grid>
                       <Grid size={{ xs: 6 }}>
-                        <Typography variant="caption" color="text.secondary">Total Debited</Typography>
+                        <Typography variant="caption" color="text.secondary">Payment Mode</Typography>
+                        <Typography fontWeight={700}>
+                          {finalTxn.payment_mode === "MINIMUM" ? "Minimum Payment" : "Full Payment"}
+                        </Typography>
+                      </Grid>
+                      <Grid size={{ xs: 6 }}>
+                        <Typography variant="caption" color="text.secondary">Original Outstanding Amount</Typography>
+                        <Typography fontWeight={600}>
+                          {formatCurrency(finalTxn.original_outstanding_amount ?? finalTxn.outstanding_amount)}
+                        </Typography>
+                      </Grid>
+                      <Grid size={{ xs: 6 }}>
+                        <Typography variant="caption" color="text.secondary">Selected Payment Amount</Typography>
+                        <Typography fontWeight={700}>{formatCurrency(finalTxn.bill_amount)}</Typography>
+                      </Grid>
+                      <Grid size={{ xs: 6 }}>
+                        <Typography variant="caption" color="text.secondary">Service Charge / MDR</Typography>
+                        <Typography>{formatCurrency(finalTxn.service_charge)}</Typography>
+                      </Grid>
+                      <Grid size={{ xs: 6 }}>
+                        <Typography variant="caption" color="text.secondary">GST</Typography>
+                        <Typography>{formatCurrency(finalTxn.gst_amount)}</Typography>
+                      </Grid>
+                      <Grid size={{ xs: 6 }}>
+                        <Typography variant="caption" color="text.secondary">Total Wallet Debit</Typography>
                         <Typography fontWeight={800} sx={{ color: "var(--brand-primary, #0F3B7D)" }}>
                           {formatCurrency(finalTxn.total_debit)}
                         </Typography>
                       </Grid>
                       <Grid size={{ xs: 6 }}>
-                        <Typography variant="caption" color="text.secondary">Wallet Debit Ref</Typography>
-                        <Typography>{finalTxn.wallet_debit_txn_id || "-"}</Typography>
+                        <Typography variant="caption" color="text.secondary">BBPS Transaction Reference</Typography>
+                        <Typography fontWeight={700}>{finalTxn.bbps_operator_id || finalTxn.bbps_txn_id || "-"}</Typography>
+                      </Grid>
+                      <Grid size={{ xs: 6 }}>
+                        <Typography variant="caption" color="text.secondary">Transaction Status</Typography>
+                        <Typography fontWeight={700}>{finalTxn.bbps_status}</Typography>
+                      </Grid>
+                      <Grid size={{ xs: 6 }}>
+                        <Typography variant="caption" color="text.secondary">Order / Transaction ID</Typography>
+                        <Typography fontWeight={700}>{finalTxn.order_id}</Typography>
+                      </Grid>
+                      <Grid size={{ xs: 6 }}>
+                        <Typography variant="caption" color="text.secondary">Transaction Date &amp; Time</Typography>
+                        <Typography>
+                          {finalTxn.created_at ? new Date(finalTxn.created_at).toLocaleString("en-IN") : "-"}
+                        </Typography>
                       </Grid>
                       {finalTxn.reversal_status === "REVERSED" && (
                         <Grid size={{ xs: 12 }}>

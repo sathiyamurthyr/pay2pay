@@ -82,6 +82,7 @@ class FetchBillIn(BaseModel):
 
 class PayBillIn(BaseModel):
     order_id: str = Field(..., min_length=6, max_length=80)
+    payment_mode: str = Field("FULL", pattern=r"^(FULL|MINIMUM)$")
     confirmed_amount: Optional[float] = Field(None, gt=0)
     customer_pan: Optional[str] = Field(None, max_length=20)
     card_number: Optional[str] = Field(None, max_length=25)
@@ -175,6 +176,7 @@ async def confirm_and_pay_cc_bill(
             user_code=caller.get("retailer_code"),
             actor_email=caller.get("actor_email") or caller.get("retailer_code") or "retailer",
             order_id=req.order_id,
+            payment_mode=req.payment_mode,
             confirmed_amount=req.confirmed_amount,
             customer_pan=req.customer_pan,
             card_number=req.card_number,

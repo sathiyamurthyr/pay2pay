@@ -932,12 +932,27 @@ class BbpsUnifiedService:
         if bill_amt <= 0:
             raise RuntimeError("No payable bill amount returned by BBPS.")
 
+        outstanding_amt = _d2(dc.get("outstandingAmount") or bill_amt)
+        min_due_amt = _d2(dc.get("minAmountDue") or 0)
+
         charges, snapshot = await cls.calculate_charges(
             db, company_ref_id, cat.bbps_categories_ref_id, svc.bbps_services_ref_id, bill_amt, biller_row.bbps_biller_master_ref_id
         )
         order_id = f"N4YCC{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}{uuid.uuid4().hex[:6].upper()}"
         min_perm = float(_d2(dc.get("minPermissibleAmount") or bill_amt))
         max_perm = float(_d2(dc.get("maxPermissibleAmount") or bill_amt))
+        supports_min_due = (
+            min_due_amt > Decimal("0.00")
+            and min_due_amt < bill_amt
+            and max_perm > min_perm
+            and min_perm <= float(min_due_amt) <= max_perm
+        )
+        snapshot = {**snapshot, "payment_mode": "FULL", "supports_min_due": supports_min_due}
+        min_due_charges = None
+        if supports_min_due:
+            min_due_charges, _ = await cls.calculate_charges(
+                db, company_ref_id, cat.bbps_categories_ref_id, svc.bbps_services_ref_id, min_due_amt, biller_row.bbps_biller_master_ref_id
+            )
 
         bbps_masked = str(
             dc.get("maskedCardNumber")
@@ -973,8 +988,8 @@ class BbpsUnifiedService:
             bill_date=str(dc.get("billDate")) if dc.get("billDate") else None,
             due_date=str(dc.get("dueDate")) if dc.get("dueDate") else None,
             bill_period=str(dc.get("billPeriod")) if dc.get("billPeriod") else None,
-            outstanding_amount=float(_d2(dc.get("outstandingAmount") or bill_amt)),
-            min_amount_due=float(_d2(dc.get("minAmountDue") or 0)),
+            outstanding_amount=float(outstanding_amt),
+            min_amount_due=float(min_due_amt),
             min_permissible_amount=min_perm,
             max_permissible_amount=max_perm,
             bill_amount=float(charges["bill_amount"]),
@@ -1011,13 +1026,40 @@ class BbpsUnifiedService:
         await db.refresh(txn)
 
         wallet_bal = await WalletBalanceAdjustmentService.get_realtime_wallet_balance(db, user_uuid)
+        wallet_bal_d = _d2(wallet_bal)
+        min_due_unsupported_reason = None
+        if not supports_min_due:
+            if min_due_amt <= Decimal("0.00"):
+                min_due_unsupported_reason = "Biller did not provide a minimum due amount for this bill. Only full payment is available."
+            else:
+                min_due_unsupported_reason = "This BBPS biller does not permit partial or minimum due payment. Only full payment is available."
         return {
             **cls.serialize_transaction(txn),
             "is_variable_amount": max_perm > min_perm and min_perm > 0,
+            "supports_min_due": supports_min_due,
+            "min_due_unsupported_reason": min_due_unsupported_reason,
+            "full_charges": {
+                "bill_amount": float(charges["bill_amount"]),
+                "service_charge": float(charges["service_charge"]),
+                "gst_amount": float(charges["gst_amount"]),
+                "total_debit": float(charges["total_debit"]),
+                "balance_after_debit": float(_d2(wallet_bal_d - charges["total_debit"])),
+            },
+            "min_due_charges": (
+                {
+                    "bill_amount": float(min_due_charges["bill_amount"]),
+                    "service_charge": float(min_due_charges["service_charge"]),
+                    "gst_amount": float(min_due_charges["gst_amount"]),
+                    "total_debit": float(min_due_charges["total_debit"]),
+                    "balance_after_debit": float(_d2(wallet_bal_d - min_due_charges["total_debit"])),
+                }
+                if min_due_charges
+                else None
+            ),
             "valid_till": dc.get("validTill"),
             "unbilled_amount": float(_d2(dc.get("unbilledAmount") or 0)),
-            "available_wallet_balance": float(_d2(wallet_bal)),
-            "balance_after_debit": float(_d2(Decimal(str(wallet_bal)) - charges["total_debit"])),
+            "available_wallet_balance": float(wallet_bal_d),
+            "balance_after_debit": float(_d2(wallet_bal_d - charges["total_debit"])),
         }
 
     # ------------------------------------------------------------------
@@ -1035,6 +1077,7 @@ class BbpsUnifiedService:
         user_code: Optional[str],
         actor_email: str,
         order_id: str,
+        payment_mode: str = "FULL",
         confirmed_amount: Optional[float] = None,
         customer_pan: Optional[str] = None,
         card_number: Optional[str] = None,
@@ -1061,19 +1104,39 @@ class BbpsUnifiedService:
             db, txn.company_ref_id, txn.category_ref_id, txn.service_ref_id, txn.biller_ref_id
         )
 
-        bill_d = _d2(txn.bill_amount)
-        if confirmed_amount is not None:
-            req_amt = _d2(confirmed_amount)
-            min_p = _d2(txn.min_permissible_amount)
-            max_p = _d2(txn.max_permissible_amount)
-            if req_amt != bill_d:
-                if not (max_p > min_p and min_p <= req_amt <= max_p):
-                    raise ValueError(f"Amount modification not allowed. Must be within [{min_p}, {max_p}].")
-                bill_d = req_amt
+        mode = (payment_mode or "FULL").strip().upper()
+        if mode not in ("FULL", "MINIMUM"):
+            raise ValueError("Invalid payment mode. Must be FULL or MINIMUM.")
+
+        min_p = _d2(txn.min_permissible_amount)
+        max_p = _d2(txn.max_permissible_amount)
+        if mode == "MINIMUM":
+            min_due_d = _d2(txn.min_amount_due)
+            full_d = _d2(txn.outstanding_amount or txn.bill_amount)
+            if not (min_due_d > Decimal("0.00") and min_due_d < full_d and max_p > min_p and min_p <= min_due_d <= max_p):
+                raise ValueError("Minimum due / partial payment is not supported by this BBPS biller. Only full payment is available.")
+            bill_d = min_due_d
+        else:
+            bill_d = _d2(txn.outstanding_amount or txn.bill_amount)
+            if confirmed_amount is not None:
+                req_amt = _d2(confirmed_amount)
+                if req_amt != bill_d:
+                    if not (max_p > min_p and min_p <= req_amt <= max_p):
+                        raise ValueError(f"Amount modification not allowed. Must be within [{min_p}, {max_p}].")
+                    bill_d = req_amt
 
         charges, snapshot = await cls.calculate_charges(
             db, txn.company_ref_id, txn.category_ref_id, txn.service_ref_id, bill_d, txn.biller_ref_id
         )
+        snapshot = {**snapshot, "payment_mode": mode}
+
+        # Revalidate wallet balance on backend BEFORE calling wallet debit SP
+        wallet_bal_before = _d2(await WalletBalanceAdjustmentService.get_realtime_wallet_balance(db, user_uuid))
+        if wallet_bal_before < charges["total_debit"]:
+            raise ValueError(
+                f"Insufficient wallet balance. Required: ₹{charges['total_debit']:.2f}, Available: ₹{wallet_bal_before:.2f}."
+            )
+
         txn.bill_amount = float(charges["bill_amount"])
         txn.service_charge = float(charges["service_charge"])
         txn.gst_amount = float(charges["gst_amount"])
@@ -1349,7 +1412,9 @@ class BbpsUnifiedService:
             "due_date": t.due_date,
             "bill_period": t.bill_period,
             "outstanding_amount": float(t.outstanding_amount),
+            "original_outstanding_amount": float(t.outstanding_amount),
             "min_amount_due": float(t.min_amount_due),
+            "payment_mode": (t.mdr_config_snapshot or {}).get("payment_mode", "FULL"),
             "min_permissible_amount": float(t.min_permissible_amount),
             "max_permissible_amount": float(t.max_permissible_amount),
             "bill_amount": float(t.bill_amount),
