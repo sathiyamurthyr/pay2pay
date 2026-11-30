@@ -127,8 +127,8 @@ export default function Near4YouCcBillPayPage() {
         });
         const list = res.data?.billers || [];
         setBillers(list);
-        if (!selectedBiller && list.length > 0) {
-          setSelectedBiller(list[0]);
+        if (list.length > 0) {
+          setSelectedBiller((prev: any) => prev || list[0]);
         }
       } catch (err: any) {
         setFeedback({
@@ -139,7 +139,7 @@ export default function Near4YouCcBillPayPage() {
         setLoadingBillers(false);
       }
     },
-    [isNear4You, selectedBiller]
+    [isNear4You]
   );
 
   const loadHistory = useCallback(async () => {
@@ -531,15 +531,16 @@ export default function Near4YouCcBillPayPage() {
                             );
                           }}
                           renderInput={(params) => {
-                            const baseInput = (params as any).slotProps?.input || (params as any).InputProps || {};
+                            const slotInput = (params as any).slotProps?.input || {};
                             return (
                               <TextField
                                 {...params}
                                 size="small"
                                 placeholder="Select credit card bank / biller"
                                 slotProps={{
+                                  ...(params as any).slotProps,
                                   input: {
-                                    ...baseInput,
+                                    ...slotInput,
                                     startAdornment: (
                                       <>
                                         <InputAdornment position="start">
@@ -558,7 +559,7 @@ export default function Near4YouCcBillPayPage() {
                                             <AccountBalanceRoundedIcon sx={{ fontSize: 15 }} />
                                           </Box>
                                         </InputAdornment>
-                                        {baseInput.startAdornment}
+                                        {slotInput.startAdornment}
                                       </>
                                     ),
                                   },
