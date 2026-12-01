@@ -64,6 +64,13 @@ class CardPaymentConfirmRequest(BaseModel):
     mode: str = Field("SINGLE")
 
 
+class RegisterCardViaBbpsRequest(BaseModel):
+    biller_id: str = Field(..., min_length=2, max_length=100)
+    biller_name: Optional[str] = Field(None, max_length=200)
+    card_number: str = Field(..., min_length=15, max_length=25)
+    mobile_no: str = Field(..., min_length=10, max_length=10, pattern=r"^\d{10}$")
+
+
 @router.get("/metadata", summary="Get Card Types and Supported Banks")
 async def get_card_metadata(
     request: Request,
@@ -143,6 +150,31 @@ async def create_retailer_card(
         bill_gen_day=payload.bill_gen_day,
         bill_due_day=payload.bill_due_day,
         bill_amount=payload.bill_amount,
+    )
+
+
+@router.post("/bbps-register", summary="Near4You: Fetch BBPS Bill & Register/Update Credit Card")
+async def register_retailer_card_via_bbps(
+    payload: RegisterCardViaBbpsRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    token_payload: dict = Depends(get_current_token_payload),
+    current_user: Optional[Any] = Depends(get_optional_current_user),
+):
+    identity = await MenuFavoriteService.resolve_authenticated_identity(
+        db=db,
+        request=request,
+        token_payload=token_payload,
+        current_user=current_user,
+    )
+    return await RetailerCardService.register_card_via_bbps(
+        db,
+        identity,
+        token_payload=token_payload,
+        biller_id=payload.biller_id,
+        biller_name=payload.biller_name,
+        card_number=payload.card_number,
+        mobile_no=payload.mobile_no,
     )
 
 

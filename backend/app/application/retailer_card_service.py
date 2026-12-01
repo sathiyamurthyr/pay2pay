@@ -823,6 +823,223 @@ class RetailerCardService:
         }
 
     @classmethod
+    async def register_card_via_bbps(
+        cls,
+        db: AsyncSession,
+        identity: ResolvedFavoriteIdentity,
+        *,
+        token_payload: Dict[str, Any],
+        biller_id: str,
+        biller_name: Optional[str],
+        card_number: str,
+        mobile_no: str,
+        reference_date: Optional[date] = None,
+    ) -> Dict[str, Any]:
+        """
+        Near4You-only workflow:
+        1. Validate biller_id, 15-16 digit card_number, and 10-digit mobile_no.
+        2. Call existing BBPS bill-fetch integration (bbps_unified_service.fetch_bill).
+        3. Only on BBPS fetch success, upsert into retailer_credit_cards (no duplicates).
+        """
+        from app.application.bbps_service import bbps_unified_service
+        from app.infrastructure.db.bbps_models import NEAR4YOU_COMPANY_REF_ID
+
+        await cls.ensure_tables_exist(db)
+        company_ref_id, retailer_ref_id = _require_retailer_scope(identity)
+        if int(company_ref_id) != NEAR4YOU_COMPANY_REF_ID:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access Denied: BBPS Credit Card registration is exclusively enabled for Near4You.",
+            )
+
+        clean_biller_id = str(biller_id or "").strip()
+        if len(clean_biller_id) < 2:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Please select a valid Credit Card Biller.",
+            )
+
+        clean_mobile = str(mobile_no or "").strip()
+        if not clean_mobile.isdigit() or len(clean_mobile) != 10:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Enter a valid 10-digit registered mobile number.",
+            )
+
+        raw_card = str(card_number or "").replace(" ", "").replace("-", "").strip()
+        if not raw_card.isdigit() or not (15 <= len(raw_card) <= 16):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Enter a valid 15 or 16-digit credit card number.",
+            )
+
+        user_uuid = uuid.UUID(str(token_payload.get("sub") or identity.user_public_id))
+        user_ref_id = int(identity.retailer_ref_id or identity.user_ref_id or 0)
+        user_type_ref_id = int(identity.user_type_ref_id or 2)
+
+        # Call existing BBPS fetch-bill integration (must succeed before saving card)
+        try:
+            fetched_bill = await bbps_unified_service.fetch_bill(
+                db=db,
+                company_ref_id=company_ref_id,
+                user_ref_id=user_ref_id,
+                user_type_ref_id=user_type_ref_id,
+                user_uuid=user_uuid,
+                user_code=identity.retailer_code,
+                user_name=identity.actor_email or identity.retailer_code,
+                biller_id=clean_biller_id,
+                biller_name=biller_name,
+                card_number=raw_card,
+                mobile_no=clean_mobile,
+            )
+        except PermissionError as pe:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(pe))
+        except ValueError as ve:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(ve))
+        except RuntimeError as re_err:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(re_err))
+
+        tenant_uuid = await _resolve_tenant_uuid(db, company_ref_id, retailer_ref_id)
+        masked_card = str(fetched_bill.get("masked_card_number") or "").strip()
+        if not masked_card:
+            masked_card = f"{raw_card[0]}{'X' * (len(raw_card) - 5)}{raw_card[-4:]}"
+        last4 = raw_card[-4:]
+        bin6 = raw_card[:6]
+        card_fp = fingerprint_card_number(raw_card)
+
+        clean_name = re.sub(r"\s+", " ", str(fetched_bill.get("customer_name") or "")).strip()
+        if len(clean_name) < 2:
+            clean_name = "Credit Card Holder"
+        clean_name = clean_name[:150]
+
+        clean_bank = re.sub(r"\s+", " ", str(fetched_bill.get("biller_name") or biller_name or clean_biller_id)).strip()[:200]
+        resolved_bank_id: Optional[int] = None
+        resolved_bank_short: Optional[str] = None
+        try:
+            b_row = (
+                await db.execute(
+                    select(
+                        BankMasterModel.bank_ifsc_ref_id,
+                        BankMasterModel.short_code,
+                        BankMasterModel.ifsc_prefix,
+                    ).where(
+                        BankMasterModel.bank_name.ilike(f"%{clean_bank.split(' Credit Card')[0]}%"),
+                        BankMasterModel.status == 1,
+                    )
+                )
+            ).first()
+            if b_row:
+                resolved_bank_id = b_row.bank_ifsc_ref_id
+                resolved_bank_short = b_row.short_code or b_row.ifsc_prefix
+        except Exception:
+            pass
+
+        def _extract_day(date_str: Optional[str], default_day: int) -> int:
+            if not date_str:
+                return default_day
+            m = re.search(r"(\d{4})-(\d{2})-(\d{2})", str(date_str))
+            if m:
+                d_val = int(m.group(3))
+                return max(1, min(31, d_val))
+            return default_day
+
+        gen_day = _extract_day(fetched_bill.get("bill_date"), 1)
+        due_day = _extract_day(fetched_bill.get("due_date"), 15)
+        bill_amt = max(0.0, round(float(fetched_bill.get("outstanding_amount") or fetched_bill.get("bill_amount") or 0), 2))
+
+        existing = (
+            await db.execute(
+                select(RetailerCreditCardModel).where(
+                    RetailerCreditCardModel.company_ref_id == company_ref_id,
+                    RetailerCreditCardModel.retailer_ref_id == retailer_ref_id,
+                    RetailerCreditCardModel.card_fingerprint == card_fp,
+                )
+            )
+        ).scalars().first()
+
+        if existing:
+            action = "UPDATED"
+            existing.tenant_id = tenant_uuid
+            existing.user_type_ref_id = user_type_ref_id
+            existing.user_ref_id = identity.user_ref_id
+            existing.card_name = clean_name
+            existing.mobile_no = clean_mobile
+            existing.masked_card_no = masked_card
+            existing.card_last4 = last4
+            existing.card_bin6 = bin6
+            existing.card_type = "Credit Card"
+            existing.bank_id = resolved_bank_id
+            existing.bank_name = clean_bank
+            existing.bank_short_code = resolved_bank_short or clean_biller_id[:4]
+            existing.bill_gen_day = gen_day
+            existing.bill_due_day = due_day
+            existing.bill_amount = bill_amt
+            existing.status = "ACTIVE"
+            existing.is_active = True
+            existing.is_deleted = False
+            row = existing
+        else:
+            action = "CREATED"
+            row = RetailerCreditCardModel(
+                public_id=uuid.uuid4(),
+                tenant_id=tenant_uuid,
+                company_ref_id=company_ref_id,
+                retailer_ref_id=retailer_ref_id,
+                user_type_ref_id=user_type_ref_id,
+                user_ref_id=identity.user_ref_id,
+                card_name=clean_name,
+                mobile_no=clean_mobile,
+                card_fingerprint=card_fp,
+                masked_card_no=masked_card,
+                card_last4=last4,
+                card_bin6=bin6,
+                card_type="Credit Card",
+                bank_id=resolved_bank_id,
+                bank_name=clean_bank,
+                bank_short_code=resolved_bank_short or clean_biller_id[:4],
+                bill_gen_day=gen_day,
+                bill_due_day=due_day,
+                bill_amount=bill_amt,
+                status="ACTIVE",
+                is_active=True,
+                is_deleted=False,
+            )
+            db.add(row)
+
+        await db.flush()
+        await cls._record_audit(
+            db,
+            identity=identity,
+            tenant_id=tenant_uuid,
+            card_ref_id=row.ref_id,
+            action="UPDATE" if action == "UPDATED" else "CREATE",
+            masked_card_no=masked_card,
+            details={
+                "source": "BBPS_FETCH_AND_SAVE",
+                "biller_id": clean_biller_id,
+                "biller_ref_id": fetched_bill.get("biller_ref_id"),
+                "vendor_ref_id": fetched_bill.get("vendor_ref_id"),
+                "category_ref_id": fetched_bill.get("category_ref_id"),
+                "service_ref_id": fetched_bill.get("service_ref_id"),
+                "fetch_ref_id": fetched_bill.get("fetch_ref_id"),
+                "order_id": fetched_bill.get("order_id"),
+                "bill_number": fetched_bill.get("bill_number"),
+                "outstanding_amount": bill_amt,
+                "min_amount_due": fetched_bill.get("min_amount_due"),
+            },
+        )
+        await db.commit()
+        await db.refresh(row)
+
+        return {
+            "status": "SUCCESS",
+            "action": action,
+            "message": "Credit Card Successfully Registered",
+            "card": cls._serialize_card(row, reference_date=reference_date),
+            "bbps_bill": fetched_bill,
+        }
+
+    @classmethod
     async def update_card(
         cls,
         db: AsyncSession,

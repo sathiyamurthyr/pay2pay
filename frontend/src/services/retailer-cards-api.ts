@@ -156,6 +156,36 @@ export interface DashboardFilterParams {
   page_size?: number;
 }
 
+export interface BbpsRegisterCardPayload {
+  biller_id: string;
+  biller_name?: string;
+  card_number: string;
+  mobile_no: string;
+}
+
+export interface BbpsRegisterCardResponse {
+  status: string;
+  action: "CREATED" | "UPDATED";
+  message: string;
+  card: RetailerSavedCard;
+  bbps_bill: {
+    order_id: string;
+    fetch_ref_id?: string;
+    biller_id: string;
+    biller_name: string;
+    masked_card_number: string;
+    customer_name?: string | null;
+    bill_number?: string | null;
+    bill_date?: string | null;
+    due_date?: string | null;
+    outstanding_amount: number;
+    min_amount_due: number;
+    bill_amount: number;
+    bbps_status: string;
+    status_message?: string;
+  };
+}
+
 export const retailerCardsApi = {
   getMetadata: async (): Promise<{
     card_types: RetailerCardTypeOption[];
@@ -179,6 +209,11 @@ export const retailerCardsApi = {
     card: RetailerSavedCard;
   }> => {
     const res = await apiClient.post("/retailer/cards", payload);
+    return res.data;
+  },
+
+  registerViaBbps: async (payload: BbpsRegisterCardPayload): Promise<BbpsRegisterCardResponse> => {
+    const res = await apiClient.post("/retailer/cards/bbps-register", payload);
     return res.data;
   },
 

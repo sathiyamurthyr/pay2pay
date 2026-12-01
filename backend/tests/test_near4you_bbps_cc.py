@@ -342,3 +342,46 @@ async def test_unified_bbps_transactions_all_refs_histories_and_reversal(bbps_un
         assert rep.status_code == 200 and len(rep.json()["items"]) == 4
         csv_res = await client.get("/api/v1/bbps/cc/admin/reports/export", headers=adm1)
         assert csv_res.status_code == 200 and "EARTHLYPATH" in csv_res.text
+
+        # Near4You BBPS Card Registration (/retailer/cards/bbps-register)
+        r2 = _hdr(ids["r2"], "RETAILER", 2, 201, "P2P-201")
+        assert (await client.post("/api/v1/retailer/cards/bbps-register", headers=r2, json={
+            "biller_id": "SBIC00000NATDN", "card_number": "4111222233331672", "mobile_no": "9876543210",
+        })).status_code == 403
+
+        # Validation errors
+        assert (await client.post("/api/v1/retailer/cards/bbps-register", headers=r1, json={
+            "biller_id": "SBIC00000NATDN", "card_number": "1234", "mobile_no": "9876543210",
+        })).status_code == 422
+        assert (await client.post("/api/v1/retailer/cards/bbps-register", headers=r1, json={
+            "biller_id": "SBIC00000NATDN", "card_number": "4111222233331672", "mobile_no": "999",
+        })).status_code == 422
+        assert (await client.post("/api/v1/retailer/cards/bbps-register", headers=r1, json={
+            "biller_id": "X", "card_number": "4111222233331672", "mobile_no": "9876543210",
+        })).status_code == 422
+
+        # BBPS fetch failure -> must NOT save incomplete card
+        assert (await client.post("/api/v1/retailer/cards/bbps-register", headers=r1, json={
+            "biller_id": "SBIC00000NATDN", "card_number": "9999", "mobile_no": "9876543210",
+        })).status_code == 422
+
+        # Successful registration
+        reg1 = await client.post("/api/v1/retailer/cards/bbps-register", headers=r1, json={
+            "biller_id": "SBIC00000NATDN", "biller_name": "SBI Card", "card_number": "4111222233331672", "mobile_no": "9876543210",
+        })
+        assert reg1.status_code == 200
+        reg1_data = reg1.json()
+        assert reg1_data["message"] == "Credit Card Successfully Registered"
+        assert reg1_data["action"] == "CREATED"
+        assert reg1_data["card"]["masked_card_no"] == "4XXXXXXXXXXX1672"
+
+        # Re-register same card -> updates existing record, no duplicate
+        reg2 = await client.post("/api/v1/retailer/cards/bbps-register", headers=r1, json={
+            "biller_id": "SBIC00000NATDN", "biller_name": "SBI Card", "card_number": "4111222233331672", "mobile_no": "9876543210",
+        })
+        assert reg2.status_code == 200
+        assert reg2.json()["action"] == "UPDATED"
+        assert reg2.json()["card"]["ref_id"] == reg1_data["card"]["ref_id"]
+
+        cards_dash = (await client.get("/api/v1/retailer/cards", headers=r1)).json()
+        assert len(cards_dash["cards"]) == 1

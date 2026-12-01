@@ -25,7 +25,9 @@ import LockIcon from "@mui/icons-material/Lock";
 import RestartAltIcon from "@mui/icons-material/RestartAlt";
 import SaveIcon from "@mui/icons-material/Save";
 import ShieldIcon from "@mui/icons-material/Shield";
+import { useAuth } from "@/lib/auth";
 import { useCompanyBranding } from "@/hooks/useCompanyBranding";
+import { Near4YouBbpsAddCard } from "@/components/retailer/Near4YouBbpsAddCard";
 import { BankLogoBadge, CardNetworkBadge, getBrandThemeTokens, resolveBankTheme } from "@/components/retailer/BankBrandBadge";
 import {
   RetailerCardBankOption,
@@ -45,6 +47,33 @@ import {
 const DAYS_OF_MONTH = Array.from({ length: 31 }, (_, i) => i + 1);
 
 export default function AddNewRetailerCardPage() {
+  const router = useRouter();
+  const { user } = useAuth();
+  const branding = useCompanyBranding();
+  const isNear4You = useMemo(() => {
+    const companyRefId = Number((user as any)?.company_ref_id || (branding as any)?.company_ref_id || 0);
+    const companyId = String((user as any)?.company_id || (branding as any)?.company_id || "").toLowerCase();
+    const companyName = String(
+      (branding as any)?.display_name || (branding as any)?.company_name || (user as any)?.company_name || ""
+    ).toLowerCase();
+    const domain = String((branding as any)?.domain_name || "").toLowerCase();
+    return (
+      companyRefId === 1 ||
+      companyId === "c1111111-1111-1111-1111-111111111111" ||
+      companyName.includes("near4you") ||
+      companyName.includes("sathus") ||
+      domain.includes("near4you")
+    );
+  }, [user, branding]);
+
+  if (isNear4You) {
+    return <Near4YouBbpsAddCard />;
+  }
+
+  return <LegacyAddNewRetailerCardPage />;
+}
+
+function LegacyAddNewRetailerCardPage() {
   const router = useRouter();
   const branding = useCompanyBranding();
   const brand = getBrandThemeTokens(branding);
