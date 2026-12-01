@@ -90,12 +90,15 @@ async function setupMocks(page: any, context: any) {
   });
 }
 
-test.describe("Near4You Simplified Add Credit Card (BBPS)", () => {
-  test("validates 3 fields, handles BBPS failure, and registers card on BBPS success", async ({ page, context }) => {
+test.describe("Near4You Premium Add Credit Card (BBPS)", () => {
+  test("validates 3 fields, Save Card checkbox defaults to checked, handles failure, success, and duplicate update", async ({
+    page,
+    context,
+  }) => {
     await setupMocks(page, context);
 
     let callCount = 0;
-    await page.route("**/api/v1/retailer/cards/bbps-register", async (route: any) => {
+    await page.route("**/api/v1/bbps/cc/fetch-bill", async (route: any) => {
       callCount += 1;
       if (callCount === 1) {
         await route.fulfill({
@@ -105,21 +108,14 @@ test.describe("Near4You Simplified Add Credit Card (BBPS)", () => {
         });
         return;
       }
+      const action = callCount === 2 ? "CREATED" : "UPDATED";
       await route.fulfill({
         status: 200,
         contentType: "application/json",
         body: JSON.stringify({
-          status: "SUCCESS",
-          action: "CREATED",
-          message: "Credit Card Successfully Registered",
-          card: {
-            ref_id: 77,
-            card_name: "R SATHIYA MURTHY R",
-            masked_card_no: "4XXXXXXXXXXX2008",
-            bank_name: "ICICI Bank Credit Card",
-            bank_short_code: "ICIC",
-          },
-          bbps_bill: {
+          code: 200,
+          success: true,
+          bill: {
             order_id: "N4YCC_REG_001",
             fetch_ref_id: "CFEP_REG_001",
             biller_id: "ICIC00000NATSI",
@@ -134,15 +130,17 @@ test.describe("Near4You Simplified Add Credit Card (BBPS)", () => {
             bill_amount: 35569.62,
             bbps_status: "FETCHED",
           },
+          saved_card: { action, ref_id: 77, masked_card_no: "4XXXXXXXXXXX2008" },
         }),
       });
     });
 
     await page.goto("/retailer/cards/new", { waitUntil: "networkidle" });
 
-    // Removed legacy fields must NOT be present
-    await expect(page.getByLabel("Cardholder Name")).toHaveCount(0);
-    await expect(page.getByLabel("Card Type")).toHaveCount(0);
+    // 3-step onboarding preview visible before fetch
+    await expect(page.getByText("BBPS Card Verification & Bill Preview")).toBeVisible();
+    await expect(page.getByText("Verify Card")).toBeVisible();
+    await expect(page.getByLabel("Save this card in Card Management")).toBeChecked();
 
     // Immediate validation error on empty submit
     await page.getByRole("button", { name: "Fetch & Save Card" }).click();
@@ -153,17 +151,20 @@ test.describe("Near4You Simplified Add Credit Card (BBPS)", () => {
     await expect(page.getByTestId("add-card-digit-count")).toHaveText("16 / 16 digits");
     await page.getByPlaceholder("98765 43210").fill("9176669426");
 
-    // First attempt -> BBPS failure, card NOT saved
+    // 1st attempt -> BBPS failure
     await page.getByRole("button", { name: "Fetch & Save Card" }).click();
-    await expect(page.getByText(/Invalid combination of Customer parameters/i)).toBeVisible();
+    await expect(page.getByText(/Unable to verify your credit card/i)).toBeVisible();
     await expect(page.getByTestId("registered-card-summary")).toHaveCount(0);
 
-    // Retry -> BBPS success, card registered & details displayed
+    // 2nd attempt -> Created
     await page.getByRole("button", { name: "Fetch & Save Card" }).click();
-    await expect(page.getByText("Credit Card Successfully Registered")).toBeVisible();
+    await expect(page.getByText("Credit card verified and saved successfully.")).toBeVisible();
     await expect(page.getByTestId("registered-card-summary")).toBeVisible();
     await expect(page.getByTestId("registered-card-summary")).toContainText("4XXXXXXXXXXX2008");
-    await expect(page.getByTestId("registered-card-summary")).toContainText("R SATHIYA MURTHY R");
     await expect(page.getByTestId("registered-card-summary")).toContainText("35,569.62");
+
+    // 3rd attempt -> Duplicate updated
+    await page.getByRole("button", { name: "Fetch & Save Card" }).click();
+    await expect(page.getByText("Card already registered. Existing card details have been updated.")).toBeVisible();
   });
 });
