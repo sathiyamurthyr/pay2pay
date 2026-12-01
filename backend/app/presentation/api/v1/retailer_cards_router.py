@@ -178,6 +178,45 @@ async def register_retailer_card_via_bbps(
     )
 
 
+@router.post("/{card_ref_id}/fetch-latest-bill", summary="Near4You: Fetch Latest BBPS Bill for Saved Card")
+async def fetch_latest_bill_for_saved_card(
+    card_ref_id: int,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    token_payload: dict = Depends(get_current_token_payload),
+    current_user: Optional[Any] = Depends(get_optional_current_user),
+):
+    identity = await MenuFavoriteService.resolve_authenticated_identity(
+        db=db,
+        request=request,
+        token_payload=token_payload,
+        current_user=current_user,
+    )
+    return await RetailerCardService.fetch_latest_bill_for_saved_card(
+        db,
+        identity,
+        token_payload=token_payload,
+        card_ref_id=card_ref_id,
+    )
+
+
+@router.get("/admin/company-cards", summary="Near4You Admin: View Company-Wide Saved Cards")
+async def admin_list_company_cards(
+    request: Request,
+    limit: int = Query(100, ge=1, le=500),
+    db: AsyncSession = Depends(get_db),
+    token_payload: dict = Depends(get_current_token_payload),
+    current_user: Optional[Any] = Depends(get_optional_current_user),
+):
+    identity = await MenuFavoriteService.resolve_authenticated_identity(
+        db=db,
+        request=request,
+        token_payload=token_payload,
+        current_user=current_user,
+    )
+    return await RetailerCardService.list_company_cards_admin(db, identity, limit=limit)
+
+
 @router.post("/payment/quote", summary="Calculate Single or Bulk Credit Card Bill Payment Breakdown")
 async def quote_card_bill_payments(
     payload: CardPaymentQuoteRequest,

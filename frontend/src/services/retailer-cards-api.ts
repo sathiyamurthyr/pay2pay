@@ -22,12 +22,21 @@ export interface RetailerSavedCard {
   retailer_ref_id: number;
   card_name: string;
   mobile_no: string;
+  masked_mobile?: string | null;
   masked_card_no: string;
   card_last4: string;
   card_type: string;
   bank_id?: number | null;
   bank_name: string;
   bank_short_code?: string | null;
+  biller_id?: string | null;
+  has_saved_card_ref?: boolean;
+  latest_bill_number?: string | null;
+  latest_bill_date?: string | null;
+  latest_due_date?: string | null;
+  min_amount_due?: number;
+  last_fetched_at?: string | null;
+  is_active?: boolean;
   bill_gen_day: number;
   bill_due_day: number;
   bill_amount: number;
@@ -214,6 +223,16 @@ export const retailerCardsApi = {
 
   registerViaBbps: async (payload: BbpsRegisterCardPayload): Promise<BbpsRegisterCardResponse> => {
     const res = await apiClient.post("/retailer/cards/bbps-register", payload);
+    return res.data;
+  },
+
+  fetchLatestBillForSavedCard: async (refId: number): Promise<{
+    code: number;
+    success: boolean;
+    card: RetailerSavedCard;
+    bill: any;
+  }> => {
+    const res = await apiClient.post(`/retailer/cards/${refId}/fetch-latest-bill`);
     return res.data;
   },
 

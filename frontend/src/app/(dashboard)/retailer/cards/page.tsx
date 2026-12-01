@@ -773,9 +773,14 @@ export default function RetailerCreditCardManagementPage() {
                               </Typography>
                               <CardNetworkBadge cardType={card.card_type} compact />
                             </Stack>
-                            <Typography variant="caption" sx={{ fontFamily: "monospace", color: "#64748B", fontWeight: 700 }}>
-                              •••• {card.card_last4}
+                            <Typography variant="caption" sx={{ fontFamily: "monospace", color: "#64748B", fontWeight: 700, display: "block" }}>
+                              {card.masked_card_no || `•••• ${card.card_last4}`}
                             </Typography>
+                            {(card.masked_mobile || card.mobile_no) && (
+                              <Typography variant="caption" sx={{ color: "#94A3B8", fontSize: "11px" }}>
+                                Mobile: {card.masked_mobile || card.mobile_no}
+                              </Typography>
+                            )}
                           </Box>
                         </Stack>
                       </TableCell>
@@ -783,18 +788,36 @@ export default function RetailerCreditCardManagementPage() {
                         <Typography variant="body2" sx={{ fontWeight: 800, color: "#0F172A" }}>
                           {formatINR(card.bill_amount)}
                         </Typography>
+                        {Number(card.min_amount_due || 0) > 0 && (
+                          <Typography variant="caption" sx={{ color: "#64748B", display: "block" }}>
+                            Min Due: {formatINR(card.min_amount_due)}
+                          </Typography>
+                        )}
                       </TableCell>
                       <TableCell>
                         <Typography variant="body2" sx={{ fontWeight: 700, color: "#0F172A", whiteSpace: "nowrap" }}>
-                          {card.next_bill_due_date}
+                          {card.latest_due_date || card.next_bill_due_date}
                         </Typography>
                         <Typography variant="caption" sx={{ color: "#64748B" }}>
-                          Gen {ordinalDay(card.bill_gen_day)} • Due {ordinalDay(card.bill_due_day)}
+                          {card.last_fetched_at
+                            ? `Fetched ${new Date(card.last_fetched_at).toLocaleDateString("en-IN")}`
+                            : `Gen ${ordinalDay(card.bill_gen_day)} • Due ${ordinalDay(card.bill_due_day)}`}
                         </Typography>
                       </TableCell>
                       <TableCell>
                         <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap">
                           {renderStatusChip(card)}
+                          <Chip
+                            size="small"
+                            label={card.is_active !== false ? "Active" : "Inactive"}
+                            sx={{
+                              height: 20,
+                              fontSize: "10px",
+                              fontWeight: 700,
+                              bgcolor: card.is_active !== false ? "#DCFCE7" : "#F1F5F9",
+                              color: card.is_active !== false ? "#166534" : "#64748B",
+                            }}
+                          />
                           {card.is_paid_current_cycle && (
                             <Chip
                               size="small"
@@ -811,7 +834,28 @@ export default function RetailerCreditCardManagementPage() {
                         </Stack>
                       </TableCell>
                       <TableCell align="right" sx={{ whiteSpace: "nowrap" }}>
-                        {!card.is_paid_current_cycle && (
+                        {card.has_saved_card_ref && (
+                          <Button
+                            component={Link}
+                            href={`/retailer/cc-bill-pay?saved_card_ref_id=${card.ref_id}`}
+                            size="small"
+                            variant="outlined"
+                            startIcon={<RefreshIcon sx={{ fontSize: 15 }} />}
+                            sx={{
+                              mr: 0.75,
+                              borderRadius: "8px",
+                              textTransform: "none",
+                              fontWeight: 700,
+                              fontSize: "12px",
+                              borderColor: primaryGreen,
+                              color: primaryGreen,
+                              "&:hover": { bgcolor: softGreenBg, borderColor: darkGreen },
+                            }}
+                          >
+                            Fetch Latest Bill
+                          </Button>
+                        )}
+                        {!card.is_paid_current_cycle && !card.has_saved_card_ref && (
                           <Button
                             component={Link}
                             href={`/retailer/cards/pay?card=${card.ref_id}`}

@@ -8,9 +8,11 @@ import {
   Button,
   Card,
   CardContent,
+  Checkbox,
   Chip,
   CircularProgress,
   Divider,
+  FormControlLabel,
   Grid,
   IconButton,
   InputAdornment,
@@ -44,6 +46,7 @@ import { useAuth } from "@/lib/auth";
 import { useCompanyBranding } from "@/hooks/useCompanyBranding";
 import { BbpsBillerDropdown } from "@/components/retailer/BbpsBillerDropdown";
 import { AlertBanner, type AlertBannerSeverity } from "@/components/common/AlertBanner";
+import { retailerCardsApi } from "@/services/retailer-cards-api";
 
 const NEAR4YOU_COMPANY_ID = "c1111111-1111-1111-1111-111111111111";
 
@@ -114,6 +117,7 @@ export default function Near4YouCcBillPayPage() {
   const [cardNumber, setCardNumber] = useState("");
   const [syntheticDemoSample, setSyntheticDemoSample] = useState("");
   const [mobileNo, setMobileNo] = useState("");
+  const [saveCard, setSaveCard] = useState(true);
   const [fetchingBill, setFetchingBill] = useState(false);
 
   useEffect(() => {
@@ -213,6 +217,52 @@ export default function Near4YouCcBillPayPage() {
     loadHistory();
   }, [loadBillers, loadHistory]);
 
+  // Auto-fetch latest BBPS bill when launched from Card Management (?saved_card_ref_id=...)
+  useEffect(() => {
+    if (!isNear4You || typeof window === "undefined") return;
+    const savedIdStr = new URLSearchParams(window.location.search).get("saved_card_ref_id");
+    const savedId = savedIdStr ? Number(savedIdStr) : 0;
+    if (!savedId || Number.isNaN(savedId)) return;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        setFetchingBill(true);
+        setFeedback(null);
+        const res = await retailerCardsApi.fetchLatestBillForSavedCard(savedId);
+        if (cancelled) return;
+        const bill = res?.bill;
+        if (bill) {
+          setFetchedBill(bill);
+          setPaymentMode("FULL");
+          setFinalTxn(null);
+          setPayAmount(String(bill.bill_amount));
+          if (bill.biller_id) {
+            setSelectedBiller({
+              billerId: bill.biller_id,
+              billerName: bill.biller_name || bill.biller_id,
+              categoryKey: "C15",
+              categoryName: "Credit Card",
+            });
+          }
+        }
+      } catch (err: any) {
+        if (cancelled) return;
+        setFeedback({
+          type: "error",
+          title: "Unable to Fetch Saved Card Bill",
+          text: err?.response?.data?.detail || "Could not fetch the latest bill for this saved card.",
+        });
+      } finally {
+        if (!cancelled) setFetchingBill(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isNear4You]);
+
   const handleFetchBill = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
@@ -250,6 +300,7 @@ export default function Near4YouCcBillPayPage() {
         biller_name: selectedBiller.billerName,
         card_number: cardDigits,
         mobile_no: mobileNo,
+        save_card: saveCard,
       });
       const bill = res.data?.bill;
       setFetchedBill(bill);
@@ -896,6 +947,37 @@ export default function Near4YouCcBillPayPage() {
                                 }
                               : undefined,
                           }}
+                        />
+                      </Box>
+
+                      {/* Save Card Checkbox */}
+                      <Box sx={{ pt: 0.25 }}>
+                        <FormControlLabel
+                          control={
+                            <Checkbox
+                              checked={saveCard}
+                              onChange={(e) => setSaveCard(e.target.checked)}
+                              size="small"
+                              inputProps={{ "aria-label": "Save this card in Card Management" }}
+                              data-testid="save-card-checkbox"
+                              sx={{
+                                color: "#A20A3A",
+                                "&.Mui-checked": { color: "#A20A3A" },
+                                py: 0.25,
+                              }}
+                            />
+                          }
+                          label={
+                            <Box>
+                              <Typography variant="body2" fontWeight={600} sx={{ color: "#0F172A", lineHeight: 1.25 }}>
+                                Save this card in Card Management
+                              </Typography>
+                              <Typography variant="caption" sx={{ color: "#64748B", display: "block" }}>
+                                Save card details for faster future bill payments.
+                              </Typography>
+                            </Box>
+                          }
+                          sx={{ alignItems: "flex-start", mx: 0 }}
                         />
                       </Box>
 

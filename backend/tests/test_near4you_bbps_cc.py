@@ -385,3 +385,42 @@ async def test_unified_bbps_transactions_all_refs_histories_and_reversal(bbps_un
 
         cards_dash = (await client.get("/api/v1/retailer/cards", headers=r1)).json()
         assert len(cards_dash["cards"]) == 1
+
+        # Save Card from /bbps/cc/fetch-bill:
+        # 1) save_card=False -> does NOT create a second card
+        f_nosave = await client.post("/api/v1/bbps/cc/fetch-bill", headers=r1, json={
+            "biller_id": "SBIC00000NATDN", "biller_name": "SBI Card", "card_number": "5111222233334444", "mobile_no": "9876543210", "save_card": False,
+        })
+        assert f_nosave.status_code == 200
+        assert f_nosave.json().get("saved_card") is None
+        assert len((await client.get("/api/v1/retailer/cards", headers=r1)).json()["cards"]) == 1
+
+        # 2) save_card=True -> saves encrypted card ref (never plaintext PAN in DB or response!)
+        f_save = await client.post("/api/v1/bbps/cc/fetch-bill", headers=r1, json={
+            "biller_id": "SBIC00000NATDN", "biller_name": "SBI Card", "card_number": "5111222233334444", "mobile_no": "9876543210", "save_card": True,
+        })
+        assert f_save.status_code == 200
+        saved_info = f_save.json().get("saved_card")
+        assert saved_info and saved_info["action"] == "CREATED"
+        assert saved_info["masked_card_no"] == "5XXXXXXXXXXX4444"
+        saved_ref_id = saved_info["ref_id"]
+
+        # Verify plaintext PAN is NOT stored in DB encrypted_card_ref
+        from app.infrastructure.db.retailer_card_models import RetailerCreditCardModel
+        async with Session() as s:
+            card_row = (await s.execute(select(RetailerCreditCardModel).where(RetailerCreditCardModel.ref_id == saved_ref_id))).scalar_one()
+            assert card_row.encrypted_card_ref is not None
+            assert "5111222233334444" not in card_row.encrypted_card_ref
+            assert card_row.masked_card_no == "5XXXXXXXXXXX4444"
+
+        # 3) Fetch latest bill for saved card -> decrypts server-side & calls BBPS
+        latest_res = await client.post(f"/api/v1/retailer/cards/{saved_ref_id}/fetch-latest-bill", headers=r1)
+        assert latest_res.status_code == 200
+        assert latest_res.json()["bill"]["masked_card_number"] == "5XXXXXXXXXXX4444"
+        assert "encrypted_card_ref" not in latest_res.json()["card"]
+
+        # 4) Other company cannot fetch latest bill or view Near4You admin cards
+        assert (await client.post(f"/api/v1/retailer/cards/{saved_ref_id}/fetch-latest-bill", headers=r2)).status_code == 403
+        assert (await client.get("/api/v1/retailer/cards/admin/company-cards", headers=adm1)).status_code == 200
+        adm2 = _hdr(ids["adm2"], "ADMIN", 2)
+        assert (await client.get("/api/v1/retailer/cards/admin/company-cards", headers=adm2)).status_code == 403

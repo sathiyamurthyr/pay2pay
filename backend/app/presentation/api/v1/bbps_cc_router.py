@@ -78,6 +78,7 @@ class FetchBillIn(BaseModel):
     biller_name: Optional[str] = Field(None, max_length=200)
     card_number: str = Field(..., min_length=15, max_length=25)
     mobile_no: str = Field(..., min_length=10, max_length=10, pattern=r"^\d{10}$")
+    save_card: bool = False
 
 
 class PayBillIn(BaseModel):
@@ -134,7 +135,10 @@ async def get_cc_billers(
 @router.post("/fetch-bill")
 async def fetch_cc_bill(
     req: FetchBillIn,
+    request: Request,
     caller: dict = Depends(verify_near4you_member),
+    payload: dict = Depends(get_current_token_payload),
+    current_user: Optional[Any] = Depends(get_optional_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     try:
@@ -151,7 +155,29 @@ async def fetch_cc_bill(
             card_number=req.card_number,
             mobile_no=req.mobile_no,
         )
-        return {"code": 200, "success": True, "bill": data}
+        saved_card_info: Optional[Dict[str, Any]] = None
+        if req.save_card:
+            from app.application.retailer_card_service import RetailerCardService
+
+            identity = await MenuFavoriteService.resolve_authenticated_identity(
+                db=db, request=request, token_payload=payload, current_user=current_user
+            )
+            raw_card = "".join(ch for ch in (req.card_number or "") if ch.isdigit())
+            saved_res = await RetailerCardService.upsert_card_from_bbps_fetch(
+                db=db,
+                identity=identity,
+                biller_id=req.biller_id,
+                biller_name=req.biller_name,
+                raw_card=raw_card,
+                mobile_no=req.mobile_no,
+                fetched_bill=data,
+            )
+            saved_card_info = {
+                "action": saved_res.get("action"),
+                "ref_id": saved_res.get("card", {}).get("ref_id"),
+                "masked_card_no": saved_res.get("card", {}).get("masked_card_no"),
+            }
+        return {"code": 200, "success": True, "bill": data, "saved_card": saved_card_info}
     except PermissionError as pe:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(pe))
     except ValueError as ve:
