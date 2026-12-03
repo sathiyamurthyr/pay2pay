@@ -19,6 +19,7 @@ def _compile_bigint_sqlite(type_, compiler, **kw):
 
 
 from app.application.bbps_service import BbpsUnifiedService
+from app.application.commercial_charges_service import CommercialChargesService
 from app.application.wallet_balance_service import WalletAdjustmentResult, WalletBalanceAdjustmentService
 from app.core.database import Base, get_db
 from app.core.security import create_access_token
@@ -35,6 +36,12 @@ from app.infrastructure.db.bbps_models import (
     BbpsTransactionModel,
     BbpsVendorModel,
     BbpsVendorServiceMappingModel,
+)
+from app.infrastructure.db.commercial_charges_models import (
+    CommercialChargeHistoryModel,
+    CommercialTransactionSnapshotModel,
+    N4yCommercialChargeModel,
+    VendorCommercialChargeModel,
 )
 from app.infrastructure.db.models import (
     AdminUserModel,
@@ -73,6 +80,10 @@ async def bbps_unified_db(monkeypatch):
         BbpsStatusCheckHistoryModel.__table__,
         BbpsReversalHistoryModel.__table__,
         BbpsTransactionAuditLogModel.__table__,
+        VendorCommercialChargeModel.__table__,
+        N4yCommercialChargeModel.__table__,
+        CommercialChargeHistoryModel.__table__,
+        CommercialTransactionSnapshotModel.__table__,
     ]
     async with engine.begin() as conn:
         await conn.run_sync(lambda sc: Base.metadata.create_all(sc, tables=tables))
@@ -147,6 +158,7 @@ async def bbps_unified_db(monkeypatch):
 
     app.dependency_overrides[get_db] = override_get_db
     BbpsUnifiedService._tables_ready = True
+    CommercialChargesService._tables_ready = True
     yield Session, {"adm1": adm1_id, "adm2": adm2_id, "r1": r1_id, "r2": r2_id}
     app.dependency_overrides.clear()
     await engine.dispose()

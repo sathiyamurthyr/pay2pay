@@ -405,8 +405,46 @@ class BbpsUnifiedService:
         service_ref_id: int,
         bill_amount: Decimal,
         biller_ref_id: Optional[int] = None,
+        vendor_ref_id: Optional[int] = None,
     ) -> Tuple[Dict[str, Decimal], Dict[str, Any]]:
         bill_d = _d2(bill_amount)
+
+        # Enterprise Commercial Calculation Engine (Vendor cost vs Near4You retailer charge)
+        commercial_calc: Optional[Dict[str, Any]] = None
+        if vendor_ref_id is not None:
+            try:
+                from app.application.commercial_charges_service import CommercialChargesService
+
+                commercial_calc = await CommercialChargesService.calculate(
+                    db,
+                    cmp_ref_id=company_ref_id,
+                    vendor_ref_id=vendor_ref_id,
+                    service_ref_id=service_ref_id,
+                    txn_amount=bill_d,
+                )
+                if commercial_calc.get("has_active_n4y_config"):
+                    n4y_c = _d2(commercial_calc["n4y_commercial_charge"])
+                    n4y_g = _d2(commercial_calc["n4y_gst_amount"])
+                    ret_debit = _d2(commercial_calc["retailer_debit_amount"])
+                    n4y_det = (commercial_calc.get("calculation_details") or {}).get("n4y") or {}
+                    return (
+                        {
+                            "bill_amount": bill_d,
+                            "service_charge": n4y_c,
+                            "gst_amount": n4y_g,
+                            "total_debit": ret_debit,
+                        },
+                        {
+                            "mdr_percent": float(n4y_det.get("charge_value") or 0.0) if n4y_det.get("charge_type") == "PERCENTAGE" else 0.0,
+                            "fixed_charge": float(n4y_det.get("charge_value") or 0.0) if n4y_det.get("charge_type") == "FIXED" else 0.0,
+                            "gst_percent": float(n4y_det.get("gst_rate") or 0.0) if n4y_det.get("gst_applicable") else 0.0,
+                            "calc_method": str(n4y_det.get("charge_type") or "FIXED"),
+                            "_commercial_calc": commercial_calc,
+                        },
+                    )
+            except Exception as exc:
+                logger.warning("CommercialChargesService fallback to legacy BbpsChargeConfigModel: %s", exc)
+
         cfg = None
         if biller_ref_id:
             cfg = (
@@ -432,9 +470,18 @@ class BbpsUnifiedService:
             ).scalars().first()
 
         if not cfg:
+            snap_fallback: Dict[str, Any] = {"mdr_percent": 0.0, "fixed_charge": 0.0, "gst_percent": 18.0, "calc_method": "PERCENT_PLUS_FIXED"}
+            if commercial_calc is not None:
+                snap_fallback["_commercial_calc"] = {
+                    **commercial_calc,
+                    "n4y_commercial_charge": 0.0,
+                    "n4y_gst_amount": 0.0,
+                    "retailer_debit_amount": float(bill_d),
+                    "gross_commercial_margin": round(0.0 - float(commercial_calc.get("vendor_commercial_charge") or 0.0), 2),
+                }
             return (
                 {"bill_amount": bill_d, "service_charge": Decimal("0.00"), "gst_amount": Decimal("0.00"), "total_debit": bill_d},
-                {"mdr_percent": 0.0, "fixed_charge": 0.0, "gst_percent": 18.0, "calc_method": "PERCENT_PLUS_FIXED"},
+                snap_fallback,
             )
 
         pct = Decimal(str(cfg.mdr_percent or 0))
@@ -451,9 +498,19 @@ class BbpsUnifiedService:
 
         gst = (charge * gst_pct / Decimal("100")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         total = (bill_d + charge + gst).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        snap_out: Dict[str, Any] = {"mdr_percent": float(pct), "fixed_charge": float(fixed), "gst_percent": float(gst_pct), "calc_method": method}
+        if commercial_calc is not None:
+            v_chg = float(commercial_calc.get("vendor_commercial_charge") or 0.0)
+            snap_out["_commercial_calc"] = {
+                **commercial_calc,
+                "n4y_commercial_charge": float(charge),
+                "n4y_gst_amount": float(gst),
+                "retailer_debit_amount": float(total),
+                "gross_commercial_margin": round(float(charge) - v_chg, 2),
+            }
         return (
             {"bill_amount": bill_d, "service_charge": charge, "gst_amount": gst, "total_debit": total},
-            {"mdr_percent": float(pct), "fixed_charge": float(fixed), "gst_percent": float(gst_pct), "calc_method": method},
+            snap_out,
         )
 
     # ------------------------------------------------------------------
@@ -936,7 +993,7 @@ class BbpsUnifiedService:
         min_due_amt = _d2(dc.get("minAmountDue") or 0)
 
         charges, snapshot = await cls.calculate_charges(
-            db, company_ref_id, cat.bbps_categories_ref_id, svc.bbps_services_ref_id, bill_amt, biller_row.bbps_biller_master_ref_id
+            db, company_ref_id, cat.bbps_categories_ref_id, svc.bbps_services_ref_id, bill_amt, biller_row.bbps_biller_master_ref_id, vendor.bbps_vendors_ref_id
         )
         order_id = f"N4YCC{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}{uuid.uuid4().hex[:6].upper()}"
         min_perm = float(_d2(dc.get("minPermissibleAmount") or bill_amt))
@@ -951,7 +1008,7 @@ class BbpsUnifiedService:
         min_due_charges = None
         if supports_min_due:
             min_due_charges, _ = await cls.calculate_charges(
-                db, company_ref_id, cat.bbps_categories_ref_id, svc.bbps_services_ref_id, min_due_amt, biller_row.bbps_biller_master_ref_id
+                db, company_ref_id, cat.bbps_categories_ref_id, svc.bbps_services_ref_id, min_due_amt, biller_row.bbps_biller_master_ref_id, vendor.bbps_vendors_ref_id
             )
 
         bbps_masked = str(
@@ -1126,8 +1183,9 @@ class BbpsUnifiedService:
                     bill_d = req_amt
 
         charges, snapshot = await cls.calculate_charges(
-            db, txn.company_ref_id, txn.category_ref_id, txn.service_ref_id, bill_d, txn.biller_ref_id
+            db, txn.company_ref_id, txn.category_ref_id, txn.service_ref_id, bill_d, txn.biller_ref_id, vendor.bbps_vendors_ref_id
         )
+        comm_calc = snapshot.pop("_commercial_calc", None)
         snapshot = {**snapshot, "payment_mode": mode}
 
         # Revalidate wallet balance on backend BEFORE calling wallet debit SP
@@ -1230,6 +1288,18 @@ class BbpsUnifiedService:
         if status_code == "TUP" or inner_status == "PENDING":
             txn.bbps_status = "PENDING"
             txn.status_message = pay_res.get("statusMsg") or "Payment pending confirmation from BBPS."
+            if comm_calc:
+                from app.application.commercial_charges_service import CommercialChargesService
+
+                await CommercialChargesService.upsert_transaction_snapshot(
+                    db,
+                    txn_reference=txn.order_id,
+                    cmp_ref_id=txn.company_ref_id,
+                    vendor_ref_id=txn.vendor_ref_id,
+                    service_ref_id=txn.service_ref_id,
+                    calc=comm_calc,
+                    txn_status="PENDING",
+                )
             await cls._audit(db, txn, "BBPS_PAY_PENDING", actor_email, {"status_code": status_code})
             await db.commit()
             await db.refresh(txn)
@@ -1238,6 +1308,18 @@ class BbpsUnifiedService:
         if status_code == "TXN" and inner_status in ("SUCCESS", "TXN", ""):
             txn.bbps_status = "SUCCESS"
             txn.status_message = pay_res.get("statusMsg") or "Transaction Successful"
+            if comm_calc:
+                from app.application.commercial_charges_service import CommercialChargesService
+
+                await CommercialChargesService.upsert_transaction_snapshot(
+                    db,
+                    txn_reference=txn.order_id,
+                    cmp_ref_id=txn.company_ref_id,
+                    vendor_ref_id=txn.vendor_ref_id,
+                    service_ref_id=txn.service_ref_id,
+                    calc=comm_calc,
+                    txn_status="SUCCESS",
+                )
             await cls._audit(db, txn, "BBPS_PAY_SUCCESS", actor_email, {"operator_id": txn.bbps_operator_id})
             await db.commit()
             await db.refresh(txn)
@@ -1245,6 +1327,18 @@ class BbpsUnifiedService:
 
         txn.status_message = pay_res.get("statusMsg") or "BBPS Bill Payment Failed"
         await cls._execute_exact_reversal(db, txn, actor_email=actor_email, reason=txn.status_message)
+        if comm_calc:
+            from app.application.commercial_charges_service import CommercialChargesService
+
+            await CommercialChargesService.upsert_transaction_snapshot(
+                db,
+                txn_reference=txn.order_id,
+                cmp_ref_id=txn.company_ref_id,
+                vendor_ref_id=txn.vendor_ref_id,
+                service_ref_id=txn.service_ref_id,
+                calc=comm_calc,
+                txn_status="REVERSED" if txn.reversal_status == "REVERSED" else "FAILED",
+            )
         await db.commit()
         await db.refresh(txn)
         return cls.serialize_transaction(txn)
@@ -1310,6 +1404,11 @@ class BbpsUnifiedService:
         elif inner in ("FAILED", "FAILURE", "ERR"):
             txn.status_message = res.get("statusMsg") or "Transaction Failed"
             await cls._execute_exact_reversal(db, txn, actor_email=actor_email, reason=txn.status_message)
+
+        from app.application.commercial_charges_service import CommercialChargesService
+        await CommercialChargesService.update_snapshot_status(
+            db, txn.order_id, "REVERSED" if txn.reversal_status == "REVERSED" else txn.bbps_status
+        )
 
         await cls._audit(db, txn, "STATUS_CHECK", actor_email, {"checked_status": inner})
         await db.commit()
@@ -1421,7 +1520,9 @@ class BbpsUnifiedService:
             "service_charge": float(t.service_charge),
             "gst_amount": float(t.gst_amount),
             "total_debit": float(t.total_debit),
-            "mdr_config_snapshot": t.mdr_config_snapshot,
+            "mdr_config_snapshot": {
+                k: v for k, v in (t.mdr_config_snapshot or {}).items() if not str(k).startswith("_")
+            } if t.mdr_config_snapshot else None,
             "wallet_debit_txn_id": t.wallet_debit_txn_id,
             "wallet_debit_status": t.wallet_debit_status,
             "wallet_balance_before": float(t.wallet_balance_before) if t.wallet_balance_before is not None else None,

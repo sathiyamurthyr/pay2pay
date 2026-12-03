@@ -184,6 +184,17 @@ const ADMIN_NAV: NavCategory[] = [
     ],
   },
   {
+    category: "MDR & Commercial Management",
+    items: [
+      { label: "Commercial Configuration", href: "/admin/commercial", icon: Sliders, badge: "Live" },
+      { label: "Vendor Commercial Charges", href: "/admin/commercial/vendor-charges", icon: Layers },
+      { label: "Near4You Commercial Charges", href: "/admin/commercial/n4y-charges", icon: Scale, badge: "Retailer" },
+      { label: "GST Configuration", href: "/admin/commercial/gst", icon: Receipt },
+      { label: "Commercial Audit", href: "/admin/commercial/audit", icon: ScrollText },
+      { label: "Profitability Report", href: "/admin/commercial/profitability", icon: TrendingUp },
+    ],
+  },
+  {
     category: "Reports",
     items: [
       { label: "Transaction Report", href: "/admin/reports/transactions", icon: FileText, badge: "Master" },

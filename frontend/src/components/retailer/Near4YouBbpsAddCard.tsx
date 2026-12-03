@@ -766,8 +766,8 @@ export function Near4YouBbpsAddCard() {
                       preview.saved_action === "UPDATED"
                         ? "Updated"
                         : preview.saved_action === "CREATED"
-                        ? "Registered"
-                        : "Verified"
+                          ? "Registered"
+                          : "Verified"
                     }
                     color="success"
                     size="small"
