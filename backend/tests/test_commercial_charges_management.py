@@ -363,3 +363,28 @@ async def test_commercial_engine_and_isolation(commercial_db, monkeypatch):
 
         csv_res = await client.get("/api/v1/admin/commercial/audit/export", headers=adm1)
         assert csv_res.status_code == 200 and bill["order_id"] in csv_res.text
+
+        # 12. Unified MDR Matrix & Inline Update (Fixed & Percentage + VGST/Vtotal/CGST/Ctotal)
+        mat = (await client.get("/api/v1/admin/commercial/mdr-matrix", headers=adm1)).json()["items"]
+        assert len(mat) >= 2  # V1 and V2 for CC-Bill-Pay
+        cc_v1_row = next(r for r in mat if r["vendor_ref_id"] == v1["bbps_vendors_ref_id"])
+        assert cc_v1_row["service_name"] == "CC-Bill-Pay"
+        assert cc_v1_row["rate"] == 3.0
+        assert cc_v1_row["vgst"] == 0.54
+        assert cc_v1_row["vtotal"] == 3.54
+        assert cc_v1_row["cmp_mdr"] == 4.0
+
+        # Inline update to PERCENTAGE: Vendor 0.50% + 18% VGST, Company 0.25% + 18% CGST on ₹10,000
+        upd = await client.put("/api/v1/admin/commercial/mdr-matrix/inline", headers=adm1, json={
+            "cmp_ref_id": 1, "vendor_ref_id": v1["bbps_vendors_ref_id"], "service_ref_id": cc_svc_id,
+            "charge_type": "PERCENTAGE", "rate": 0.5, "vgst_rate": 18.0,
+            "cmp_mdr": 0.25, "cgst_rate": 18.0, "is_enabled": True, "sample_amount": 10000.0,
+        })
+        assert upd.status_code == 200
+        item = upd.json()["item"]
+        assert item["vendor_mdr_amount"] == 50.0
+        assert item["vgst"] == 9.0
+        assert item["vtotal"] == 59.0
+        assert item["company_mdr_amount"] == 25.0
+        assert item["cgst"] == 4.5
+        assert item["ctotal"] == 29.5

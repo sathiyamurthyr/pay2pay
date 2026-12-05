@@ -1062,6 +1062,220 @@ class CommercialChargesService:
             "monthly": [{"month": k, **v} for k, v in sorted(by_month.items())],
         }
 
+    @classmethod
+    async def get_mdr_matrix(
+        cls,
+        db: AsyncSession,
+        *,
+        cmp_ref_id: int,
+        vendor_ref_id: Optional[int] = None,
+        service_ref_id: Optional[int] = None,
+        search: Optional[str] = None,
+        sample_amount: float = 10000.0,
+    ) -> List[Dict[str, Any]]:
+        await cls.ensure_tables_and_seed(db)
+        v_stmt = select(BbpsVendorModel).where(BbpsVendorModel.company_ref_id == int(cmp_ref_id))
+        if vendor_ref_id is not None:
+            v_stmt = v_stmt.where(BbpsVendorModel.bbps_vendors_ref_id == int(vendor_ref_id))
+        vendors = (await db.execute(v_stmt.order_by(BbpsVendorModel.priority.asc(), BbpsVendorModel.bbps_vendors_ref_id.asc()))).scalars().all()
+
+        s_stmt = select(BbpsServiceModel)
+        if service_ref_id is not None:
+            s_stmt = s_stmt.where(BbpsServiceModel.bbps_services_ref_id == int(service_ref_id))
+        else:
+            s_stmt = s_stmt.where(BbpsServiceModel.service_code == "CC_BILL_PAY")
+        services = (await db.execute(s_stmt.order_by(BbpsServiceModel.bbps_services_ref_id.asc()))).scalars().all()
+
+        v_charges = (
+            await db.execute(
+                select(VendorCommercialChargeModel)
+                .where(VendorCommercialChargeModel.cmp_ref_id == int(cmp_ref_id))
+                .order_by(desc(VendorCommercialChargeModel.vendor_commercial_charges_ref_id))
+            )
+        ).scalars().all()
+        c_charges = (
+            await db.execute(
+                select(CompanyCommercialChargeModel)
+                .where(CompanyCommercialChargeModel.cmp_ref_id == int(cmp_ref_id))
+                .order_by(desc(CompanyCommercialChargeModel.company_commercial_charges_ref_id))
+            )
+        ).scalars().all()
+
+        v_map: Dict[tuple, VendorCommercialChargeModel] = {}
+        for vc in v_charges:
+            k = (int(vc.vendor_ref_id), int(vc.service_ref_id))
+            if k not in v_map:
+                v_map[k] = vc
+
+        c_map: Dict[int, CompanyCommercialChargeModel] = {}
+        for cc in c_charges:
+            k = int(cc.service_ref_id)
+            if k not in c_map:
+                c_map[k] = cc
+
+        amt_d = _d2(sample_amount or 10000.0)
+        rows: List[Dict[str, Any]] = []
+        q = (search or "").strip().lower()
+        for v in vendors:
+            for s in services:
+                svc_display = "CC-Bill-Pay" if s.service_code == "CC_BILL_PAY" else s.service_name
+                if q and q not in f"{v.vendor_name} {v.vendor_code} {svc_display} {s.service_code}".lower():
+                    continue
+                vc = v_map.get((int(v.bbps_vendors_ref_id), int(s.bbps_services_ref_id)))
+                cc = c_map.get(int(s.bbps_services_ref_id))
+
+                ctype = (vc.charge_type if vc else (cc.charge_type if cc else "FIXED")).upper()
+                if ctype not in ("FIXED", "PERCENTAGE"):
+                    ctype = "FIXED"
+
+                v_rate = float(vc.charge_value or 0) if vc else 0.0
+                v_gst_rate = float(vc.gst_rate or 0) if (vc and vc.gst_applicable) else 0.0
+                v_mdr_amt = _compute_single_charge(amt_d, ctype, v_rate)
+                vgst = (v_mdr_amt * Decimal(str(v_gst_rate)) / Decimal("100")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                vtotal = (v_mdr_amt + vgst).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+                c_rate = float(cc.charge_value or 0) if cc else 0.0
+                c_gst_rate = float(cc.gst_rate or 0) if (cc and cc.gst_applicable) else 0.0
+                c_type = (cc.charge_type if cc else ctype).upper()
+                c_mdr_amt = _compute_single_charge(amt_d, c_type, c_rate)
+                cgst = (c_mdr_amt * Decimal(str(c_gst_rate)) / Decimal("100")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                ctotal = (c_mdr_amt + cgst).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+                is_enabled = bool(vc.is_enabled) if vc else (bool(cc.is_enabled) if cc else True)
+                rows.append({
+                    "row_key": f"{cmp_ref_id}-{v.bbps_vendors_ref_id}-{s.bbps_services_ref_id}",
+                    "cmp_ref_id": int(cmp_ref_id),
+                    "vendor_ref_id": int(v.bbps_vendors_ref_id),
+                    "vendor_code": v.vendor_code,
+                    "vendor_name": v.vendor_name,
+                    "vendor_active": bool(v.is_active),
+                    "service_ref_id": int(s.bbps_services_ref_id),
+                    "service_code": s.service_code,
+                    "service_name": svc_display,
+                    "vendor_config_ref_id": vc.vendor_commercial_charges_ref_id if vc else None,
+                    "company_config_ref_id": cc.company_commercial_charges_ref_id if cc else None,
+                    "charge_type": ctype,
+                    "rate": v_rate,
+                    "vgst_rate": v_gst_rate,
+                    "vendor_mdr_amount": float(v_mdr_amt),
+                    "vgst": float(vgst),
+                    "vtotal": float(vtotal),
+                    "cmp_mdr": c_rate,
+                    "cgst_rate": c_gst_rate,
+                    "company_mdr_amount": float(c_mdr_amt),
+                    "cgst": float(cgst),
+                    "ctotal": float(ctotal),
+                    "is_enabled": is_enabled,
+                    "sample_amount": float(amt_d),
+                })
+        return rows
+
+    @classmethod
+    async def upsert_mdr_matrix_inline(
+        cls,
+        db: AsyncSession,
+        *,
+        actor_email: str,
+        cmp_ref_id: int,
+        vendor_ref_id: int,
+        service_ref_id: int,
+        charge_type: str,
+        rate: float,
+        vgst_rate: float,
+        cmp_mdr: float,
+        cgst_rate: float,
+        is_enabled: bool,
+        sample_amount: float = 10000.0,
+    ) -> Dict[str, Any]:
+        await cls.ensure_tables_and_seed(db)
+        v_obj = (
+            await db.execute(
+                select(BbpsVendorModel).where(
+                    BbpsVendorModel.bbps_vendors_ref_id == int(vendor_ref_id),
+                    BbpsVendorModel.company_ref_id == int(cmp_ref_id),
+                )
+            )
+        ).scalars().first()
+        if not v_obj:
+            raise LookupError("BBPS vendor not found for this company.")
+
+        s_obj = (
+            await db.execute(select(BbpsServiceModel).where(BbpsServiceModel.bbps_services_ref_id == int(service_ref_id)))
+        ).scalars().first()
+        if not s_obj:
+            raise LookupError("BBPS service not found.")
+
+        ctype = charge_type.strip().upper()
+        if ctype not in ("FIXED", "PERCENTAGE"):
+            raise ValueError("Type must be FIXED or PERCENTAGE.")
+        if rate < 0 or vgst_rate < 0 or cmp_mdr < 0 or cgst_rate < 0:
+            raise ValueError("Rates and GST percentages must be non-negative.")
+
+        existing_vc = (
+            await db.execute(
+                select(VendorCommercialChargeModel)
+                .where(
+                    VendorCommercialChargeModel.cmp_ref_id == int(cmp_ref_id),
+                    VendorCommercialChargeModel.vendor_ref_id == int(vendor_ref_id),
+                    VendorCommercialChargeModel.service_ref_id == int(service_ref_id),
+                )
+                .order_by(desc(VendorCommercialChargeModel.vendor_commercial_charges_ref_id))
+            )
+        ).scalars().first()
+
+        await cls.upsert_vendor_charge(
+            db,
+            actor_email=actor_email,
+            config_ref_id=existing_vc.vendor_commercial_charges_ref_id if existing_vc else None,
+            payload={
+                "cmp_ref_id": int(cmp_ref_id),
+                "vendor_ref_id": int(vendor_ref_id),
+                "service_ref_id": int(service_ref_id),
+                "charge_type": ctype,
+                "charge_value": float(rate),
+                "fixed_charge": 0.0,
+                "gst_applicable": float(vgst_rate) > 0,
+                "gst_rate": float(vgst_rate),
+                "is_enabled": bool(is_enabled),
+            },
+        )
+
+        existing_cc = (
+            await db.execute(
+                select(CompanyCommercialChargeModel)
+                .where(
+                    CompanyCommercialChargeModel.cmp_ref_id == int(cmp_ref_id),
+                    CompanyCommercialChargeModel.service_ref_id == int(service_ref_id),
+                )
+                .order_by(desc(CompanyCommercialChargeModel.company_commercial_charges_ref_id))
+            )
+        ).scalars().first()
+
+        await cls.upsert_company_charge(
+            db,
+            actor_email=actor_email,
+            config_ref_id=existing_cc.company_commercial_charges_ref_id if existing_cc else None,
+            payload={
+                "cmp_ref_id": int(cmp_ref_id),
+                "service_ref_id": int(service_ref_id),
+                "charge_type": ctype,
+                "charge_value": float(cmp_mdr),
+                "fixed_charge": 0.0,
+                "gst_applicable": float(cgst_rate) > 0,
+                "gst_rate": float(cgst_rate),
+                "is_enabled": bool(is_enabled),
+            },
+        )
+
+        rows = await cls.get_mdr_matrix(
+            db,
+            cmp_ref_id=int(cmp_ref_id),
+            vendor_ref_id=int(vendor_ref_id),
+            service_ref_id=int(service_ref_id),
+            sample_amount=sample_amount,
+        )
+        return rows[0]
+
 
 commercial_charges_service = CommercialChargesService()
 commercial_calculation_engine = CommercialChargesService

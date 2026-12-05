@@ -127,6 +127,19 @@ class SimulateIn(BaseModel):
     txn_amount: float = Field(..., gt=0)
 
 
+class MdrMatrixInlineIn(BaseModel):
+    cmp_ref_id: int = Field(..., ge=1)
+    vendor_ref_id: int = Field(..., ge=1)
+    service_ref_id: int = Field(..., ge=1)
+    charge_type: str = Field(..., pattern=r"^(FIXED|PERCENTAGE)$")
+    rate: float = Field(..., ge=0)
+    vgst_rate: float = Field(0.0, ge=0, le=100)
+    cmp_mdr: float = Field(..., ge=0)
+    cgst_rate: float = Field(0.0, ge=0, le=100)
+    is_enabled: bool = True
+    sample_amount: float = Field(10000.0, gt=0)
+
+
 @router.get("/metadata")
 async def get_commercial_metadata(
     admin: Dict[str, Any] = Depends(require_commercial_admin),
@@ -436,3 +449,54 @@ async def get_commercial_profitability(
         db, cmp_ref_id=scoped_cmp, date_from=date_from, date_to=date_to
     )
     return {"code": 200, "success": True, **report}
+
+
+@router.get("/mdr-matrix")
+async def get_mdr_matrix(
+    cmp_ref_id: Optional[int] = Query(None),
+    vendor_ref_id: Optional[int] = Query(None),
+    service_ref_id: Optional[int] = Query(None),
+    search: Optional[str] = Query(None),
+    sample_amount: float = Query(10000.0, gt=0),
+    admin: Dict[str, Any] = Depends(require_commercial_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    scoped_cmp = _resolve_company_scope(admin, cmp_ref_id) or admin["company_ref_id"]
+    items = await CommercialChargesService.get_mdr_matrix(
+        db,
+        cmp_ref_id=scoped_cmp,
+        vendor_ref_id=vendor_ref_id,
+        service_ref_id=service_ref_id,
+        search=search,
+        sample_amount=sample_amount,
+    )
+    return {"code": 200, "success": True, "items": items}
+
+
+@router.put("/mdr-matrix/inline")
+async def update_mdr_matrix_inline(
+    req: MdrMatrixInlineIn,
+    admin: Dict[str, Any] = Depends(require_commercial_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    _resolve_company_scope(admin, req.cmp_ref_id)
+    try:
+        item = await CommercialChargesService.upsert_mdr_matrix_inline(
+            db,
+            actor_email=admin["actor_email"],
+            cmp_ref_id=req.cmp_ref_id,
+            vendor_ref_id=req.vendor_ref_id,
+            service_ref_id=req.service_ref_id,
+            charge_type=req.charge_type,
+            rate=req.rate,
+            vgst_rate=req.vgst_rate,
+            cmp_mdr=req.cmp_mdr,
+            cgst_rate=req.cgst_rate,
+            is_enabled=req.is_enabled,
+            sample_amount=req.sample_amount,
+        )
+        return {"code": 200, "success": True, "item": item}
+    except LookupError as le:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(le))
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(ve))

@@ -2,21 +2,13 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  Alert,
   Box,
   Button,
-  Card,
-  CardContent,
   Chip,
   CircularProgress,
-  Dialog,
-  DialogActions,
-  DialogContent,
-  DialogTitle,
-  Divider,
+  Collapse,
   FormControlLabel,
   Grid,
-  IconButton,
   MenuItem,
   Paper,
   Stack,
@@ -26,20 +18,14 @@ import {
   TableCell,
   TableContainer,
   TableHead,
+  TablePagination,
   TableRow,
   TextField,
-  Tooltip,
   Typography,
 } from "@mui/material";
-import AddRoundedIcon from "@mui/icons-material/AddRounded";
-import EditRoundedIcon from "@mui/icons-material/EditRounded";
-import HistoryRoundedIcon from "@mui/icons-material/HistoryRounded";
-import VisibilityRoundedIcon from "@mui/icons-material/VisibilityRounded";
 import SaveRoundedIcon from "@mui/icons-material/SaveRounded";
-import CalculateRoundedIcon from "@mui/icons-material/CalculateRounded";
+import HistoryRoundedIcon from "@mui/icons-material/HistoryRounded";
 import apiClient from "@/lib/api";
-
-type MdrScope = "VENDOR" | "COMPANY" | "N4Y";
 
 interface Props {
   serviceEnabled: boolean;
@@ -64,7 +50,7 @@ interface Props {
 const fmtCurrency = (v?: number | null) =>
   `₹${Number(v || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-const fmtDateInput = (iso?: string | null) => (iso ? iso.slice(0, 10) : "");
+const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 
 export default function CcBillPayMdrPanel({
   serviceEnabled,
@@ -73,12 +59,6 @@ export default function CcBillPayMdrPanel({
   setActiveVendorCode,
   calcMethod,
   setCalcMethod,
-  mdrPercent,
-  setMdrPercent,
-  fixedCharge,
-  setFixedCharge,
-  gstPercent,
-  setGstPercent,
   savingConfig,
   onSaveServiceConfig,
   vendors,
@@ -86,99 +66,61 @@ export default function CcBillPayMdrPanel({
   refreshTrigger = 0,
 }: Props) {
   const [loading, setLoading] = useState(false);
-  const [companies, setCompanies] = useState<any[]>([]);
-  const [metaVendors, setMetaVendors] = useState<any[]>([]);
+  const [rows, setRows] = useState<any[]>([]);
   const [services, setServices] = useState<any[]>([]);
-
-  const [vendorCharges, setVendorCharges] = useState<any[]>([]);
-  const [companyCharges, setCompanyCharges] = useState<any[]>([]);
-  const [n4yCharges, setN4yCharges] = useState<any[]>([]);
+  const [metaVendors, setMetaVendors] = useState<any[]>([]);
   const [historyItems, setHistoryItems] = useState<any[]>([]);
+  const [showHistory, setShowHistory] = useState(false);
 
-  // Section Filters
-  const [vSearch, setVSearch] = useState("");
-  const [vVendorFilter, setVVendorFilter] = useState("");
-  const [vServiceFilter, setVServiceFilter] = useState("");
-  const [cCompanyFilter, setCCompanyFilter] = useState("");
-  const [cServiceFilter, setCServiceFilter] = useState("");
-  const [nSearch, setNSearch] = useState("");
-  const [nVendorFilter, setNVendorFilter] = useState("");
-  const [nServiceFilter, setNServiceFilter] = useState("");
+  // Filters & Pagination
+  const [search, setSearch] = useState("");
+  const [vendorFilter, setVendorFilter] = useState("");
+  const [serviceFilter, setServiceFilter] = useState("");
+  const [sampleAmount, setSampleAmount] = useState("10000");
+  const [page, setPage] = useState(0);
+  const [rowsPerPage, setRowsPerPage] = useState(10);
 
-  // Editor Modal State
-  const [editOpen, setEditOpen] = useState(false);
-  const [editScope, setEditScope] = useState<MdrScope>("VENDOR");
-  const [editingId, setEditingId] = useState<number | null>(null);
-  const [formCmp, setFormCmp] = useState<string>("1");
-  const [formVendor, setFormVendor] = useState<string>("");
-  const [formService, setFormService] = useState<string>("");
-  const [formType, setFormType] = useState<string>("FIXED");
-  const [formValue, setFormValue] = useState<string>("0");
-  const [formFixed, setFormFixed] = useState<string>("0");
-  const [formMin, setFormMin] = useState<string>("");
-  const [formMax, setFormMax] = useState<string>("");
-  const [formGstApp, setFormGstApp] = useState<boolean>(false);
-  const [formGstRate, setFormGstRate] = useState<string>("18");
-  const [formEffFrom, setFormEffFrom] = useState<string>("");
-  const [formEffTo, setFormEffTo] = useState<string>("");
-  const [formEnabled, setFormEnabled] = useState<boolean>(true);
-  const [formNotes, setFormNotes] = useState<string>("");
-  const [submitting, setSubmitting] = useState(false);
-
-  // Details, History & Confirmation Dialogs
-  const [viewItem, setViewItem] = useState<{ scope: MdrScope; row: any } | null>(null);
-  const [historyScope, setHistoryScope] = useState<MdrScope | null>(null);
-  const [confirmState, setConfirmState] = useState<{
-    title: string;
-    message: string;
-    action: () => Promise<void>;
+  // Single-row inline edit state
+  const [editingKey, setEditingKey] = useState<string | null>(null);
+  const [draft, setDraft] = useState<{
+    charge_type: "FIXED" | "PERCENTAGE";
+    rate: string;
+    vgst_rate: string;
+    cmp_mdr: string;
+    cgst_rate: string;
+    is_enabled: boolean;
   } | null>(null);
+  const [savingRow, setSavingRow] = useState(false);
 
-  // Simulator State
-  const [simCmp, setSimCmp] = useState<string>("1");
-  const [simVendor, setSimVendor] = useState<string>("");
-  const [simService, setSimService] = useState<string>("");
-  const [simAmount, setSimAmount] = useState<string>("10000");
-  const [simResult, setSimResult] = useState<any | null>(null);
-  const [simLoading, setSimLoading] = useState(false);
-
-  const loadAll = useCallback(async () => {
+  const loadMatrix = useCallback(async () => {
     try {
       setLoading(true);
-      const [metaRes, vRes, cRes, nRes, hRes] = await Promise.all([
-        apiClient.get("/api/v1/admin/commercial/metadata"),
-        apiClient.get("/api/v1/admin/commercial/vendor-charges"),
-        apiClient.get("/api/v1/admin/commercial/company-charges"),
-        apiClient.get("/api/v1/admin/commercial/n4y-charges"),
-        apiClient.get("/api/v1/admin/commercial/history?limit=150"),
-      ]);
-      const cmps = metaRes.data?.companies || [];
-      const vnds = metaRes.data?.vendors || [];
-      const svcs = metaRes.data?.services || [];
-      setCompanies(cmps);
-      setMetaVendors(vnds);
-      setServices(svcs);
-      setVendorCharges(vRes.data?.items || []);
-      setCompanyCharges(cRes.data?.items || []);
-      setN4yCharges(nRes.data?.items || []);
-      setHistoryItems(hRes.data?.items || []);
+      const amt = Math.max(1, parseFloat(sampleAmount || "10000") || 10000);
+      const params: Record<string, string> = { sample_amount: String(amt) };
+      if (vendorFilter) params.vendor_ref_id = vendorFilter;
+      if (serviceFilter) params.service_ref_id = serviceFilter;
+      if (search.trim()) params.search = search.trim();
 
-      if (cmps.length > 0 && !simCmp) setSimCmp(String(cmps[0].cmp_ref_id));
-      if (vnds.length > 0 && !simVendor) setSimVendor(String(vnds[0].vendor_ref_id));
-      const ccSvc = svcs.find((s: any) => s.service_code === "CC_BILL_PAY") || svcs[0];
-      if (ccSvc && !simService) setSimService(String(ccSvc.service_ref_id));
+      const [metaRes, matRes, histRes] = await Promise.all([
+        apiClient.get("/api/v1/admin/commercial/metadata"),
+        apiClient.get("/api/v1/admin/commercial/mdr-matrix", { params }),
+        apiClient.get("/api/v1/admin/commercial/history?limit=50"),
+      ]);
+      setServices(metaRes.data?.services || []);
+      setMetaVendors(metaRes.data?.vendors || []);
+      setRows(matRes.data?.items || []);
+      setHistoryItems(histRes.data?.items || []);
     } catch (err: any) {
-      onFeedback({ type: "error", text: err?.response?.data?.detail || "Failed to load MDR configurations." });
+      onFeedback({ type: "error", text: err?.response?.data?.detail || "Failed to load MDR configuration table." });
     } finally {
       setLoading(false);
     }
-  }, [onFeedback, simCmp, simVendor, simService]);
+  }, [sampleAmount, vendorFilter, serviceFilter, search, onFeedback]);
 
   useEffect(() => {
-    loadAll();
-  }, [loadAll, refreshTrigger]);
+    loadMatrix();
+  }, [loadMatrix, refreshTrigger]);
 
-  // Combined dynamic vendor list from BBPS vendor master & commercial metadata
   const dynamicVendors = useMemo(() => {
     const map = new Map<number, any>();
     metaVendors.forEach((v) => map.set(Number(v.vendor_ref_id), v));
@@ -189,766 +131,519 @@ export default function CcBillPayMdrPanel({
     return Array.from(map.values());
   }, [metaVendors, vendors]);
 
-  const companyName = useCallback(
-    (id: number) => companies.find((c) => Number(c.cmp_ref_id) === Number(id))?.company_name || `Company #${id}`,
-    [companies]
-  );
-  const vendorLabel = useCallback(
-    (id?: number | null) => {
-      if (!id) return "-";
-      const v = dynamicVendors.find((x) => Number(x.vendor_ref_id) === Number(id));
-      return v ? `${v.vendor_name} (${v.vendor_code})` : `Vendor #${id}`;
-    },
-    [dynamicVendors]
-  );
-  const serviceLabel = useCallback(
-    (id: number) => {
-      const s = services.find((x) => Number(x.service_ref_id) === Number(id));
-      return s ? `${s.service_name} (${s.service_code})` : `Service #${id}`;
-    },
-    [services]
-  );
-
-  // When Admin switches Active BBPS Vendor in Section A, sync filters & simulator to that vendor
   const handleActiveVendorChange = (code: string) => {
     setActiveVendorCode(code);
     const matched = dynamicVendors.find((v) => v.vendor_code === code);
-    if (matched) {
-      const vid = String(matched.vendor_ref_id);
-      setVVendorFilter(vid);
-      setNVendorFilter(vid);
-      setSimVendor(vid);
-    } else {
-      setVVendorFilter("");
-      setNVendorFilter("");
-    }
+    setVendorFilter(matched ? String(matched.vendor_ref_id) : "");
+    setPage(0);
   };
 
-  const openAddModal = (scope: MdrScope) => {
-    setEditScope(scope);
-    setEditingId(null);
-    const defaultCmp = companies[0]?.cmp_ref_id ? String(companies[0].cmp_ref_id) : "1";
-    const activeV = dynamicVendors.find((v) => v.vendor_code === activeVendorCode) || dynamicVendors[0];
-    const ccSvc = services.find((s) => s.service_code === "CC_BILL_PAY") || services[0];
-    setFormCmp(defaultCmp);
-    setFormVendor(activeV ? String(activeV.vendor_ref_id) : "");
-    setFormService(ccSvc ? String(ccSvc.service_ref_id) : "");
-    setFormType("FIXED");
-    setFormValue("0");
-    setFormFixed("0");
-    setFormMin("");
-    setFormMax("");
-    setFormGstApp(scope === "N4Y");
-    setFormGstRate(scope === "N4Y" ? "18" : "0");
-    setFormEffFrom("");
-    setFormEffTo("");
-    setFormEnabled(true);
-    setFormNotes("");
-    setEditOpen(true);
-  };
-
-  const openEditModal = (scope: MdrScope, row: any) => {
-    setEditScope(scope);
-    setEditingId(Number(row.ref_id));
-    setFormCmp(String(row.cmp_ref_id));
-    setFormVendor(row.vendor_ref_id ? String(row.vendor_ref_id) : "");
-    setFormService(String(row.service_ref_id));
-    setFormType(row.charge_type || "FIXED");
-    setFormValue(String(row.charge_value ?? 0));
-    setFormFixed(String(row.fixed_charge ?? 0));
-    setFormMin(row.min_charge !== null && row.min_charge !== undefined ? String(row.min_charge) : "");
-    setFormMax(row.max_charge !== null && row.max_charge !== undefined ? String(row.max_charge) : "");
-    setFormGstApp(Boolean(row.gst_applicable));
-    setFormGstRate(String(row.gst_rate ?? 0));
-    setFormEffFrom(fmtDateInput(row.effective_from));
-    setFormEffTo(fmtDateInput(row.effective_to));
-    setFormEnabled(Boolean(row.is_enabled));
-    setFormNotes(row.notes || "");
-    setEditOpen(true);
-  };
-
-  const endpointForScope = (scope: MdrScope) =>
-    scope === "VENDOR"
-      ? "/api/v1/admin/commercial/vendor-charges"
-      : scope === "COMPANY"
-      ? "/api/v1/admin/commercial/company-charges"
-      : "/api/v1/admin/commercial/n4y-charges";
-
-  const executeSaveMdr = async () => {
-    try {
-      setSubmitting(true);
-      const payload: Record<string, any> = {
-        cmp_ref_id: Number(formCmp),
-        service_ref_id: Number(formService),
-        charge_type: formType,
-        charge_value: parseFloat(formValue || "0"),
-        fixed_charge: parseFloat(formFixed || "0"),
-        min_charge: formMin !== "" ? parseFloat(formMin) : null,
-        max_charge: formMax !== "" ? parseFloat(formMax) : null,
-        gst_applicable: formGstApp,
-        gst_rate: parseFloat(formGstRate || "0"),
-        effective_from: formEffFrom ? `${formEffFrom}T00:00:00Z` : null,
-        effective_to: formEffTo ? `${formEffTo}T23:59:59Z` : null,
-        is_enabled: formEnabled,
-        notes: formNotes.trim() || null,
-      };
-      if (editScope !== "COMPANY") {
-        payload.vendor_ref_id = Number(formVendor);
-      }
-      if (editScope === "N4Y") {
-        payload.tax_calc_basis = "ON_N4Y_CHARGE";
-      }
-
-      const base = endpointForScope(editScope);
-      if (editingId) {
-        await apiClient.put(`${base}/${editingId}`, payload);
-        onFeedback({ type: "success", text: `${editScope} MDR configuration #${editingId} updated.` });
-      } else {
-        await apiClient.post(base, payload);
-        onFeedback({ type: "success", text: `${editScope} MDR configuration created.` });
-      }
-      setEditOpen(false);
-      await loadAll();
-    } catch (err: any) {
-      onFeedback({ type: "error", text: err?.response?.data?.detail || "Failed to save MDR configuration." });
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleSaveMdrClick = (e: React.FormEvent) => {
-    e.preventDefault();
-    setConfirmState({
-      title: editingId ? `Confirm ${editScope} MDR Update` : `Confirm New ${editScope} MDR`,
-      message:
-        editScope === "N4Y"
-          ? "This Near4You Commercial MDR will be used for live retailer wallet debits. Proceed?"
-          : `This ${editScope} MDR is for internal accounting/reporting and will NEVER be debited from retailers. Proceed?`,
-      action: executeSaveMdr,
+  const startEdit = (row: any) => {
+    setEditingKey(row.row_key);
+    setDraft({
+      charge_type: row.charge_type === "PERCENTAGE" ? "PERCENTAGE" : "FIXED",
+      rate: String(row.rate ?? 0),
+      vgst_rate: String(row.vgst_rate ?? 0),
+      cmp_mdr: String(row.cmp_mdr ?? 0),
+      cgst_rate: String(row.cgst_rate ?? 0),
+      is_enabled: Boolean(row.is_enabled),
     });
   };
 
-  const requestToggle = (scope: MdrScope, row: any, nextState: boolean) => {
-    setConfirmState({
-      title: `${nextState ? "Enable" : "Disable"} ${scope} MDR #${row.ref_id}`,
-      message: `Are you sure you want to ${nextState ? "enable" : "disable"} this ${scope} MDR configuration?`,
-      action: async () => {
-        try {
-          await apiClient.patch(`${endpointForScope(scope)}/${row.ref_id}/toggle`, { is_enabled: nextState });
-          onFeedback({ type: "success", text: `${scope} MDR #${row.ref_id} ${nextState ? "enabled" : "disabled"}.` });
-          await loadAll();
-        } catch (err: any) {
-          onFeedback({ type: "error", text: err?.response?.data?.detail || "Failed to toggle MDR status." });
-        }
-      },
-    });
+  const cancelEdit = () => {
+    setEditingKey(null);
+    setDraft(null);
   };
 
-  const handleSimulate = async () => {
-    if (!simCmp || !simVendor || !simService) return;
+  const handleInlineUpdate = async (row: any) => {
+    if (!draft) return;
+    const rate = parseFloat(draft.rate);
+    const vgstRate = parseFloat(draft.vgst_rate);
+    const cmpMdr = parseFloat(draft.cmp_mdr);
+    const cgstRate = parseFloat(draft.cgst_rate);
+
+    if ([rate, vgstRate, cmpMdr, cgstRate].some((n) => Number.isNaN(n) || n < 0)) {
+      onFeedback({ type: "error", text: "All MDR and GST rates must be valid non-negative numbers." });
+      return;
+    }
+    if (vgstRate > 100 || cgstRate > 100) {
+      onFeedback({ type: "error", text: "GST rates must be between 0% and 100%." });
+      return;
+    }
+
     try {
-      setSimLoading(true);
-      const res = await apiClient.post("/api/v1/admin/commercial/simulate", {
-        cmp_ref_id: Number(simCmp),
-        vendor_ref_id: Number(simVendor),
-        service_ref_id: Number(simService),
-        txn_amount: parseFloat(simAmount || "10000"),
+      setSavingRow(true);
+      const amt = Math.max(1, parseFloat(sampleAmount || "10000") || 10000);
+      const res = await apiClient.put("/api/v1/admin/commercial/mdr-matrix/inline", {
+        cmp_ref_id: Number(row.cmp_ref_id),
+        vendor_ref_id: Number(row.vendor_ref_id),
+        service_ref_id: Number(row.service_ref_id),
+        charge_type: draft.charge_type,
+        rate,
+        vgst_rate: vgstRate,
+        cmp_mdr: cmpMdr,
+        cgst_rate: cgstRate,
+        is_enabled: draft.is_enabled,
+        sample_amount: amt,
       });
-      setSimResult(res.data?.calculation || null);
+      const updated = res.data?.item;
+      if (updated) {
+        setRows((prev) => prev.map((r) => (r.row_key === row.row_key ? updated : r)));
+      }
+      setEditingKey(null);
+      setDraft(null);
+      onFeedback({
+        type: "success",
+        text: `Updated ${row.vendor_name} — ${row.service_name} MDR configuration successfully.`,
+      });
+      await loadMatrix();
     } catch (err: any) {
-      onFeedback({ type: "error", text: err?.response?.data?.detail || "Simulation failed." });
+      onFeedback({ type: "error", text: err?.response?.data?.detail || "Failed to update MDR configuration." });
     } finally {
-      setSimLoading(false);
+      setSavingRow(false);
     }
   };
 
-  const filteredVendorCharges = useMemo(
-    () =>
-      vendorCharges.filter((r) => {
-        if (vVendorFilter && String(r.vendor_ref_id) !== vVendorFilter) return false;
-        if (vServiceFilter && String(r.service_ref_id) !== vServiceFilter) return false;
-        if (vSearch.trim()) {
-          const q = vSearch.toLowerCase();
-          const txt = `${companyName(r.cmp_ref_id)} ${vendorLabel(r.vendor_ref_id)} ${serviceLabel(r.service_ref_id)} ${r.charge_type}`.toLowerCase();
-          if (!txt.includes(q)) return false;
-        }
-        return true;
-      }),
-    [vendorCharges, vVendorFilter, vServiceFilter, vSearch, companyName, vendorLabel, serviceLabel]
-  );
+  // Live inline calculation preview for the active editing row
+  const liveCalc = useMemo(() => {
+    if (!draft) return null;
+    const amt = Math.max(1, parseFloat(sampleAmount || "10000") || 10000);
+    const r = Math.max(0, parseFloat(draft.rate || "0") || 0);
+    const vg = Math.max(0, parseFloat(draft.vgst_rate || "0") || 0);
+    const cm = Math.max(0, parseFloat(draft.cmp_mdr || "0") || 0);
+    const cg = Math.max(0, parseFloat(draft.cgst_rate || "0") || 0);
 
-  const filteredCompanyCharges = useMemo(
-    () =>
-      companyCharges.filter((r) => {
-        if (cCompanyFilter && String(r.cmp_ref_id) !== cCompanyFilter) return false;
-        if (cServiceFilter && String(r.service_ref_id) !== cServiceFilter) return false;
-        return true;
-      }),
-    [companyCharges, cCompanyFilter, cServiceFilter]
-  );
+    const vBase = draft.charge_type === "PERCENTAGE" ? round2((amt * r) / 100) : round2(r);
+    const vgst = round2((vBase * vg) / 100);
+    const vtotal = round2(vBase + vgst);
 
-  const filteredN4yCharges = useMemo(
-    () =>
-      n4yCharges.filter((r) => {
-        if (nVendorFilter && String(r.vendor_ref_id) !== nVendorFilter) return false;
-        if (nServiceFilter && String(r.service_ref_id) !== nServiceFilter) return false;
-        if (nSearch.trim()) {
-          const q = nSearch.toLowerCase();
-          const txt = `${companyName(r.cmp_ref_id)} ${vendorLabel(r.vendor_ref_id)} ${serviceLabel(r.service_ref_id)} ${r.charge_type}`.toLowerCase();
-          if (!txt.includes(q)) return false;
-        }
-        return true;
-      }),
-    [n4yCharges, nVendorFilter, nServiceFilter, nSearch, companyName, vendorLabel, serviceLabel]
-  );
+    const cBase = draft.charge_type === "PERCENTAGE" ? round2((amt * cm) / 100) : round2(cm);
+    const cgst = round2((cBase * cg) / 100);
+    const ctotal = round2(cBase + cgst);
 
-  const renderRate = (r: any) => {
-    if (r.charge_type === "PERCENT_PLUS_FIXED") {
-      return `${Number(r.charge_value || 0).toFixed(2)}% + ${fmtCurrency(r.fixed_charge)}`;
-    }
-    if (r.charge_type === "PERCENTAGE" || r.charge_type === "PERCENT_ONLY") {
-      return `${Number(r.charge_value || 0).toFixed(2)}%`;
-    }
-    return fmtCurrency(r.charge_value || r.fixed_charge);
-  };
+    return { vgst, vtotal, cgst, ctotal };
+  }, [draft, sampleAmount]);
+
+  const pagedRows = useMemo(
+    () => rows.slice(page * rowsPerPage, page * rowsPerPage + rowsPerPage),
+    [rows, page, rowsPerPage]
+  );
 
   return (
-    <Stack spacing={3} sx={{ p: 3 }}>
-      {/* SECTION A: Credit Card Service Configuration */}
-      <Card variant="outlined">
-        <CardContent>
-          <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}>
-            <Box>
-              <Typography variant="subtitle1" fontWeight={700}>
-                A. Credit Card Service Configuration
-              </Typography>
-              <Typography variant="caption" color="text.secondary">
-                Dynamic vendor routing and Credit Card Bill Payment service status.
-              </Typography>
-            </Box>
-            <Chip
-              size="small"
-              label={serviceEnabled ? "SERVICE ACTIVE" : "SERVICE DISABLED"}
-              color={serviceEnabled ? "success" : "default"}
+    <Box sx={{ p: 3 }}>
+      {/* Compact Credit Card Service & Active Vendor Bar */}
+      <Paper variant="outlined" sx={{ p: 2, mb: 2.5, borderRadius: 2 }}>
+        <Grid container spacing={2} alignItems="center">
+          <Grid size={{ xs: 12, md: 3 }}>
+            <FormControlLabel
+              control={<Switch checked={serviceEnabled} onChange={(e) => setServiceEnabled(e.target.checked)} />}
+              label="Enable CC Bill Pay"
             />
-          </Stack>
-
-          <Grid container spacing={2} alignItems="center">
-            <Grid size={{ xs: 12, md: 3 }}>
-              <FormControlLabel
-                control={<Switch checked={serviceEnabled} onChange={(e) => setServiceEnabled(e.target.checked)} />}
-                label="Enable Credit Card Bill Payment"
-              />
-            </Grid>
-            <Grid size={{ xs: 12, md: 4 }}>
-              <TextField
-                select
-                fullWidth
-                size="small"
-                label="Active BBPS Vendor"
-                value={activeVendorCode}
-                onChange={(e) => handleActiveVendorChange(e.target.value)}
-              >
-                <MenuItem value="">Auto-select highest priority active vendor</MenuItem>
-                {dynamicVendors.map((v) => (
-                  <MenuItem key={v.vendor_code} value={v.vendor_code}>
-                    {v.vendor_name} ({v.vendor_code}) {v.is_active ? "" : "[Disabled]"}
-                  </MenuItem>
-                ))}
-              </TextField>
-            </Grid>
-            <Grid size={{ xs: 12, md: 3 }}>
-              <TextField
-                select
-                fullWidth
-                size="small"
-                label="Charge Calculation Method"
-                value={calcMethod}
-                onChange={(e) => setCalcMethod(e.target.value)}
-              >
-                <MenuItem value="PERCENT_PLUS_FIXED">MDR % + Fixed Charge</MenuItem>
-                <MenuItem value="PERCENT_ONLY">MDR % Only</MenuItem>
-                <MenuItem value="FIXED_ONLY">Fixed Charge Only</MenuItem>
-              </TextField>
-            </Grid>
-            <Grid size={{ xs: 12, md: 2 }}>
-              <Button
-                fullWidth
-                variant="contained"
-                disabled={savingConfig}
-                startIcon={<SaveRoundedIcon />}
-                onClick={() =>
-                  setConfirmState({
-                    title: "Confirm Service Configuration",
-                    message: "Save Credit Card Bill Payment service & active BBPS vendor routing changes?",
-                    action: onSaveServiceConfig,
-                  })
-                }
-              >
-                {savingConfig ? "Saving..." : "Save"}
-              </Button>
-            </Grid>
           </Grid>
-        </CardContent>
-      </Card>
-
-      {/* SECTION B: Vendor MDR Configuration */}
-      <Card variant="outlined">
-        <CardContent>
-          <Stack direction={{ xs: "column", sm: "row" }} justifyContent="space-between" alignItems={{ sm: "center" }} spacing={1.5} sx={{ mb: 2 }}>
-            <Box>
-              <Typography variant="subtitle1" fontWeight={700}>
-                B. Vendor MDR Configuration (Internal Vendor Cost Only)
-              </Typography>
-              <Typography variant="caption" color="text.secondary">
-                Exclusive to vendor cost, reconciliation, audit, and profitability. NEVER debited from retailers.
-              </Typography>
-            </Box>
-            <Stack direction="row" spacing={1}>
-              <Button size="small" variant="outlined" startIcon={<HistoryRoundedIcon />} onClick={() => setHistoryScope("VENDOR")}>
-                History
-              </Button>
-              <Button size="small" variant="contained" startIcon={<AddRoundedIcon />} onClick={() => openAddModal("VENDOR")}>
-                Add Vendor MDR
-              </Button>
-            </Stack>
-          </Stack>
-
-          <Grid container spacing={1.5} sx={{ mb: 2 }}>
-            <Grid size={{ xs: 12, sm: 4 }}>
-              <TextField fullWidth size="small" label="Search Vendor / Company / Service" value={vSearch} onChange={(e) => setVSearch(e.target.value)} />
-            </Grid>
-            <Grid size={{ xs: 12, sm: 4 }}>
-              <TextField select fullWidth size="small" label="Filter by Vendor" value={vVendorFilter} onChange={(e) => setVVendorFilter(e.target.value)}>
-                <MenuItem value="">All Vendors</MenuItem>
-                {dynamicVendors.map((v) => (
-                  <MenuItem key={v.vendor_ref_id} value={String(v.vendor_ref_id)}>
-                    {v.vendor_name} ({v.vendor_code})
-                  </MenuItem>
-                ))}
-              </TextField>
-            </Grid>
-            <Grid size={{ xs: 12, sm: 4 }}>
-              <TextField select fullWidth size="small" label="Filter by Service" value={vServiceFilter} onChange={(e) => setVServiceFilter(e.target.value)}>
-                <MenuItem value="">All Services</MenuItem>
-                {services.map((s) => (
-                  <MenuItem key={s.service_ref_id} value={String(s.service_ref_id)}>
-                    {s.service_name}
-                  </MenuItem>
-                ))}
-              </TextField>
-            </Grid>
+          <Grid size={{ xs: 12, md: 4 }}>
+            <TextField
+              select
+              fullWidth
+              size="small"
+              label="Active BBPS Vendor"
+              value={activeVendorCode}
+              onChange={(e) => handleActiveVendorChange(e.target.value)}
+            >
+              <MenuItem value="">Auto-select highest priority active vendor</MenuItem>
+              {dynamicVendors.map((v) => (
+                <MenuItem key={v.vendor_code} value={v.vendor_code}>
+                  {v.vendor_name} ({v.vendor_code}) {v.is_active ? "" : "[Disabled]"}
+                </MenuItem>
+              ))}
+            </TextField>
           </Grid>
-
-          <TableContainer component={Paper} variant="outlined">
-            <Table size="small">
-              <TableHead>
-                <TableRow>
-                  <TableCell>Company</TableCell>
-                  <TableCell>Vendor</TableCell>
-                  <TableCell>Service</TableCell>
-                  <TableCell>Type</TableCell>
-                  <TableCell align="right">Rate / Fixed</TableCell>
-                  <TableCell>GST</TableCell>
-                  <TableCell>Status</TableCell>
-                  <TableCell align="right">Actions</TableCell>
-                </TableRow>
-              </TableHead>
-              <TableBody>
-                {loading ? (
-                  <TableRow><TableCell colSpan={8} align="center"><CircularProgress size={20} /></TableCell></TableRow>
-                ) : filteredVendorCharges.length === 0 ? (
-                  <TableRow><TableCell colSpan={8} align="center">No Vendor MDR configurations found.</TableCell></TableRow>
-                ) : (
-                  filteredVendorCharges.map((r) => (
-                    <TableRow key={r.ref_id} hover>
-                      <TableCell>{companyName(r.cmp_ref_id)}</TableCell>
-                      <TableCell sx={{ fontWeight: 600 }}>{vendorLabel(r.vendor_ref_id)}</TableCell>
-                      <TableCell>{serviceLabel(r.service_ref_id)}</TableCell>
-                      <TableCell>{r.charge_type}</TableCell>
-                      <TableCell align="right" sx={{ fontWeight: 600 }}>{renderRate(r)}</TableCell>
-                      <TableCell>{r.gst_applicable ? `${r.gst_rate}%` : "No"}</TableCell>
-                      <TableCell>
-                        <Switch size="small" checked={Boolean(r.is_enabled)} onChange={(e) => requestToggle("VENDOR", r, e.target.checked)} />
-                      </TableCell>
-                      <TableCell align="right">
-                        <Tooltip title="View Details">
-                          <IconButton size="small" onClick={() => setViewItem({ scope: "VENDOR", row: r })}><VisibilityRoundedIcon fontSize="small" /></IconButton>
-                        </Tooltip>
-                        <Tooltip title="Edit">
-                          <IconButton size="small" onClick={() => openEditModal("VENDOR", r)}><EditRoundedIcon fontSize="small" /></IconButton>
-                        </Tooltip>
-                      </TableCell>
-                    </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
-          </TableContainer>
-        </CardContent>
-      </Card>
-
-      {/* SECTION C: Company MDR Configuration */}
-      <Card variant="outlined">
-        <CardContent>
-          <Stack direction={{ xs: "column", sm: "row" }} justifyContent="space-between" alignItems={{ sm: "center" }} spacing={1.5} sx={{ mb: 2 }}>
-            <Box>
-              <Typography variant="subtitle1" fontWeight={700}>
-                C. Company MDR Configuration (Company-Level Reporting)
-              </Typography>
-              <Typography variant="caption" color="text.secondary">
-                Independent company &amp; service commercial configuration. NEVER added to retailer wallet debit.
-              </Typography>
-            </Box>
-            <Stack direction="row" spacing={1}>
-              <Button size="small" variant="outlined" startIcon={<HistoryRoundedIcon />} onClick={() => setHistoryScope("COMPANY")}>
-                History
-              </Button>
-              <Button size="small" variant="contained" startIcon={<AddRoundedIcon />} onClick={() => openAddModal("COMPANY")}>
-                Add Company MDR
-              </Button>
-            </Stack>
-          </Stack>
-
-          <Grid container spacing={1.5} sx={{ mb: 2 }}>
-            <Grid size={{ xs: 12, sm: 6 }}>
-              <TextField select fullWidth size="small" label="Filter by Company" value={cCompanyFilter} onChange={(e) => setCCompanyFilter(e.target.value)}>
-                <MenuItem value="">All Companies</MenuItem>
-                {companies.map((c) => (
-                  <MenuItem key={c.cmp_ref_id} value={String(c.cmp_ref_id)}>{c.company_name}</MenuItem>
-                ))}
-              </TextField>
-            </Grid>
-            <Grid size={{ xs: 12, sm: 6 }}>
-              <TextField select fullWidth size="small" label="Filter by Service" value={cServiceFilter} onChange={(e) => setCServiceFilter(e.target.value)}>
-                <MenuItem value="">All Services</MenuItem>
-                {services.map((s) => (
-                  <MenuItem key={s.service_ref_id} value={String(s.service_ref_id)}>{s.service_name}</MenuItem>
-                ))}
-              </TextField>
-            </Grid>
+          <Grid size={{ xs: 12, md: 3 }}>
+            <TextField
+              select
+              fullWidth
+              size="small"
+              label="Charge Calculation Method"
+              value={calcMethod}
+              onChange={(e) => setCalcMethod(e.target.value)}
+            >
+              <MenuItem value="PERCENT_PLUS_FIXED">MDR % + Fixed Charge</MenuItem>
+              <MenuItem value="PERCENT_ONLY">MDR % Only</MenuItem>
+              <MenuItem value="FIXED_ONLY">Fixed Charge Only</MenuItem>
+            </TextField>
           </Grid>
-
-          <TableContainer component={Paper} variant="outlined">
-            <Table size="small">
-              <TableHead>
-                <TableRow>
-                  <TableCell>Company</TableCell>
-                  <TableCell>Service</TableCell>
-                  <TableCell>Type</TableCell>
-                  <TableCell align="right">Rate / Fixed</TableCell>
-                  <TableCell>GST</TableCell>
-                  <TableCell>Status</TableCell>
-                  <TableCell align="right">Actions</TableCell>
-                </TableRow>
-              </TableHead>
-              <TableBody>
-                {filteredCompanyCharges.length === 0 ? (
-                  <TableRow><TableCell colSpan={7} align="center">No Company MDR configurations found.</TableCell></TableRow>
-                ) : (
-                  filteredCompanyCharges.map((r) => (
-                    <TableRow key={r.ref_id} hover>
-                      <TableCell sx={{ fontWeight: 600 }}>{companyName(r.cmp_ref_id)}</TableCell>
-                      <TableCell>{serviceLabel(r.service_ref_id)}</TableCell>
-                      <TableCell>{r.charge_type}</TableCell>
-                      <TableCell align="right" sx={{ fontWeight: 600 }}>{renderRate(r)}</TableCell>
-                      <TableCell>{r.gst_applicable ? `${r.gst_rate}%` : "No"}</TableCell>
-                      <TableCell>
-                        <Switch size="small" checked={Boolean(r.is_enabled)} onChange={(e) => requestToggle("COMPANY", r, e.target.checked)} />
-                      </TableCell>
-                      <TableCell align="right">
-                        <Tooltip title="View Details">
-                          <IconButton size="small" onClick={() => setViewItem({ scope: "COMPANY", row: r })}><VisibilityRoundedIcon fontSize="small" /></IconButton>
-                        </Tooltip>
-                        <Tooltip title="Edit">
-                          <IconButton size="small" onClick={() => openEditModal("COMPANY", r)}><EditRoundedIcon fontSize="small" /></IconButton>
-                        </Tooltip>
-                      </TableCell>
-                    </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
-          </TableContainer>
-        </CardContent>
-      </Card>
-
-      {/* SECTION D: Near4You Commercial MDR Configuration */}
-      <Card variant="outlined" sx={{ borderColor: "primary.main" }}>
-        <CardContent>
-          <Stack direction={{ xs: "column", sm: "row" }} justifyContent="space-between" alignItems={{ sm: "center" }} spacing={1.5} sx={{ mb: 2 }}>
-            <Box>
-              <Stack direction="row" spacing={1} alignItems="center">
-                <Typography variant="subtitle1" fontWeight={700}>
-                  D. Near4You Commercial MDR Configuration
-                </Typography>
-                <Chip size="small" color="primary" label="Retailer Wallet Debit Source" />
-              </Stack>
-              <Typography variant="caption" color="text.secondary">
-                ONLY commercial charge collected from the retailer (Retailer Debit = Txn Amount + Near4You MDR + GST).
-              </Typography>
-            </Box>
-            <Stack direction="row" spacing={1}>
-              <Button size="small" variant="outlined" startIcon={<HistoryRoundedIcon />} onClick={() => setHistoryScope("N4Y")}>
-                History
-              </Button>
-              <Button size="small" variant="contained" startIcon={<AddRoundedIcon />} onClick={() => openAddModal("N4Y")}>
-                Add Near4You MDR
-              </Button>
-            </Stack>
-          </Stack>
-
-          <Grid container spacing={1.5} sx={{ mb: 2 }}>
-            <Grid size={{ xs: 12, sm: 4 }}>
-              <TextField fullWidth size="small" label="Search Vendor / Company / Service" value={nSearch} onChange={(e) => setNSearch(e.target.value)} />
-            </Grid>
-            <Grid size={{ xs: 12, sm: 4 }}>
-              <TextField select fullWidth size="small" label="Filter by Vendor" value={nVendorFilter} onChange={(e) => setNVendorFilter(e.target.value)}>
-                <MenuItem value="">All Vendors</MenuItem>
-                {dynamicVendors.map((v) => (
-                  <MenuItem key={v.vendor_ref_id} value={String(v.vendor_ref_id)}>
-                    {v.vendor_name} ({v.vendor_code})
-                  </MenuItem>
-                ))}
-              </TextField>
-            </Grid>
-            <Grid size={{ xs: 12, sm: 4 }}>
-              <TextField select fullWidth size="small" label="Filter by Service" value={nServiceFilter} onChange={(e) => setNServiceFilter(e.target.value)}>
-                <MenuItem value="">All Services</MenuItem>
-                {services.map((s) => (
-                  <MenuItem key={s.service_ref_id} value={String(s.service_ref_id)}>{s.service_name}</MenuItem>
-                ))}
-              </TextField>
-            </Grid>
+          <Grid size={{ xs: 12, md: 2 }}>
+            <Button
+              fullWidth
+              variant="contained"
+              disabled={savingConfig}
+              startIcon={<SaveRoundedIcon />}
+              onClick={onSaveServiceConfig}
+            >
+              {savingConfig ? "Saving..." : "Save Service"}
+            </Button>
           </Grid>
+        </Grid>
+      </Paper>
 
-          <TableContainer component={Paper} variant="outlined">
-            <Table size="small">
-              <TableHead>
-                <TableRow>
-                  <TableCell>Company</TableCell>
-                  <TableCell>Vendor</TableCell>
-                  <TableCell>Service</TableCell>
-                  <TableCell>Type</TableCell>
-                  <TableCell align="right">Rate / Fixed</TableCell>
-                  <TableCell>GST</TableCell>
-                  <TableCell>Status</TableCell>
-                  <TableCell align="right">Actions</TableCell>
-                </TableRow>
-              </TableHead>
-              <TableBody>
-                {filteredN4yCharges.length === 0 ? (
-                  <TableRow><TableCell colSpan={8} align="center">No Near4You Commercial MDR configurations found.</TableCell></TableRow>
-                ) : (
-                  filteredN4yCharges.map((r) => (
-                    <TableRow key={r.ref_id} hover>
-                      <TableCell>{companyName(r.cmp_ref_id)}</TableCell>
-                      <TableCell sx={{ fontWeight: 600 }}>{vendorLabel(r.vendor_ref_id)}</TableCell>
-                      <TableCell>{serviceLabel(r.service_ref_id)}</TableCell>
-                      <TableCell>{r.charge_type}</TableCell>
-                      <TableCell align="right" sx={{ fontWeight: 700, color: "primary.main" }}>{renderRate(r)}</TableCell>
-                      <TableCell>{r.gst_applicable ? `${r.gst_rate}%` : "No"}</TableCell>
-                      <TableCell>
-                        <Switch size="small" checked={Boolean(r.is_enabled)} onChange={(e) => requestToggle("N4Y", r, e.target.checked)} />
-                      </TableCell>
-                      <TableCell align="right">
-                        <Tooltip title="View Details">
-                          <IconButton size="small" onClick={() => setViewItem({ scope: "N4Y", row: r })}><VisibilityRoundedIcon fontSize="small" /></IconButton>
-                        </Tooltip>
-                        <Tooltip title="Edit">
-                          <IconButton size="small" onClick={() => openEditModal("N4Y", r)}><EditRoundedIcon fontSize="small" /></IconButton>
-                        </Tooltip>
-                      </TableCell>
-                    </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
-          </TableContainer>
-        </CardContent>
-      </Card>
-
-      {/* Live 3-Level MDR & Retailer Debit Simulator */}
-      <Card variant="outlined">
-        <CardContent>
-          <Typography variant="subtitle1" fontWeight={700} gutterBottom>
-            Live 3-Level MDR &amp; Retailer Debit Simulator
-          </Typography>
-          <Grid container spacing={1.5} alignItems="center">
-            <Grid size={{ xs: 12, sm: 3 }}>
-              <TextField select fullWidth size="small" label="Company" value={simCmp} onChange={(e) => setSimCmp(e.target.value)}>
-                {companies.map((c) => <MenuItem key={c.cmp_ref_id} value={String(c.cmp_ref_id)}>{c.company_name}</MenuItem>)}
-              </TextField>
-            </Grid>
-            <Grid size={{ xs: 12, sm: 3 }}>
-              <TextField select fullWidth size="small" label="Vendor" value={simVendor} onChange={(e) => setSimVendor(e.target.value)}>
-                {dynamicVendors.map((v) => <MenuItem key={v.vendor_ref_id} value={String(v.vendor_ref_id)}>{v.vendor_name}</MenuItem>)}
-              </TextField>
-            </Grid>
-            <Grid size={{ xs: 12, sm: 2.5 }}>
-              <TextField select fullWidth size="small" label="Service" value={simService} onChange={(e) => setSimService(e.target.value)}>
-                {services.map((s) => <MenuItem key={s.service_ref_id} value={String(s.service_ref_id)}>{s.service_name}</MenuItem>)}
-              </TextField>
-            </Grid>
-            <Grid size={{ xs: 12, sm: 2 }}>
-              <TextField fullWidth size="small" type="number" label="Txn Amount" value={simAmount} onChange={(e) => setSimAmount(e.target.value)} />
-            </Grid>
-            <Grid size={{ xs: 12, sm: 1.5 }}>
-              <Button fullWidth variant="contained" onClick={handleSimulate} disabled={simLoading} startIcon={<CalculateRoundedIcon />}>
-                Calc
-              </Button>
-            </Grid>
-          </Grid>
-
-          {simResult && (
-            <Grid container spacing={1.5} sx={{ mt: 2 }}>
-              <Grid size={{ xs: 6, sm: 2 }}><Paper variant="outlined" sx={{ p: 1.5 }}><Typography variant="caption">Txn Amount</Typography><Typography fontWeight={700}>{fmtCurrency(simResult.txn_amount)}</Typography></Paper></Grid>
-              <Grid size={{ xs: 6, sm: 2 }}><Paper variant="outlined" sx={{ p: 1.5 }}><Typography variant="caption">Vendor MDR (Internal)</Typography><Typography fontWeight={700}>{fmtCurrency(simResult.vendor_mdr_amount)}</Typography></Paper></Grid>
-              <Grid size={{ xs: 6, sm: 2 }}><Paper variant="outlined" sx={{ p: 1.5 }}><Typography variant="caption">Company MDR (Internal)</Typography><Typography fontWeight={700}>{fmtCurrency(simResult.company_mdr_amount)}</Typography></Paper></Grid>
-              <Grid size={{ xs: 6, sm: 2 }}><Paper variant="outlined" sx={{ p: 1.5 }}><Typography variant="caption">Near4You MDR</Typography><Typography fontWeight={700} color="primary.main">{fmtCurrency(simResult.n4y_mdr_amount)}</Typography></Paper></Grid>
-              <Grid size={{ xs: 6, sm: 2 }}><Paper variant="outlined" sx={{ p: 1.5 }}><Typography variant="caption">Near4You GST</Typography><Typography fontWeight={700}>{fmtCurrency(simResult.n4y_gst_amount)}</Typography></Paper></Grid>
-              <Grid size={{ xs: 6, sm: 2 }}><Paper variant="outlined" sx={{ p: 1.5, bgcolor: "rgba(162,10,58,0.06)" }}><Typography variant="caption">Final Retailer Debit</Typography><Typography fontWeight={800} color="primary.main">{fmtCurrency(simResult.retailer_debit_amount)}</Typography></Paper></Grid>
-            </Grid>
-          )}
-        </CardContent>
-      </Card>
-
-      {/* Add / Edit MDR Modal */}
-      <Dialog open={editOpen} onClose={() => setEditOpen(false)} maxWidth="sm" fullWidth>
-        <DialogTitle>{editingId ? `Edit ${editScope} MDR #${editingId}` : `Add ${editScope} MDR Configuration`}</DialogTitle>
-        <Box component="form" onSubmit={handleSaveMdrClick}>
-          <DialogContent dividers>
-            <Stack spacing={2}>
-              <TextField select fullWidth size="small" required label="Company" value={formCmp} onChange={(e) => setFormCmp(e.target.value)} disabled={Boolean(editingId)}>
-                {companies.map((c) => <MenuItem key={c.cmp_ref_id} value={String(c.cmp_ref_id)}>{c.company_name}</MenuItem>)}
-              </TextField>
-              {editScope !== "COMPANY" && (
-                <TextField select fullWidth size="small" required label="BBPS Vendor" value={formVendor} onChange={(e) => setFormVendor(e.target.value)} disabled={Boolean(editingId)}>
-                  {dynamicVendors.map((v) => <MenuItem key={v.vendor_ref_id} value={String(v.vendor_ref_id)}>{v.vendor_name} ({v.vendor_code})</MenuItem>)}
-                </TextField>
-              )}
-              <TextField select fullWidth size="small" required label="Service" value={formService} onChange={(e) => setFormService(e.target.value)} disabled={Boolean(editingId)}>
-                {services.map((s) => <MenuItem key={s.service_ref_id} value={String(s.service_ref_id)}>{s.service_name} ({s.service_code})</MenuItem>)}
-              </TextField>
-              <TextField select fullWidth size="small" label="Charge Calculation Method" value={formType} onChange={(e) => setFormType(e.target.value)}>
-                <MenuItem value="FIXED">Fixed Charge Only</MenuItem>
-                <MenuItem value="PERCENTAGE">MDR Percentage Only</MenuItem>
-                <MenuItem value="PERCENT_PLUS_FIXED">MDR Percentage + Fixed Charge</MenuItem>
-              </TextField>
-              <Grid container spacing={1.5}>
-                <Grid size={{ xs: 6 }}>
-                  <TextField fullWidth size="small" type="number" label={formType === "FIXED" ? "Fixed Charge Value (INR)" : "MDR Percentage (%)"} value={formValue} onChange={(e) => setFormValue(e.target.value)} inputProps={{ min: 0, step: "0.01" }} />
-                </Grid>
-                <Grid size={{ xs: 6 }}>
-                  <TextField fullWidth size="small" type="number" label="Fixed Charge (INR)" value={formFixed} onChange={(e) => setFormFixed(e.target.value)} inputProps={{ min: 0, step: "0.01" }} disabled={formType === "FIXED" || formType === "PERCENTAGE"} />
-                </Grid>
-                <Grid size={{ xs: 6 }}>
-                  <TextField fullWidth size="small" type="number" label="Minimum Charge (optional)" value={formMin} onChange={(e) => setFormMin(e.target.value)} inputProps={{ min: 0, step: "0.01" }} />
-                </Grid>
-                <Grid size={{ xs: 6 }}>
-                  <TextField fullWidth size="small" type="number" label="Maximum Charge (optional)" value={formMax} onChange={(e) => setFormMax(e.target.value)} inputProps={{ min: 0, step: "0.01" }} />
-                </Grid>
-                <Grid size={{ xs: 6 }}>
-                  <FormControlLabel control={<Switch checked={formGstApp} onChange={(e) => setFormGstApp(e.target.checked)} />} label="GST Applicable" />
-                </Grid>
-                <Grid size={{ xs: 6 }}>
-                  <TextField fullWidth size="small" type="number" label="GST Rate (%)" value={formGstRate} onChange={(e) => setFormGstRate(e.target.value)} inputProps={{ min: 0, max: 100, step: "0.01" }} disabled={!formGstApp} />
-                </Grid>
-                <Grid size={{ xs: 6 }}>
-                  <TextField fullWidth size="small" type="date" label="Effective From" InputLabelProps={{ shrink: true }} value={formEffFrom} onChange={(e) => setFormEffFrom(e.target.value)} />
-                </Grid>
-                <Grid size={{ xs: 6 }}>
-                  <TextField fullWidth size="small" type="date" label="Effective To" InputLabelProps={{ shrink: true }} value={formEffTo} onChange={(e) => setFormEffTo(e.target.value)} />
-                </Grid>
-              </Grid>
-              <FormControlLabel control={<Switch checked={formEnabled} onChange={(e) => setFormEnabled(e.target.checked)} />} label="Configuration Enabled" />
-              <TextField fullWidth size="small" label="Notes" value={formNotes} onChange={(e) => setFormNotes(e.target.value)} />
-            </Stack>
-          </DialogContent>
-          <DialogActions>
-            <Button onClick={() => setEditOpen(false)}>Cancel</Button>
-            <Button type="submit" variant="contained" disabled={submitting}>{submitting ? "Saving..." : editingId ? "Update" : "Save"}</Button>
-          </DialogActions>
-        </Box>
-      </Dialog>
-
-      {/* View Details Modal */}
-      <Dialog open={Boolean(viewItem)} onClose={() => setViewItem(null)} maxWidth="sm" fullWidth>
-        <DialogTitle>{viewItem?.scope} MDR Configuration #{viewItem?.row?.ref_id}</DialogTitle>
-        <DialogContent dividers>
-          {viewItem && (
-            <Stack spacing={1}>
-              <Stack direction="row" justifyContent="space-between"><Typography>Company</Typography><Typography fontWeight={600}>{companyName(viewItem.row.cmp_ref_id)}</Typography></Stack>
-              {viewItem.row.vendor_ref_id && <Stack direction="row" justifyContent="space-between"><Typography>Vendor</Typography><Typography fontWeight={600}>{vendorLabel(viewItem.row.vendor_ref_id)}</Typography></Stack>}
-              <Stack direction="row" justifyContent="space-between"><Typography>Service</Typography><Typography fontWeight={600}>{serviceLabel(viewItem.row.service_ref_id)}</Typography></Stack>
-              <Stack direction="row" justifyContent="space-between"><Typography>Calculation Method</Typography><Typography>{viewItem.row.charge_type}</Typography></Stack>
-              <Stack direction="row" justifyContent="space-between"><Typography>Rate / Value</Typography><Typography fontWeight={700}>{renderRate(viewItem.row)}</Typography></Stack>
-              <Stack direction="row" justifyContent="space-between"><Typography>Min / Max</Typography><Typography>{viewItem.row.min_charge ?? "-"} / {viewItem.row.max_charge ?? "-"}</Typography></Stack>
-              <Stack direction="row" justifyContent="space-between"><Typography>GST</Typography><Typography>{viewItem.row.gst_applicable ? `${viewItem.row.gst_rate}%` : "Not Applicable"}</Typography></Stack>
-              <Stack direction="row" justifyContent="space-between"><Typography>Effective</Typography><Typography>{fmtDateInput(viewItem.row.effective_from) || "Immediate"} → {fmtDateInput(viewItem.row.effective_to) || "Open"}</Typography></Stack>
-              <Divider />
-              <Stack direction="row" justifyContent="space-between"><Typography>Updated By</Typography><Typography>{viewItem.row.updated_by || viewItem.row.created_by || "-"}</Typography></Stack>
-              <Stack direction="row" justifyContent="space-between"><Typography>Notes</Typography><Typography>{viewItem.row.notes || "-"}</Typography></Stack>
-            </Stack>
-          )}
-        </DialogContent>
-        <DialogActions><Button onClick={() => setViewItem(null)}>Close</Button></DialogActions>
-      </Dialog>
-
-      {/* Configuration History Modal */}
-      <Dialog open={Boolean(historyScope)} onClose={() => setHistoryScope(null)} maxWidth="md" fullWidth>
-        <DialogTitle>{historyScope} MDR Configuration History</DialogTitle>
-        <DialogContent dividers>
-          <Table size="small">
-            <TableHead>
-              <TableRow>
-                <TableCell>Action</TableCell>
-                <TableCell>Config #</TableCell>
-                <TableCell>Actor</TableCell>
-                <TableCell>Timestamp</TableCell>
-                <TableCell>New Values</TableCell>
-              </TableRow>
-            </TableHead>
-            <TableBody>
-              {historyItems
-                .filter((h) => !historyScope || h.charge_scope === historyScope)
-                .map((h) => (
-                  <TableRow key={h.ref_id}>
-                    <TableCell><Chip size="small" label={h.action} /></TableCell>
-                    <TableCell>#{h.config_ref_id}</TableCell>
-                    <TableCell>{h.actor_email || "-"}</TableCell>
-                    <TableCell sx={{ fontSize: 12 }}>{h.created_at ? new Date(h.created_at).toLocaleString() : "-"}</TableCell>
-                    <TableCell sx={{ fontSize: 12 }}>
-                      {h.new_snapshot ? `${h.new_snapshot.charge_type} (${h.new_snapshot.charge_value}${h.new_snapshot.fixed_charge ? ` + ₹${h.new_snapshot.fixed_charge}` : ""}) | Enabled: ${h.new_snapshot.is_enabled}` : "-"}
-                    </TableCell>
-                  </TableRow>
-                ))}
-            </TableBody>
-          </Table>
-        </DialogContent>
-        <DialogActions><Button onClick={() => setHistoryScope(null)}>Close</Button></DialogActions>
-      </Dialog>
-
-      {/* Confirmation Dialog */}
-      <Dialog open={Boolean(confirmState)} onClose={() => setConfirmState(null)} maxWidth="xs" fullWidth>
-        <DialogTitle>{confirmState?.title}</DialogTitle>
-        <DialogContent>
-          <Alert severity="warning" sx={{ mt: 1 }}>{confirmState?.message}</Alert>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setConfirmState(null)}>Cancel</Button>
-          <Button
-            variant="contained"
-            onClick={async () => {
-              const fn = confirmState?.action;
-              setConfirmState(null);
-              if (fn) await fn();
+      {/* Search & Filters */}
+      <Grid container spacing={1.5} alignItems="center" sx={{ mb: 2 }}>
+        <Grid size={{ xs: 12, sm: 3 }}>
+          <TextField
+            fullWidth
+            size="small"
+            label="Search Vendor / Service"
+            value={search}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(0);
+            }}
+          />
+        </Grid>
+        <Grid size={{ xs: 12, sm: 2.5 }}>
+          <TextField
+            select
+            fullWidth
+            size="small"
+            label="Vendor"
+            value={vendorFilter}
+            onChange={(e) => {
+              setVendorFilter(e.target.value);
+              setPage(0);
             }}
           >
-            Confirm
+            <MenuItem value="">All Vendors</MenuItem>
+            {dynamicVendors.map((v) => (
+              <MenuItem key={v.vendor_ref_id} value={String(v.vendor_ref_id)}>
+                {v.vendor_name} ({v.vendor_code})
+              </MenuItem>
+            ))}
+          </TextField>
+        </Grid>
+        <Grid size={{ xs: 12, sm: 2.5 }}>
+          <TextField
+            select
+            fullWidth
+            size="small"
+            label="Service"
+            value={serviceFilter}
+            onChange={(e) => {
+              setServiceFilter(e.target.value);
+              setPage(0);
+            }}
+          >
+            <MenuItem value="">CC-Bill-Pay (Default)</MenuItem>
+            {services.map((s) => (
+              <MenuItem key={s.service_ref_id} value={String(s.service_ref_id)}>
+                {s.service_code === "CC_BILL_PAY" ? "CC-Bill-Pay" : s.service_name}
+              </MenuItem>
+            ))}
+          </TextField>
+        </Grid>
+        <Grid size={{ xs: 6, sm: 2 }}>
+          <TextField
+            fullWidth
+            size="small"
+            type="number"
+            label="Calc Txn Amt (₹)"
+            value={sampleAmount}
+            onChange={(e) => setSampleAmount(e.target.value)}
+            inputProps={{ min: 1, step: "100" }}
+          />
+        </Grid>
+        <Grid size={{ xs: 6, sm: 2 }}>
+          <Button
+            fullWidth
+            variant="outlined"
+            startIcon={<HistoryRoundedIcon />}
+            onClick={() => setShowHistory((p) => !p)}
+          >
+            {showHistory ? "Hide History" : "Audit History"}
           </Button>
-        </DialogActions>
-      </Dialog>
-    </Stack>
+        </Grid>
+      </Grid>
+
+      {/* Mandatory Single Table Format */}
+      <TableContainer component={Paper} variant="outlined" sx={{ overflowX: "auto" }}>
+        <Table size="small" sx={{ minWidth: 1080 }}>
+          <TableHead>
+            <TableRow sx={{ bgcolor: "#F8FAFC" }}>
+              <TableCell sx={{ fontWeight: 700 }}>Vendor</TableCell>
+              <TableCell sx={{ fontWeight: 700 }}>Service</TableCell>
+              <TableCell sx={{ fontWeight: 700 }}>Type</TableCell>
+              <TableCell sx={{ fontWeight: 700 }} align="right">Rate</TableCell>
+              <TableCell sx={{ fontWeight: 700 }} align="right">VGST</TableCell>
+              <TableCell sx={{ fontWeight: 700 }} align="right">Vtotal</TableCell>
+              <TableCell sx={{ fontWeight: 700 }} align="right">CMP MDR</TableCell>
+              <TableCell sx={{ fontWeight: 700 }} align="right">CGST</TableCell>
+              <TableCell sx={{ fontWeight: 700 }} align="right">Ctotal</TableCell>
+              <TableCell sx={{ fontWeight: 700 }}>Status</TableCell>
+              <TableCell sx={{ fontWeight: 700 }} align="right">Actions</TableCell>
+            </TableRow>
+          </TableHead>
+          <TableBody>
+            {loading ? (
+              <TableRow>
+                <TableCell colSpan={11} align="center" sx={{ py: 4 }}>
+                  <CircularProgress size={24} />
+                </TableCell>
+              </TableRow>
+            ) : pagedRows.length === 0 ? (
+              <TableRow>
+                <TableCell colSpan={11} align="center" sx={{ py: 4 }}>
+                  No MDR configurations found.
+                </TableCell>
+              </TableRow>
+            ) : (
+              pagedRows.map((row) => {
+                const isEditing = editingKey === row.row_key && draft !== null;
+                return (
+                  <TableRow key={row.row_key} hover selected={isEditing}>
+                    <TableCell sx={{ fontWeight: 600 }}>
+                      {row.vendor_name}
+                      <Typography variant="caption" display="block" color="text.secondary">
+                        {row.vendor_code}
+                      </Typography>
+                    </TableCell>
+                    <TableCell>{row.service_name}</TableCell>
+
+                    {/* Type */}
+                    <TableCell>
+                      {isEditing ? (
+                        <TextField
+                          select
+                          size="small"
+                          value={draft.charge_type}
+                          onChange={(e) =>
+                            setDraft({ ...draft, charge_type: e.target.value as "FIXED" | "PERCENTAGE" })
+                          }
+                          sx={{ minWidth: 115 }}
+                        >
+                          <MenuItem value="FIXED">Fixed</MenuItem>
+                          <MenuItem value="PERCENTAGE">Percentage</MenuItem>
+                        </TextField>
+                      ) : row.charge_type === "PERCENTAGE" ? (
+                        "Percentage"
+                      ) : (
+                        "Fixed"
+                      )}
+                    </TableCell>
+
+                    {/* Rate (Vendor MDR) */}
+                    <TableCell align="right">
+                      {isEditing ? (
+                        <TextField
+                          size="small"
+                          type="number"
+                          value={draft.rate}
+                          onChange={(e) => setDraft({ ...draft, rate: e.target.value })}
+                          inputProps={{ min: 0, step: "0.01" }}
+                          sx={{ width: 90 }}
+                        />
+                      ) : row.charge_type === "PERCENTAGE" ? (
+                        `${Number(row.rate || 0).toFixed(2)}%`
+                      ) : (
+                        fmtCurrency(row.rate)
+                      )}
+                    </TableCell>
+
+                    {/* VGST */}
+                    <TableCell align="right">
+                      {isEditing ? (
+                        <Stack spacing={0.5} alignItems="flex-end">
+                          <TextField
+                            size="small"
+                            type="number"
+                            label="%"
+                            value={draft.vgst_rate}
+                            onChange={(e) => setDraft({ ...draft, vgst_rate: e.target.value })}
+                            inputProps={{ min: 0, max: 100, step: "0.01" }}
+                            sx={{ width: 80 }}
+                          />
+                          <Typography variant="caption" color="text.secondary">
+                            {fmtCurrency(liveCalc?.vgst)}
+                          </Typography>
+                        </Stack>
+                      ) : (
+                        <>
+                          {fmtCurrency(row.vgst)}
+                          <Typography variant="caption" display="block" color="text.secondary">
+                            ({Number(row.vgst_rate || 0).toFixed(2)}%)
+                          </Typography>
+                        </>
+                      )}
+                    </TableCell>
+
+                    {/* Vtotal */}
+                    <TableCell align="right" sx={{ fontWeight: 700 }}>
+                      {isEditing ? fmtCurrency(liveCalc?.vtotal) : fmtCurrency(row.vtotal)}
+                    </TableCell>
+
+                    {/* CMP MDR */}
+                    <TableCell align="right">
+                      {isEditing ? (
+                        <TextField
+                          size="small"
+                          type="number"
+                          value={draft.cmp_mdr}
+                          onChange={(e) => setDraft({ ...draft, cmp_mdr: e.target.value })}
+                          inputProps={{ min: 0, step: "0.01" }}
+                          sx={{ width: 90 }}
+                        />
+                      ) : row.charge_type === "PERCENTAGE" ? (
+                        `${Number(row.cmp_mdr || 0).toFixed(2)}%`
+                      ) : (
+                        fmtCurrency(row.cmp_mdr)
+                      )}
+                    </TableCell>
+
+                    {/* CGST */}
+                    <TableCell align="right">
+                      {isEditing ? (
+                        <Stack spacing={0.5} alignItems="flex-end">
+                          <TextField
+                            size="small"
+                            type="number"
+                            label="%"
+                            value={draft.cgst_rate}
+                            onChange={(e) => setDraft({ ...draft, cgst_rate: e.target.value })}
+                            inputProps={{ min: 0, max: 100, step: "0.01" }}
+                            sx={{ width: 80 }}
+                          />
+                          <Typography variant="caption" color="text.secondary">
+                            {fmtCurrency(liveCalc?.cgst)}
+                          </Typography>
+                        </Stack>
+                      ) : (
+                        <>
+                          {fmtCurrency(row.cgst)}
+                          <Typography variant="caption" display="block" color="text.secondary">
+                            ({Number(row.cgst_rate || 0).toFixed(2)}%)
+                          </Typography>
+                        </>
+                      )}
+                    </TableCell>
+
+                    {/* Ctotal */}
+                    <TableCell align="right" sx={{ fontWeight: 700 }}>
+                      {isEditing ? fmtCurrency(liveCalc?.ctotal) : fmtCurrency(row.ctotal)}
+                    </TableCell>
+
+                    {/* Status */}
+                    <TableCell>
+                      {isEditing ? (
+                        <TextField
+                          select
+                          size="small"
+                          value={draft.is_enabled ? "ENABLED" : "DISABLED"}
+                          onChange={(e) => setDraft({ ...draft, is_enabled: e.target.value === "ENABLED" })}
+                          sx={{ minWidth: 105 }}
+                        >
+                          <MenuItem value="ENABLED">Enabled</MenuItem>
+                          <MenuItem value="DISABLED">Disabled</MenuItem>
+                        </TextField>
+                      ) : (
+                        <Chip
+                          size="small"
+                          label={row.is_enabled ? "Enabled" : "Disabled"}
+                          color={row.is_enabled ? "success" : "default"}
+                        />
+                      )}
+                    </TableCell>
+
+                    {/* Actions */}
+                    <TableCell align="right">
+                      {isEditing ? (
+                        <Stack direction="row" spacing={1} justifyContent="flex-end">
+                          <Button
+                            size="small"
+                            variant="contained"
+                            disabled={savingRow}
+                            onClick={() => handleInlineUpdate(row)}
+                          >
+                            {savingRow ? "..." : "Update"}
+                          </Button>
+                          <Button size="small" variant="outlined" color="inherit" disabled={savingRow} onClick={cancelEdit}>
+                            Cancel
+                          </Button>
+                        </Stack>
+                      ) : (
+                        <Button
+                          size="small"
+                          variant="outlined"
+                          disabled={editingKey !== null}
+                          onClick={() => startEdit(row)}
+                        >
+                          Edit
+                        </Button>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                );
+              })
+            )}
+          </TableBody>
+        </Table>
+      </TableContainer>
+
+      <TablePagination
+        component="div"
+        count={rows.length}
+        page={page}
+        onPageChange={(_, p) => setPage(p)}
+        rowsPerPage={rowsPerPage}
+        onRowsPerPageChange={(e) => {
+          setRowsPerPage(parseInt(e.target.value, 10));
+          setPage(0);
+        }}
+        rowsPerPageOptions={[5, 10, 25]}
+      />
+
+      <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>
+        Note: Vendor MDR and Company MDR are internal accounting/reporting values and are never debited from retailer wallets. Retailer wallet debit uses only Transaction Amount + Near4You Commercial Charge + Near4You GST.
+      </Typography>
+
+      {/* Inline Expandable Configuration Audit History */}
+      <Collapse in={showHistory}>
+        <Paper variant="outlined" sx={{ mt: 2.5, p: 2 }}>
+          <Typography variant="subtitle2" fontWeight={700} gutterBottom>
+            MDR Configuration Audit History
+          </Typography>
+          <TableContainer sx={{ overflowX: "auto" }}>
+            <Table size="small">
+              <TableHead>
+                <TableRow>
+                  <TableCell>Scope</TableCell>
+                  <TableCell>Action</TableCell>
+                  <TableCell>Actor</TableCell>
+                  <TableCell>Previous</TableCell>
+                  <TableCell>Updated</TableCell>
+                  <TableCell>Timestamp</TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {historyItems.length === 0 ? (
+                  <TableRow><TableCell colSpan={6} align="center">No history recorded yet.</TableCell></TableRow>
+                ) : (
+                  historyItems.map((h) => (
+                    <TableRow key={h.ref_id}>
+                      <TableCell><Chip size="small" label={h.charge_scope} /></TableCell>
+                      <TableCell>{h.action}</TableCell>
+                      <TableCell>{h.actor_email || "-"}</TableCell>
+                      <TableCell sx={{ fontSize: 12 }}>
+                        {h.previous_snapshot ? `${h.previous_snapshot.charge_type} ${h.previous_snapshot.charge_value} (GST ${h.previous_snapshot.gst_rate}%)` : "-"}
+                      </TableCell>
+                      <TableCell sx={{ fontSize: 12 }}>
+                        {h.new_snapshot ? `${h.new_snapshot.charge_type} ${h.new_snapshot.charge_value} (GST ${h.new_snapshot.gst_rate}%)` : "-"}
+                      </TableCell>
+                      <TableCell sx={{ fontSize: 12 }}>{h.created_at ? new Date(h.created_at).toLocaleString() : "-"}</TableCell>
+                    </TableRow>
+                  ))
+                )}
+              </TableBody>
+            </Table>
+          </TableContainer>
+        </Paper>
+      </Collapse>
+    </Box>
   );
 }
