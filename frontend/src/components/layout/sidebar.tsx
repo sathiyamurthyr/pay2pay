@@ -452,10 +452,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ alwaysExpanded = true }) => {
           baseNav[0];
         if (payinCat) {
           payinCat.items.unshift({
-            label: "Near4You QR Payin",
+            label: "QR Payment Management",
             href: "/admin/qr-payin",
             icon: Zap,
-            badge: "Near4You",
           });
         }
       }
@@ -468,10 +467,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ alwaysExpanded = true }) => {
           baseNav[0];
         if (payinCat) {
           payinCat.items.unshift({
-            label: "Near4You CC BBPS",
+            label: "CC BBPS Management",
             href: "/admin/cc-bill-pay",
             icon: CreditCard,
-            badge: "Near4You",
           });
         }
       }
