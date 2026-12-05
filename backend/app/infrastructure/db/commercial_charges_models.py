@@ -51,8 +51,9 @@ class VendorCommercialChargeModel(Base):
     vendor_ref_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
     service_ref_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
 
-    charge_type: Mapped[str] = mapped_column(String(20), default="FIXED", nullable=False)  # FIXED | PERCENTAGE
+    charge_type: Mapped[str] = mapped_column(String(20), default="FIXED", nullable=False)  # FIXED | PERCENTAGE | PERCENT_PLUS_FIXED
     charge_value: Mapped[float] = mapped_column(Numeric(14, 4), default=0.0, nullable=False)
+    fixed_charge: Mapped[float] = mapped_column(Numeric(14, 4), default=0.0, nullable=False)
     min_charge: Mapped[Optional[float]] = mapped_column(Numeric(14, 2), nullable=True)
     max_charge: Mapped[Optional[float]] = mapped_column(Numeric(14, 2), nullable=True)
 
@@ -91,8 +92,9 @@ class N4yCommercialChargeModel(Base):
     vendor_ref_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
     service_ref_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
 
-    charge_type: Mapped[str] = mapped_column(String(20), default="FIXED", nullable=False)  # FIXED | PERCENTAGE
+    charge_type: Mapped[str] = mapped_column(String(20), default="FIXED", nullable=False)  # FIXED | PERCENTAGE | PERCENT_PLUS_FIXED
     charge_value: Mapped[float] = mapped_column(Numeric(14, 4), default=0.0, nullable=False)
+    fixed_charge: Mapped[float] = mapped_column(Numeric(14, 4), default=0.0, nullable=False)
     min_charge: Mapped[Optional[float]] = mapped_column(Numeric(14, 2), nullable=True)
     max_charge: Mapped[Optional[float]] = mapped_column(Numeric(14, 2), nullable=True)
 
@@ -115,6 +117,45 @@ class N4yCommercialChargeModel(Base):
         return self.n4y_commercial_charges_ref_id
 
 
+class CompanyCommercialChargeModel(Base):
+    """Company-level Commercial MDR Configuration (cmp_ref_id, service_ref_id) — NEVER added to retailer debit."""
+
+    __tablename__ = "company_commercial_charges"
+    __table_args__ = (
+        Index("idx_ccc_scope", "cmp_ref_id", "service_ref_id"),
+        {"extend_existing": True},
+    )
+
+    company_commercial_charges_ref_id: Mapped[int] = mapped_column(PK_BIGINT, primary_key=True, autoincrement=True)
+    public_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), default=uuid.uuid4, unique=True, nullable=False)
+
+    cmp_ref_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    service_ref_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+
+    charge_type: Mapped[str] = mapped_column(String(20), default="FIXED", nullable=False)  # FIXED | PERCENTAGE | PERCENT_PLUS_FIXED
+    charge_value: Mapped[float] = mapped_column(Numeric(14, 4), default=0.0, nullable=False)
+    fixed_charge: Mapped[float] = mapped_column(Numeric(14, 4), default=0.0, nullable=False)
+    min_charge: Mapped[Optional[float]] = mapped_column(Numeric(14, 2), nullable=True)
+    max_charge: Mapped[Optional[float]] = mapped_column(Numeric(14, 2), nullable=True)
+
+    gst_applicable: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    gst_rate: Mapped[float] = mapped_column(Numeric(8, 4), default=0.0, nullable=False)
+
+    effective_from: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    effective_to: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
+    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+    created_by: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    updated_by: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+    @property
+    def ref_id(self) -> int:
+        return self.company_commercial_charges_ref_id
+
+
 class CommercialChargeHistoryModel(Base):
     """Immutable audit log of all Vendor & Near4You commercial configuration changes."""
 
@@ -125,10 +166,10 @@ class CommercialChargeHistoryModel(Base):
     )
 
     commercial_charge_history_ref_id: Mapped[int] = mapped_column(PK_BIGINT, primary_key=True, autoincrement=True)
-    charge_scope: Mapped[str] = mapped_column(String(20), nullable=False)  # VENDOR | N4Y | GST
+    charge_scope: Mapped[str] = mapped_column(String(20), nullable=False)  # VENDOR | COMPANY | N4Y | GST
     config_ref_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     cmp_ref_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
-    vendor_ref_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    vendor_ref_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     service_ref_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     action: Mapped[str] = mapped_column(String(30), nullable=False)  # CREATE | UPDATE | TOGGLE | SEED
     actor_email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
@@ -160,12 +201,15 @@ class CommercialTransactionSnapshotModel(Base):
     txn_amount: Mapped[float] = mapped_column(Numeric(18, 2), nullable=False)
     vendor_commercial_charge: Mapped[float] = mapped_column(Numeric(14, 2), default=0.0, nullable=False)
     vendor_gst_internal: Mapped[float] = mapped_column(Numeric(14, 2), default=0.0, nullable=False)
+    company_commercial_charge: Mapped[float] = mapped_column(Numeric(14, 2), default=0.0, nullable=False)
+    company_gst_internal: Mapped[float] = mapped_column(Numeric(14, 2), default=0.0, nullable=False)
     n4y_commercial_charge: Mapped[float] = mapped_column(Numeric(14, 2), default=0.0, nullable=False)
     n4y_gst_amount: Mapped[float] = mapped_column(Numeric(14, 2), default=0.0, nullable=False)
     retailer_debit_amount: Mapped[float] = mapped_column(Numeric(18, 2), nullable=False)
     gross_commercial_margin: Mapped[float] = mapped_column(Numeric(14, 2), default=0.0, nullable=False)
 
     vendor_charge_config_ref_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    company_charge_config_ref_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     n4y_charge_config_ref_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
 
     txn_status: Mapped[str] = mapped_column(String(30), default="FETCHED", nullable=False, index=True)

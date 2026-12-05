@@ -40,6 +40,7 @@ from app.infrastructure.db.bbps_models import (
 from app.infrastructure.db.commercial_charges_models import (
     CommercialChargeHistoryModel,
     CommercialTransactionSnapshotModel,
+    CompanyCommercialChargeModel,
     N4yCommercialChargeModel,
     VendorCommercialChargeModel,
 )
@@ -81,6 +82,7 @@ async def bbps_unified_db(monkeypatch):
         BbpsReversalHistoryModel.__table__,
         BbpsTransactionAuditLogModel.__table__,
         VendorCommercialChargeModel.__table__,
+        CompanyCommercialChargeModel.__table__,
         N4yCommercialChargeModel.__table__,
         CommercialChargeHistoryModel.__table__,
         CommercialTransactionSnapshotModel.__table__,

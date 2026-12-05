@@ -56,6 +56,7 @@ from app.infrastructure.db.bbps_models import (
 from app.infrastructure.db.commercial_charges_models import (
     CommercialChargeHistoryModel,
     CommercialTransactionSnapshotModel,
+    CompanyCommercialChargeModel,
     N4yCommercialChargeModel,
     VendorCommercialChargeModel,
 )
@@ -97,6 +98,7 @@ async def commercial_db(monkeypatch):
         BbpsReversalHistoryModel.__table__,
         BbpsTransactionAuditLogModel.__table__,
         VendorCommercialChargeModel.__table__,
+        CompanyCommercialChargeModel.__table__,
         N4yCommercialChargeModel.__table__,
         CommercialChargeHistoryModel.__table__,
         CommercialTransactionSnapshotModel.__table__,
@@ -264,11 +266,24 @@ async def test_commercial_engine_and_isolation(commercial_db, monkeypatch):
             "charge_type": "FIXED", "charge_value": 5.0, "gst_applicable": True, "gst_rate": 18.0, "is_enabled": True,
         })).json()["item"]
 
-        # 6. Simulate exact business rule example: ₹10,000 -> Vendor=₹3, N4Y=₹5, GST=₹0.90, Debit=₹10,005.90, Margin=₹2
+        # 5b. Configure Company MDR = ₹4 (internal/reporting ONLY — NEVER added to retailer debit) & test duplicate active guard
+        cmp_cc_res = await client.post("/api/v1/admin/commercial/company-charges", headers=adm1, json={
+            "cmp_ref_id": 1, "service_ref_id": cc_svc_id,
+            "charge_type": "FIXED", "charge_value": 4.0, "gst_applicable": False, "gst_rate": 0.0, "is_enabled": True,
+        })
+        assert cmp_cc_res.status_code == 200
+        dup_cmp = await client.post("/api/v1/admin/commercial/company-charges", headers=adm1, json={
+            "cmp_ref_id": 1, "service_ref_id": cc_svc_id,
+            "charge_type": "FIXED", "charge_value": 8.0, "gst_applicable": False, "gst_rate": 0.0, "is_enabled": True,
+        })
+        assert dup_cmp.status_code == 409
+
+        # 6. Simulate exact business rule example: ₹10,000 -> Vendor=₹3, Company=₹4, N4Y=₹5, GST=₹0.90, Debit=₹10,005.90, Margin=₹2
         sim = (await client.post("/api/v1/admin/commercial/simulate", headers=adm1, json={
             "cmp_ref_id": 1, "vendor_ref_id": v1["bbps_vendors_ref_id"], "service_ref_id": cc_svc_id, "txn_amount": 10000.0,
         })).json()["calculation"]
         assert sim["vendor_commercial_charge"] == 3.0
+        assert sim["company_commercial_charge"] == 4.0
         assert sim["n4y_commercial_charge"] == 5.0
         assert sim["n4y_gst_amount"] == 0.90
         assert sim["retailer_debit_amount"] == 10005.90

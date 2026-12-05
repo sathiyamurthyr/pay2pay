@@ -36,6 +36,7 @@ import DownloadRoundedIcon from "@mui/icons-material/DownloadRounded";
 import RefreshRoundedIcon from "@mui/icons-material/RefreshRounded";
 import SaveRoundedIcon from "@mui/icons-material/SaveRounded";
 import ReceiptLongRoundedIcon from "@mui/icons-material/ReceiptLongRounded";
+import CcBillPayMdrPanel from "@/components/admin/CcBillPayMdrPanel";
 import apiClient from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useCompanyBranding } from "@/hooks/useCompanyBranding";
@@ -102,6 +103,7 @@ export default function Near4YouAdminCcBillPayPage() {
   const [vPriority, setVPriority] = useState("1");
   const [vActive, setVActive] = useState(true);
   const [savingVendor, setSavingVendor] = useState(false);
+  const [mdrRefreshTrigger, setMdrRefreshTrigger] = useState(0);
 
   const loadReports = useCallback(async () => {
     if (!isNear4You) return;
@@ -156,8 +158,8 @@ export default function Near4YouAdminCcBillPayPage() {
     loadConfigAndVendors();
   }, [loadReports, loadConfigAndVendors]);
 
-  const handleSaveConfig = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSaveConfig = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     try {
       setSavingConfig(true);
       const res = await apiClient.post("/api/v1/bbps/cc/admin/config", {
@@ -194,6 +196,7 @@ export default function Near4YouAdminCcBillPayPage() {
       setVAuthKey("");
       setVTokenKey("");
       await loadConfigAndVendors();
+      setMdrRefreshTrigger((c) => c + 1);
     } catch (err: any) {
       setFeedback({ type: "error", text: err?.response?.data?.detail || "Failed to save vendor." });
     } finally {
@@ -205,6 +208,7 @@ export default function Near4YouAdminCcBillPayPage() {
     try {
       await apiClient.post(`/api/v1/bbps/cc/admin/vendors/${code}/toggle`, { is_active: active });
       await loadConfigAndVendors();
+      setMdrRefreshTrigger((c) => c + 1);
     } catch (err: any) {
       setFeedback({ type: "error", text: err?.response?.data?.detail || "Failed to toggle vendor." });
     }
@@ -372,56 +376,27 @@ export default function Near4YouAdminCcBillPayPage() {
           </Box>
         )}
 
-        {/* Tab 1: Service & MDR Configuration */}
+        {/* Tab 1: Service & MDR Configuration (4-Section Centralized MDR Management) */}
         {tab === 1 && (
-          <Box sx={{ p: 3, maxWidth: 640 }}>
-            <Card variant="outlined">
-              <CardContent>
-                <Typography variant="subtitle1" fontWeight={700} gutterBottom>
-                  Near4You Credit Card Bill Payment Configuration
-                </Typography>
-                <Box component="form" onSubmit={handleSaveConfig}>
-                  <Stack spacing={2.2} sx={{ mt: 2 }}>
-                    <FormControlLabel
-                      control={<Switch checked={serviceEnabled} onChange={(e) => setServiceEnabled(e.target.checked)} />}
-                      label="Enable Credit Card Bill Payment Service"
-                    />
-                    <TextField
-                      select
-                      fullWidth
-                      label="Active BBPS Vendor"
-                      value={activeVendorCode}
-                      onChange={(e) => setActiveVendorCode(e.target.value)}
-                    >
-                      <MenuItem value="">Auto-select highest priority active vendor</MenuItem>
-                      {vendors.map((v) => (
-                        <MenuItem key={v.vendor_code} value={v.vendor_code}>
-                          {v.vendor_name} ({v.vendor_code}) {v.is_active ? "" : "[Disabled]"}
-                        </MenuItem>
-                      ))}
-                    </TextField>
-                    <TextField
-                      select
-                      fullWidth
-                      label="Charge Calculation Method"
-                      value={calcMethod}
-                      onChange={(e) => setCalcMethod(e.target.value)}
-                    >
-                      <MenuItem value="PERCENT_PLUS_FIXED">MDR % + Fixed Charge</MenuItem>
-                      <MenuItem value="PERCENT_ONLY">MDR % Only</MenuItem>
-                      <MenuItem value="FIXED_ONLY">Fixed Charge Only</MenuItem>
-                    </TextField>
-                    <TextField fullWidth type="number" label="MDR / Service Charge (%)" value={mdrPercent} onChange={(e) => setMdrPercent(e.target.value)} inputProps={{ min: 0, step: "0.01" }} />
-                    <TextField fullWidth type="number" label="Fixed Charge (INR)" value={fixedCharge} onChange={(e) => setFixedCharge(e.target.value)} inputProps={{ min: 0, step: "0.01" }} />
-                    <TextField fullWidth type="number" label="GST on Charges (%)" value={gstPercent} onChange={(e) => setGstPercent(e.target.value)} inputProps={{ min: 0, step: "0.01" }} />
-                    <Button type="submit" variant="contained" disabled={savingConfig} startIcon={<SaveRoundedIcon />}>
-                      {savingConfig ? "Saving..." : "Save Configuration"}
-                    </Button>
-                  </Stack>
-                </Box>
-              </CardContent>
-            </Card>
-          </Box>
+          <CcBillPayMdrPanel
+            serviceEnabled={serviceEnabled}
+            setServiceEnabled={setServiceEnabled}
+            activeVendorCode={activeVendorCode}
+            setActiveVendorCode={setActiveVendorCode}
+            calcMethod={calcMethod}
+            setCalcMethod={setCalcMethod}
+            mdrPercent={mdrPercent}
+            setMdrPercent={setMdrPercent}
+            fixedCharge={fixedCharge}
+            setFixedCharge={setFixedCharge}
+            gstPercent={gstPercent}
+            setGstPercent={setGstPercent}
+            savingConfig={savingConfig}
+            onSaveServiceConfig={() => handleSaveConfig()}
+            vendors={vendors}
+            onFeedback={setFeedback}
+            refreshTrigger={mdrRefreshTrigger}
+          />
         )}
 
         {/* Tab 2: Dynamic BBPS Vendors */}

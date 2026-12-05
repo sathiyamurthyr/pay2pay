@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import desc, select
+from sqlalchemy import desc, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.infrastructure.db.bbps_models import (
@@ -28,6 +28,7 @@ from app.infrastructure.db.bbps_models import (
 from app.infrastructure.db.commercial_charges_models import (
     CommercialChargeHistoryModel,
     CommercialTransactionSnapshotModel,
+    CompanyCommercialChargeModel,
     N4yCommercialChargeModel,
     VendorCommercialChargeModel,
 )
@@ -46,13 +47,18 @@ def _compute_single_charge(
     charge_value: Any,
     min_charge: Any = None,
     max_charge: Any = None,
+    fixed_charge: Any = 0.0,
 ) -> Decimal:
     ctype = (charge_type or "FIXED").strip().upper()
     cval = Decimal(str(charge_value or "0"))
-    if ctype == "PERCENTAGE":
+    fval = _d2(fixed_charge)
+    if ctype in ("PERCENTAGE", "PERCENT_ONLY"):
         raw = (amount * cval / Decimal("100")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    elif ctype == "PERCENT_PLUS_FIXED":
+        pct = (amount * cval / Decimal("100")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        raw = (pct + fval).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     else:
-        raw = _d2(cval)
+        raw = _d2(cval) if cval > Decimal("0.00") else fval
 
     if min_charge is not None:
         min_d = _d2(min_charge)
@@ -120,11 +126,22 @@ class CommercialChargesService:
                 await conn.run_sync(
                     lambda sc: (
                         VendorCommercialChargeModel.__table__.create(sc, checkfirst=True),
+                        CompanyCommercialChargeModel.__table__.create(sc, checkfirst=True),
                         N4yCommercialChargeModel.__table__.create(sc, checkfirst=True),
                         CommercialChargeHistoryModel.__table__.create(sc, checkfirst=True),
                         CommercialTransactionSnapshotModel.__table__.create(sc, checkfirst=True),
                     )
                 )
+                if conn.dialect.name == "postgresql":
+                    for ddl in (
+                        "ALTER TABLE vendor_commercial_charges ADD COLUMN IF NOT EXISTS fixed_charge NUMERIC(14,4) NOT NULL DEFAULT 0.0",
+                        "ALTER TABLE n4y_commercial_charges ADD COLUMN IF NOT EXISTS fixed_charge NUMERIC(14,4) NOT NULL DEFAULT 0.0",
+                        "ALTER TABLE commercial_charge_history ALTER COLUMN vendor_ref_id DROP NOT NULL",
+                        "ALTER TABLE commercial_transaction_snapshots ADD COLUMN IF NOT EXISTS company_commercial_charge NUMERIC(14,2) NOT NULL DEFAULT 0.0",
+                        "ALTER TABLE commercial_transaction_snapshots ADD COLUMN IF NOT EXISTS company_gst_internal NUMERIC(14,2) NOT NULL DEFAULT 0.0",
+                        "ALTER TABLE commercial_transaction_snapshots ADD COLUMN IF NOT EXISTS company_charge_config_ref_id BIGINT",
+                    ):
+                        await conn.execute(text(ddl))
                 await db.commit()
                 cls._tables_ready = True
             except Exception as exc:
@@ -213,6 +230,7 @@ class CommercialChargesService:
             "service_ref_id": r.service_ref_id,
             "charge_type": r.charge_type,
             "charge_value": float(r.charge_value or 0),
+            "fixed_charge": float(getattr(r, "fixed_charge", 0) or 0),
             "min_charge": float(r.min_charge) if r.min_charge is not None else None,
             "max_charge": float(r.max_charge) if r.max_charge is not None else None,
             "gst_applicable": bool(r.gst_applicable),
@@ -238,11 +256,37 @@ class CommercialChargesService:
             "service_ref_id": r.service_ref_id,
             "charge_type": r.charge_type,
             "charge_value": float(r.charge_value or 0),
+            "fixed_charge": float(getattr(r, "fixed_charge", 0) or 0),
             "min_charge": float(r.min_charge) if r.min_charge is not None else None,
             "max_charge": float(r.max_charge) if r.max_charge is not None else None,
             "gst_applicable": bool(r.gst_applicable),
             "gst_rate": float(r.gst_rate or 0),
             "tax_calc_basis": r.tax_calc_basis,
+            "effective_from": r.effective_from.isoformat() if r.effective_from else None,
+            "effective_to": r.effective_to.isoformat() if r.effective_to else None,
+            "is_enabled": bool(r.is_enabled),
+            "notes": r.notes,
+            "created_by": r.created_by,
+            "updated_by": r.updated_by,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+            "updated_at": r.updated_at.isoformat() if r.updated_at else None,
+        }
+
+    @staticmethod
+    def _serialize_company_charge(r: CompanyCommercialChargeModel) -> Dict[str, Any]:
+        return {
+            "ref_id": r.company_commercial_charges_ref_id,
+            "company_commercial_charges_ref_id": r.company_commercial_charges_ref_id,
+            "public_id": str(r.public_id),
+            "cmp_ref_id": r.cmp_ref_id,
+            "service_ref_id": r.service_ref_id,
+            "charge_type": r.charge_type,
+            "charge_value": float(r.charge_value or 0),
+            "fixed_charge": float(getattr(r, "fixed_charge", 0) or 0),
+            "min_charge": float(r.min_charge) if r.min_charge is not None else None,
+            "max_charge": float(r.max_charge) if r.max_charge is not None else None,
+            "gst_applicable": bool(r.gst_applicable),
+            "gst_rate": float(r.gst_rate or 0),
             "effective_from": r.effective_from.isoformat() if r.effective_from else None,
             "effective_to": r.effective_to.isoformat() if r.effective_to else None,
             "is_enabled": bool(r.is_enabled),
@@ -307,58 +351,102 @@ class CommercialChargesService:
         ).scalars().all()
         n_cfg = next((c for c in n_candidates if _is_effective(c, now)), None)
 
+        c_candidates = (
+            await db.execute(
+                select(CompanyCommercialChargeModel)
+                .where(
+                    CompanyCommercialChargeModel.cmp_ref_id == int(cmp_ref_id),
+                    CompanyCommercialChargeModel.service_ref_id == int(service_ref_id),
+                    CompanyCommercialChargeModel.is_enabled == True,
+                )
+                .order_by(desc(CompanyCommercialChargeModel.company_commercial_charges_ref_id))
+            )
+        ).scalars().all()
+        c_cfg = next((c for c in c_candidates if _is_effective(c, now)), None)
+
         # 1. Independent Vendor Commercial Cost
         vendor_charge = Decimal("0.00")
         vendor_gst_internal = Decimal("0.00")
         if v_cfg:
             vendor_charge = _compute_single_charge(
-                amount_d, v_cfg.charge_type, v_cfg.charge_value, v_cfg.min_charge, v_cfg.max_charge
+                amount_d, v_cfg.charge_type, v_cfg.charge_value, v_cfg.min_charge, v_cfg.max_charge, getattr(v_cfg, "fixed_charge", 0.0)
             )
             if v_cfg.gst_applicable and Decimal(str(v_cfg.gst_rate or 0)) > 0:
                 vendor_gst_internal = (vendor_charge * Decimal(str(v_cfg.gst_rate)) / Decimal("100")).quantize(
                     Decimal("0.01"), rounding=ROUND_HALF_UP
                 )
 
-        # 2. Independent Near4You Commercial Charge (ONLY charge collected from retailer)
+        # 2. Independent Company Commercial MDR (Company-level reporting/audit ONLY — NEVER added to retailer debit)
+        company_charge = Decimal("0.00")
+        company_gst_internal = Decimal("0.00")
+        if c_cfg:
+            company_charge = _compute_single_charge(
+                amount_d, c_cfg.charge_type, c_cfg.charge_value, c_cfg.min_charge, c_cfg.max_charge, getattr(c_cfg, "fixed_charge", 0.0)
+            )
+            if c_cfg.gst_applicable and Decimal(str(c_cfg.gst_rate or 0)) > 0:
+                company_gst_internal = (company_charge * Decimal(str(c_cfg.gst_rate)) / Decimal("100")).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP
+                )
+
+        # 3. Independent Near4You Commercial Charge (ONLY charge collected from retailer)
         n4y_charge = Decimal("0.00")
         n4y_gst = Decimal("0.00")
         if n_cfg:
             n4y_charge = _compute_single_charge(
-                amount_d, n_cfg.charge_type, n_cfg.charge_value, n_cfg.min_charge, n_cfg.max_charge
+                amount_d, n_cfg.charge_type, n_cfg.charge_value, n_cfg.min_charge, n_cfg.max_charge, getattr(n_cfg, "fixed_charge", 0.0)
             )
             if n_cfg.gst_applicable and Decimal(str(n_cfg.gst_rate or 0)) > 0:
                 n4y_gst = (n4y_charge * Decimal(str(n_cfg.gst_rate)) / Decimal("100")).quantize(
                     Decimal("0.01"), rounding=ROUND_HALF_UP
                 )
 
-        # 3. Final Retailer Wallet Debit (Vendor Commercial Charge NEVER included!)
+        # 4. Final Retailer Wallet Debit (Vendor & Company Commercial Charges NEVER included!)
         retailer_debit = (amount_d + n4y_charge + n4y_gst).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
-        # 4. Internal Commercial Margin (GST excluded from profit)
+        # 5. Internal Commercial Margin (GST excluded from profit)
         gross_margin = (n4y_charge - vendor_charge).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
         return {
             "txn_amount": float(amount_d),
             "vendor_commercial_charge": float(vendor_charge),
+            "vendor_mdr_amount": float(vendor_charge),
             "vendor_gst_internal": float(vendor_gst_internal),
+            "company_commercial_charge": float(company_charge),
+            "company_mdr_amount": float(company_charge),
+            "company_gst_internal": float(company_gst_internal),
             "n4y_commercial_charge": float(n4y_charge),
+            "n4y_mdr_amount": float(n4y_charge),
             "n4y_gst_amount": float(n4y_gst),
             "retailer_debit_amount": float(retailer_debit),
             "gross_commercial_margin": float(gross_margin),
             "vendor_charge_config_ref_id": v_cfg.vendor_commercial_charges_ref_id if v_cfg else None,
+            "vendor_mdr_config_ref_id": v_cfg.vendor_commercial_charges_ref_id if v_cfg else None,
+            "company_charge_config_ref_id": c_cfg.company_commercial_charges_ref_id if c_cfg else None,
+            "company_mdr_config_ref_id": c_cfg.company_commercial_charges_ref_id if c_cfg else None,
             "n4y_charge_config_ref_id": n_cfg.n4y_commercial_charges_ref_id if n_cfg else None,
+            "n4y_mdr_config_ref_id": n_cfg.n4y_commercial_charges_ref_id if n_cfg else None,
             "has_active_n4y_config": n_cfg is not None,
             "has_active_vendor_config": v_cfg is not None,
+            "has_active_company_config": c_cfg is not None,
             "calculation_details": {
                 "vendor": {
                     "charge_type": v_cfg.charge_type if v_cfg else None,
                     "charge_value": float(v_cfg.charge_value) if v_cfg else 0.0,
+                    "fixed_charge": float(getattr(v_cfg, "fixed_charge", 0.0) or 0.0) if v_cfg else 0.0,
                     "gst_applicable": bool(v_cfg.gst_applicable) if v_cfg else False,
                     "gst_rate": float(v_cfg.gst_rate) if v_cfg else 0.0,
+                },
+                "company": {
+                    "charge_type": c_cfg.charge_type if c_cfg else None,
+                    "charge_value": float(c_cfg.charge_value) if c_cfg else 0.0,
+                    "fixed_charge": float(getattr(c_cfg, "fixed_charge", 0.0) or 0.0) if c_cfg else 0.0,
+                    "gst_applicable": bool(c_cfg.gst_applicable) if c_cfg else False,
+                    "gst_rate": float(c_cfg.gst_rate) if c_cfg else 0.0,
                 },
                 "n4y": {
                     "charge_type": n_cfg.charge_type if n_cfg else None,
                     "charge_value": float(n_cfg.charge_value) if n_cfg else 0.0,
+                    "fixed_charge": float(getattr(n_cfg, "fixed_charge", 0.0) or 0.0) if n_cfg else 0.0,
                     "gst_applicable": bool(n_cfg.gst_applicable) if n_cfg else False,
                     "gst_rate": float(n_cfg.gst_rate) if n_cfg else 0.0,
                     "tax_calc_basis": n_cfg.tax_calc_basis if n_cfg else "ON_N4Y_CHARGE",
@@ -395,11 +483,14 @@ class CommercialChargesService:
             existing.txn_amount = calc["txn_amount"]
             existing.vendor_commercial_charge = calc["vendor_commercial_charge"]
             existing.vendor_gst_internal = calc.get("vendor_gst_internal", 0.0)
+            existing.company_commercial_charge = calc.get("company_commercial_charge", 0.0)
+            existing.company_gst_internal = calc.get("company_gst_internal", 0.0)
             existing.n4y_commercial_charge = calc["n4y_commercial_charge"]
             existing.n4y_gst_amount = calc["n4y_gst_amount"]
             existing.retailer_debit_amount = calc["retailer_debit_amount"]
             existing.gross_commercial_margin = calc["gross_commercial_margin"]
             existing.vendor_charge_config_ref_id = calc.get("vendor_charge_config_ref_id")
+            existing.company_charge_config_ref_id = calc.get("company_charge_config_ref_id")
             existing.n4y_charge_config_ref_id = calc.get("n4y_charge_config_ref_id")
             existing.txn_status = txn_status
             existing.calculation_details = calc.get("calculation_details")
@@ -413,11 +504,14 @@ class CommercialChargesService:
             txn_amount=calc["txn_amount"],
             vendor_commercial_charge=calc["vendor_commercial_charge"],
             vendor_gst_internal=calc.get("vendor_gst_internal", 0.0),
+            company_commercial_charge=calc.get("company_commercial_charge", 0.0),
+            company_gst_internal=calc.get("company_gst_internal", 0.0),
             n4y_commercial_charge=calc["n4y_commercial_charge"],
             n4y_gst_amount=calc["n4y_gst_amount"],
             retailer_debit_amount=calc["retailer_debit_amount"],
             gross_commercial_margin=calc["gross_commercial_margin"],
             vendor_charge_config_ref_id=calc.get("vendor_charge_config_ref_id"),
+            company_charge_config_ref_id=calc.get("company_charge_config_ref_id"),
             n4y_charge_config_ref_id=calc.get("n4y_charge_config_ref_id"),
             txn_status=txn_status,
             calculation_details=calc.get("calculation_details"),
@@ -519,7 +613,7 @@ class CommercialChargesService:
             if not row:
                 raise LookupError("Vendor commercial charge configuration not found.")
             prev = cls._serialize_vendor_charge(row)
-            for k in ("charge_type", "charge_value", "min_charge", "max_charge", "gst_applicable", "gst_rate", "effective_from", "effective_to", "is_enabled", "notes"):
+            for k in ("charge_type", "charge_value", "fixed_charge", "min_charge", "max_charge", "gst_applicable", "gst_rate", "effective_from", "effective_to", "is_enabled", "notes"):
                 if k in payload:
                     setattr(row, k, payload[k])
             row.updated_by = actor_email
@@ -548,6 +642,7 @@ class CommercialChargesService:
             service_ref_id=int(payload["service_ref_id"]),
             charge_type=str(payload.get("charge_type") or "FIXED").upper(),
             charge_value=float(payload.get("charge_value") or 0),
+            fixed_charge=float(payload.get("fixed_charge") or 0),
             min_charge=payload.get("min_charge"),
             max_charge=payload.get("max_charge"),
             gst_applicable=bool(payload.get("gst_applicable", False)),
@@ -618,7 +713,7 @@ class CommercialChargesService:
             if not row:
                 raise LookupError("Near4You commercial charge configuration not found.")
             prev = cls._serialize_n4y_charge(row)
-            for k in ("charge_type", "charge_value", "min_charge", "max_charge", "gst_applicable", "gst_rate", "tax_calc_basis", "effective_from", "effective_to", "is_enabled", "notes"):
+            for k in ("charge_type", "charge_value", "fixed_charge", "min_charge", "max_charge", "gst_applicable", "gst_rate", "tax_calc_basis", "effective_from", "effective_to", "is_enabled", "notes"):
                 if k in payload:
                     setattr(row, k, payload[k])
             row.updated_by = actor_email
@@ -647,6 +742,7 @@ class CommercialChargesService:
             service_ref_id=int(payload["service_ref_id"]),
             charge_type=str(payload.get("charge_type") or "FIXED").upper(),
             charge_value=float(payload.get("charge_value") or 0),
+            fixed_charge=float(payload.get("fixed_charge") or 0),
             min_charge=payload.get("min_charge"),
             max_charge=payload.get("max_charge"),
             gst_applicable=bool(payload.get("gst_applicable", True)),
@@ -677,6 +773,132 @@ class CommercialChargesService:
         await db.commit()
         await db.refresh(row)
         return cls._serialize_n4y_charge(row)
+
+    @classmethod
+    async def list_company_charges(
+        cls,
+        db: AsyncSession,
+        cmp_ref_id: Optional[int] = None,
+        service_ref_id: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
+        await cls.ensure_tables_and_seed(db)
+        stmt = select(CompanyCommercialChargeModel)
+        if cmp_ref_id is not None:
+            stmt = stmt.where(CompanyCommercialChargeModel.cmp_ref_id == int(cmp_ref_id))
+        if service_ref_id is not None:
+            stmt = stmt.where(CompanyCommercialChargeModel.service_ref_id == int(service_ref_id))
+        rows = (await db.execute(stmt.order_by(CompanyCommercialChargeModel.company_commercial_charges_ref_id.desc()))).scalars().all()
+        return [cls._serialize_company_charge(r) for r in rows]
+
+    @classmethod
+    async def upsert_company_charge(
+        cls,
+        db: AsyncSession,
+        *,
+        actor_email: str,
+        payload: Dict[str, Any],
+        config_ref_id: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        await cls.ensure_tables_and_seed(db)
+        if config_ref_id is not None:
+            row = (
+                await db.execute(
+                    select(CompanyCommercialChargeModel).where(
+                        CompanyCommercialChargeModel.company_commercial_charges_ref_id == int(config_ref_id)
+                    )
+                )
+            ).scalars().first()
+            if not row:
+                raise LookupError("Company commercial charge configuration not found.")
+            prev = cls._serialize_company_charge(row)
+            target_enabled = bool(payload.get("is_enabled", row.is_enabled))
+            if target_enabled:
+                dup = (
+                    await db.execute(
+                        select(CompanyCommercialChargeModel).where(
+                            CompanyCommercialChargeModel.cmp_ref_id == row.cmp_ref_id,
+                            CompanyCommercialChargeModel.service_ref_id == row.service_ref_id,
+                            CompanyCommercialChargeModel.is_enabled == True,
+                            CompanyCommercialChargeModel.company_commercial_charges_ref_id != row.company_commercial_charges_ref_id,
+                        )
+                    )
+                ).scalars().first()
+                if dup:
+                    raise ValueError("An active Company MDR configuration already exists for this company and service.")
+            for k in ("charge_type", "charge_value", "fixed_charge", "min_charge", "max_charge", "gst_applicable", "gst_rate", "effective_from", "effective_to", "is_enabled", "notes"):
+                if k in payload:
+                    setattr(row, k, payload[k])
+            row.updated_by = actor_email
+            await db.flush()
+            await db.refresh(row)
+            db.add(
+                CommercialChargeHistoryModel(
+                    charge_scope="COMPANY",
+                    config_ref_id=row.company_commercial_charges_ref_id,
+                    cmp_ref_id=row.cmp_ref_id,
+                    vendor_ref_id=None,
+                    service_ref_id=row.service_ref_id,
+                    action="UPDATE",
+                    actor_email=actor_email,
+                    previous_snapshot=prev,
+                    new_snapshot=cls._serialize_company_charge(row),
+                )
+            )
+            await db.commit()
+            await db.refresh(row)
+            return cls._serialize_company_charge(row)
+
+        cmp_ref = int(payload["cmp_ref_id"])
+        svc_ref = int(payload["service_ref_id"])
+        is_enabled = bool(payload.get("is_enabled", True))
+        if is_enabled:
+            dup = (
+                await db.execute(
+                    select(CompanyCommercialChargeModel).where(
+                        CompanyCommercialChargeModel.cmp_ref_id == cmp_ref,
+                        CompanyCommercialChargeModel.service_ref_id == svc_ref,
+                        CompanyCommercialChargeModel.is_enabled == True,
+                    )
+                )
+            ).scalars().first()
+            if dup:
+                raise ValueError("An active Company MDR configuration already exists for this company and service.")
+
+        row = CompanyCommercialChargeModel(
+            cmp_ref_id=cmp_ref,
+            service_ref_id=svc_ref,
+            charge_type=str(payload.get("charge_type") or "FIXED").upper(),
+            charge_value=float(payload.get("charge_value") or 0),
+            fixed_charge=float(payload.get("fixed_charge") or 0),
+            min_charge=payload.get("min_charge"),
+            max_charge=payload.get("max_charge"),
+            gst_applicable=bool(payload.get("gst_applicable", False)),
+            gst_rate=float(payload.get("gst_rate") or 0),
+            effective_from=payload.get("effective_from"),
+            effective_to=payload.get("effective_to"),
+            is_enabled=is_enabled,
+            notes=payload.get("notes"),
+            created_by=actor_email,
+            updated_by=actor_email,
+        )
+        db.add(row)
+        await db.flush()
+        await db.refresh(row)
+        db.add(
+            CommercialChargeHistoryModel(
+                charge_scope="COMPANY",
+                config_ref_id=row.company_commercial_charges_ref_id,
+                cmp_ref_id=row.cmp_ref_id,
+                vendor_ref_id=None,
+                service_ref_id=row.service_ref_id,
+                action="CREATE",
+                actor_email=actor_email,
+                new_snapshot=cls._serialize_company_charge(row),
+            )
+        )
+        await db.commit()
+        await db.refresh(row)
+        return cls._serialize_company_charge(row)
 
     @classmethod
     async def list_history(
@@ -756,11 +978,14 @@ class CommercialChargesService:
                 "txn_amount": float(r.txn_amount),
                 "vendor_commercial_charge": float(r.vendor_commercial_charge),
                 "vendor_gst_internal": float(r.vendor_gst_internal),
+                "company_commercial_charge": float(getattr(r, "company_commercial_charge", 0.0) or 0.0),
+                "company_gst_internal": float(getattr(r, "company_gst_internal", 0.0) or 0.0),
                 "n4y_commercial_charge": float(r.n4y_commercial_charge),
                 "n4y_gst_amount": float(r.n4y_gst_amount),
                 "retailer_debit_amount": float(r.retailer_debit_amount),
                 "gross_commercial_margin": float(r.gross_commercial_margin),
                 "vendor_charge_config_ref_id": r.vendor_charge_config_ref_id,
+                "company_charge_config_ref_id": getattr(r, "company_charge_config_ref_id", None),
                 "n4y_charge_config_ref_id": r.n4y_charge_config_ref_id,
                 "txn_status": r.txn_status,
                 "calculation_details": r.calculation_details,
@@ -791,6 +1016,7 @@ class CommercialChargesService:
             "total_txn_amount": 0.0,
             "total_n4y_revenue": 0.0,
             "total_vendor_cost": 0.0,
+            "total_company_mdr": 0.0,
             "total_gst": 0.0,
             "total_retailer_debit": 0.0,
             "total_gross_margin": 0.0,
@@ -805,6 +1031,7 @@ class CommercialChargesService:
             totals["total_txn_amount"] += it["txn_amount"]
             totals["total_n4y_revenue"] += it["n4y_commercial_charge"]
             totals["total_vendor_cost"] += it["vendor_commercial_charge"]
+            totals["total_company_mdr"] += it.get("company_commercial_charge", 0.0)
             totals["total_gst"] += it["n4y_gst_amount"]
             totals["total_retailer_debit"] += it["retailer_debit_amount"]
             totals["total_gross_margin"] += it["gross_commercial_margin"]

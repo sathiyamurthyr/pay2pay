@@ -69,8 +69,25 @@ class VendorChargeIn(BaseModel):
     cmp_ref_id: int = Field(..., ge=1)
     vendor_ref_id: int = Field(..., ge=1)
     service_ref_id: int = Field(..., ge=1)
-    charge_type: str = Field("FIXED", pattern=r"^(FIXED|PERCENTAGE)$")
+    charge_type: str = Field("FIXED", pattern=r"^(FIXED|PERCENTAGE|PERCENT_PLUS_FIXED|PERCENT_ONLY|FIXED_ONLY)$")
     charge_value: float = Field(0.0, ge=0)
+    fixed_charge: float = Field(0.0, ge=0)
+    min_charge: Optional[float] = Field(None, ge=0)
+    max_charge: Optional[float] = Field(None, ge=0)
+    gst_applicable: bool = False
+    gst_rate: float = Field(0.0, ge=0, le=100)
+    effective_from: Optional[datetime] = None
+    effective_to: Optional[datetime] = None
+    is_enabled: bool = True
+    notes: Optional[str] = Field(None, max_length=500)
+
+
+class CompanyChargeIn(BaseModel):
+    cmp_ref_id: int = Field(..., ge=1)
+    service_ref_id: int = Field(..., ge=1)
+    charge_type: str = Field("FIXED", pattern=r"^(FIXED|PERCENTAGE|PERCENT_PLUS_FIXED|PERCENT_ONLY|FIXED_ONLY)$")
+    charge_value: float = Field(0.0, ge=0)
+    fixed_charge: float = Field(0.0, ge=0)
     min_charge: Optional[float] = Field(None, ge=0)
     max_charge: Optional[float] = Field(None, ge=0)
     gst_applicable: bool = False
@@ -85,8 +102,9 @@ class N4yChargeIn(BaseModel):
     cmp_ref_id: int = Field(..., ge=1)
     vendor_ref_id: int = Field(..., ge=1)
     service_ref_id: int = Field(..., ge=1)
-    charge_type: str = Field("FIXED", pattern=r"^(FIXED|PERCENTAGE)$")
+    charge_type: str = Field("FIXED", pattern=r"^(FIXED|PERCENTAGE|PERCENT_PLUS_FIXED|PERCENT_ONLY|FIXED_ONLY)$")
     charge_value: float = Field(0.0, ge=0)
+    fixed_charge: float = Field(0.0, ge=0)
     min_charge: Optional[float] = Field(None, ge=0)
     max_charge: Optional[float] = Field(None, ge=0)
     gst_applicable: bool = True
@@ -237,6 +255,71 @@ async def toggle_n4y_charge(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(le))
 
 
+@router.get("/company-charges")
+async def list_company_charges(
+    cmp_ref_id: Optional[int] = Query(None),
+    service_ref_id: Optional[int] = Query(None),
+    admin: Dict[str, Any] = Depends(require_commercial_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    scoped_cmp = _resolve_company_scope(admin, cmp_ref_id)
+    items = await CommercialChargesService.list_company_charges(db, scoped_cmp, service_ref_id)
+    return {"code": 200, "success": True, "items": items}
+
+
+@router.post("/company-charges")
+async def create_company_charge(
+    req: CompanyChargeIn,
+    admin: Dict[str, Any] = Depends(require_commercial_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    _resolve_company_scope(admin, req.cmp_ref_id)
+    try:
+        item = await CommercialChargesService.upsert_company_charge(
+            db, actor_email=admin["actor_email"], payload=req.model_dump()
+        )
+        return {"code": 200, "success": True, "item": item}
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(ve))
+
+
+@router.put("/company-charges/{config_ref_id}")
+async def update_company_charge(
+    config_ref_id: int,
+    req: CompanyChargeIn,
+    admin: Dict[str, Any] = Depends(require_commercial_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    _resolve_company_scope(admin, req.cmp_ref_id)
+    try:
+        item = await CommercialChargesService.upsert_company_charge(
+            db, actor_email=admin["actor_email"], payload=req.model_dump(), config_ref_id=config_ref_id
+        )
+        return {"code": 200, "success": True, "item": item}
+    except LookupError as le:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(le))
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(ve))
+
+
+@router.patch("/company-charges/{config_ref_id}/toggle")
+async def toggle_company_charge(
+    config_ref_id: int,
+    req: ToggleIn,
+    admin: Dict[str, Any] = Depends(require_commercial_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        item = await CommercialChargesService.upsert_company_charge(
+            db, actor_email=admin["actor_email"], payload={"is_enabled": req.is_enabled}, config_ref_id=config_ref_id
+        )
+        return {"code": 200, "success": True, "item": item}
+    except LookupError as le:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(le))
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(ve))
+
+
 @router.get("/history")
 async def get_commercial_history(
     cmp_ref_id: Optional[int] = Query(None),
@@ -321,14 +404,14 @@ async def export_commercial_audit_csv(
     writer = csv.writer(buf)
     writer.writerow([
         "Transaction Reference", "Company Ref", "Vendor Ref", "Service Ref",
-        "Transaction Amount", "Vendor Commercial Charge (Internal)", "Near4You Commercial Charge",
+        "Transaction Amount", "Vendor Commercial Charge (Internal)", "Company MDR (Internal)", "Near4You Commercial Charge",
         "Near4You GST", "Retailer Wallet Debit", "Gross Commercial Margin",
         "Transaction Status", "Transaction Date",
     ])
     for r in items:
         writer.writerow([
             r["txn_reference"], r["cmp_ref_id"], r["vendor_ref_id"], r["service_ref_id"],
-            r["txn_amount"], r["vendor_commercial_charge"], r["n4y_commercial_charge"],
+            r["txn_amount"], r["vendor_commercial_charge"], r.get("company_commercial_charge", 0.0), r["n4y_commercial_charge"],
             r["n4y_gst_amount"], r["retailer_debit_amount"], r["gross_commercial_margin"],
             r["txn_status"], r["created_at"] or "",
         ])
