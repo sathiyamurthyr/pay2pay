@@ -248,21 +248,21 @@ export default function Near4YouAdminCcBillPayPage() {
   }
 
   return (
-    <Box sx={{ p: { xs: 2, md: 3 }, maxWidth: 1400, mx: "auto" }}>
-      <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 3 }}>
-        <Box>
-          <Stack direction="row" spacing={1.2} alignItems="center">
-            <CreditCardRoundedIcon color="primary" fontSize="large" />
-            <Typography variant="h5" fontWeight={700}>
-              Near4You Credit Card BBPS Management
-            </Typography>
-            <Chip label="Near4You Only" size="small" color="primary" />
-          </Stack>
-          <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-            Manage dynamic BBPS vendors (EarthlyPath), Credit Card service &amp; MDR configuration, and BBPS reports.
+    <Box sx={{ p: { xs: 1.5, md: 2 }, maxWidth: 1400, mx: "auto" }}>
+      <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1.5 }}>
+        <Stack direction="row" spacing={1} alignItems="center">
+          <CreditCardRoundedIcon sx={{ color: "#A20A3A" }} />
+          <Typography variant="h6" fontWeight={700}>
+            Credit Card BBPS Management
           </Typography>
-        </Box>
-        <Button variant="outlined" startIcon={<RefreshRoundedIcon />} onClick={() => { loadReports(); loadConfigAndVendors(); }}>
+        </Stack>
+        <Button
+          variant="outlined"
+          size="small"
+          startIcon={<RefreshRoundedIcon fontSize="small" />}
+          onClick={() => { loadReports(); loadConfigAndVendors(); }}
+          sx={{ height: 34, px: 1.5, borderRadius: 1.5, textTransform: "none", borderColor: "#A20A3A", color: "#A20A3A" }}
+        >
           Refresh
         </Button>
       </Stack>
@@ -394,6 +394,7 @@ export default function Near4YouAdminCcBillPayPage() {
             savingConfig={savingConfig}
             onSaveServiceConfig={() => handleSaveConfig()}
             vendors={vendors}
+            onVendorSaved={loadConfigAndVendors}
             onFeedback={setFeedback}
             refreshTrigger={mdrRefreshTrigger}
           />
