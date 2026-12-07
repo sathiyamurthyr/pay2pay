@@ -348,7 +348,10 @@ export function attachApiPayloadSecurity(axiosInstance: AxiosInstance): AxiosIns
       config.headers["x-sathus-timestamp"] = String(session.timestamp);
       config.headers["x-sathus-app-id"] = activeAppId;
       config.headers["x-sathus-version"] = PROTOCOL_VERSION;
-      config.headers["x-sathus-encrypt-response"] = "1";
+      const isBinaryResponse = config.responseType === "blob" || config.responseType === "arraybuffer";
+      if (!isBinaryResponse) {
+        config.headers["x-sathus-encrypt-response"] = "1";
+      }
 
       const method = (config.method || "get").toUpperCase();
       const hasBody = ["POST", "PUT", "PATCH"].includes(method) && config.data;

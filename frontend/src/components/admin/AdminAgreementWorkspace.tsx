@@ -101,6 +101,7 @@ export default function AdminAgreementWorkspace({ initialTab = "signed" }: { ini
   const [rejectReason, setRejectReason] = useState("");
   const [downloadTarget, setDownloadTarget] = useState<any | null>(null);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [viewVersion, setViewVersion] = useState<any | null>(null);
 
   // Logo Upload State
   const [logoFile, setLogoFile] = useState<File | null>(null);
@@ -650,11 +651,16 @@ export default function AdminAgreementWorkspace({ initialTab = "signed" }: { ini
                       <TableCell><Chip size="small" label={v.is_published ? "PUBLISHED" : "DRAFT"} color={v.is_published ? "success" : "default"} /></TableCell>
                       <TableCell><Chip size="small" label={v.is_active ? "ACTIVE" : "INACTIVE"} color={v.is_active ? "primary" : "default"} /></TableCell>
                       <TableCell align="right">
-                        {!v.is_active && (
-                          <Button size="small" variant="contained" onClick={() => handlePublishVersion(v.ref_id)} sx={{ bgcolor: BURGUNDY }}>
-                            Publish &amp; Activate
+                        <Stack direction="row" spacing={1} justifyContent="flex-end">
+                          <Button size="small" onClick={() => setViewVersion(v)} startIcon={<VisibilityRoundedIcon fontSize="small" />}>
+                            Preview
                           </Button>
-                        )}
+                          {!v.is_active && (
+                            <Button size="small" variant="contained" onClick={() => handlePublishVersion(v.ref_id)} sx={{ bgcolor: BURGUNDY }}>
+                              Publish &amp; Activate
+                            </Button>
+                          )}
+                        </Stack>
                       </TableCell>
                     </TableRow>
                   ))}
@@ -745,6 +751,21 @@ export default function AdminAgreementWorkspace({ initialTab = "signed" }: { ini
           </Table>
         </DialogContent>
         <DialogActions><Button onClick={() => setAuditLogs(null)}>Close</Button></DialogActions>
+      </Dialog>
+
+      {/* Preview Template Version Modal */}
+      <Dialog open={Boolean(viewVersion)} onClose={() => setViewVersion(null)} maxWidth="md" fullWidth>
+        <DialogTitle>
+          {viewVersion?.title || "Agreement Template"} (v{viewVersion?.version_number})
+        </DialogTitle>
+        <DialogContent dividers>
+          <Box sx={{ maxHeight: 460, overflowY: "auto", whiteSpace: "pre-wrap", fontSize: 13, lineHeight: 1.6, p: 1.5, bgcolor: "#FAF8F9", borderRadius: 1 }}>
+            {viewVersion?.content_text || "No content available."}
+          </Box>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setViewVersion(null)}>Close</Button>
+        </DialogActions>
       </Dialog>
 
       {/* Download Confirmation Dialog */}
