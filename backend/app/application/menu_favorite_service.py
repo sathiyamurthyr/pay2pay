@@ -118,6 +118,12 @@ ADMIN_MENU_SEED: List[Dict[str, Any]] = [
     {"menu_code": "ADMIN_PAYIN_CALLBACKS", "menu_label": "Callback Logs", "menu_href": "/admin/payin/callbacks", "menu_category": "PayIn Management", "icon_name": "Terminal", "display_order": 81},
     {"menu_code": "ADMIN_PAYIN_RECON", "menu_label": "Reconciliation", "menu_href": "/admin/payin/reconciliation", "menu_category": "PayIn Management", "icon_name": "Scale", "display_order": 82},
     {"menu_code": "ADMIN_PAYIN_AUDIT", "menu_label": "Audit Logs", "menu_href": "/admin/payin/audit-logs", "menu_category": "PayIn Management", "icon_name": "ScrollText", "display_order": 83},
+    # Agreement Management
+    {"menu_code": "ADMIN_AGR_TEMPLATE", "menu_label": "Agreement Template", "menu_href": "/admin/agreements/template", "menu_category": "Agreement Management", "icon_name": "FileText", "display_order": 85},
+    {"menu_code": "ADMIN_AGR_LOGO", "menu_label": "Company Logo", "menu_href": "/admin/agreements/logo", "menu_category": "Agreement Management", "icon_name": "Globe", "display_order": 86},
+    {"menu_code": "ADMIN_AGR_DIR_SIG", "menu_label": "Director Signature", "menu_href": "/admin/agreements/director-signature", "menu_category": "Agreement Management", "icon_name": "ShieldCheck", "display_order": 87},
+    {"menu_code": "ADMIN_AGR_VERSIONS", "menu_label": "Agreement Versions", "menu_href": "/admin/agreements/versions", "menu_category": "Agreement Management", "icon_name": "Layers", "display_order": 88},
+    {"menu_code": "ADMIN_AGR_SIGNED", "menu_label": "Signed Agreements", "menu_href": "/admin/agreements", "menu_category": "Agreement Management", "icon_name": "ScrollText", "display_order": 89},
     # Reports
     {"menu_code": "ADMIN_RPT_TXNS", "menu_label": "Transaction Report", "menu_href": "/admin/reports/transactions", "menu_category": "Reports", "icon_name": "FileText", "badge_text": "Master", "display_order": 90},
     {"menu_code": "ADMIN_RPT_LEDGER", "menu_label": "Transaction Ledger", "menu_href": "/admin/reports/transaction-ledger", "menu_category": "Reports", "icon_name": "ScrollText", "display_order": 91},
