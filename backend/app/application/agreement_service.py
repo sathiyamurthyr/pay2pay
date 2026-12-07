@@ -175,7 +175,7 @@ class AgreementService:
                 ver = AgreementTemplateVersionModel(
                     cmp_ref_id=1,
                     version_number="1.0",
-                    title="Retail Partner & Business Correspondent Agent Agreement",
+                    title="Retail Partner Agreement",
                     content_text=content,
                     source_file_type="TEXT",
                     effective_date=now_utc,
@@ -1349,7 +1349,7 @@ class AgreementService:
         )
         story.append(hdr_tbl)
         story.append(Spacer(1, 5 * mm))
-        story.append(Paragraph("RETAIL PARTNER &amp; BUSINESS CORRESPONDENT AGENT AGREEMENT", title_style))
+        story.append(Paragraph("RETAIL PARTNER AGREEMENT", title_style))
         story.append(Spacer(1, 2 * mm))
 
         # Auto-populated Retailer Details Table

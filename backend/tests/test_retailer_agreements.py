@@ -148,12 +148,26 @@ async def test_agreement_full_workflow_and_security(agreement_db):
         # 1. Retailer blocked from admin endpoints (403)
         assert (await client.get("/api/v1/admin/agreements/list", headers=r1)).status_code == 403
 
-        # 2. Seeded v1.0 agreement exists with original agreement.txt wording
+        # 2. Seeded v1.0 agreement preserves applicable clauses and removes YES Bank / BC Agent sections
         vers = (await client.get("/api/v1/admin/agreements/versions", headers=adm1)).json()["items"]
         assert len(vers) == 1
         assert vers[0]["version_number"] == "1.0"
-        assert "SATHUS Technology Private Limited" in vers[0]["content_text"]
-        assert "Self-Declaration" in vers[0]["content_text"]
+        assert vers[0]["title"] == "Retail Partner Agreement"
+        content_txt = vers[0]["content_text"]
+        assert "SATHUS Technology Private Limited" in content_txt
+        assert "PRIVACY & DATA SECURITY POLICY" in content_txt
+        assert "TERMS AND CONDITIONS" in content_txt
+        assert "RETAILER DECLARATION" in content_txt
+        assert "Self-Declaration" in content_txt
+        assert "YES BANK" not in content_txt.upper()
+        assert "BC AGENT" not in content_txt.upper()
+        assert "BC SERVICES" not in content_txt.upper()
+
+        # Toggle version active/inactive
+        t_off = await client.patch(f"/api/v1/admin/agreements/versions/{vers[0]['ref_id']}/toggle", headers=adm1, json={"is_active": False})
+        assert t_off.status_code == 200 and t_off.json()["item"]["is_active"] is False
+        t_on = await client.patch(f"/api/v1/admin/agreements/versions/{vers[0]['ref_id']}/toggle", headers=adm1, json={"is_active": True})
+        assert t_on.status_code == 200 and t_on.json()["item"]["is_active"] is True
 
         # 3. Upload & replace Company Logo + Director Signature
         up_logo = await client.post("/api/v1/admin/agreements/assets/logo", headers=adm1, files={"file": ("logo.png", logo_png, "image/png")})
@@ -233,6 +247,9 @@ async def test_agreement_full_workflow_and_security(agreement_db):
         assert len(reader.pages) >= 1
         first_page_text = reader.pages[0].extract_text() or ""
         assert "FULLY_EXECUTED" in first_page_text
+        full_pdf_text = "\n".join((p.extract_text() or "") for p in reader.pages).upper()
+        assert "YES BANK" not in full_pdf_text
+        assert "BC AGENT" not in full_pdf_text
 
         # Cross-company admin cannot download Company 1's agreement
         assert (await client.get(f"/api/v1/admin/agreements/{agr['ref_id']}/download", headers=adm2)).status_code == 404

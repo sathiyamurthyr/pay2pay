@@ -232,7 +232,7 @@ export default function RetailerAgreementPage() {
             {logoUrl && <img src={logoUrl} alt="Company Logo" style={{ height: 52, width: 52, objectFit: "contain" }} />}
             <Box>
               <Typography variant="h6" fontWeight={700}>
-                {ver?.title || "Retail Partner & Business Correspondent Agent Agreement"}
+                {ver?.title || "Retail Partner Agreement"}
               </Typography>
               <Stack direction="row" spacing={1} alignItems="center" sx={{ mt: 0.5 }}>
                 <Chip size="small" label={`Version v${ver?.version_number || "1.0"}`} />
@@ -354,7 +354,7 @@ export default function RetailerAgreementPage() {
 
             <FormControlLabel
               control={<Checkbox checked={accepted} onChange={(e) => setAccepted(e.target.checked)} sx={{ "&.Mui-checked": { color: BURGUNDY } }} />}
-              label="I have read and understood the complete Agreement, BC Agent Terms, Privacy Policy, and Self-Declaration, and consent to sign."
+              label="I have read and understood the complete Retail Partner Agreement, General Retailer Terms & Conditions, Privacy & Data Security Policy, Retailer Declaration, and Self-Declaration, and consent to sign."
             />
             <Box sx={{ mt: 1.5 }}>
               <Button

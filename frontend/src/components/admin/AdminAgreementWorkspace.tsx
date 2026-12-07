@@ -117,7 +117,7 @@ export default function AdminAgreementWorkspace({ initialTab = "signed" }: { ini
 
   // New Template Version State
   const [verNum, setVerNum] = useState("");
-  const [verTitle, setVerTitle] = useState("Retail Partner & Business Correspondent Agent Agreement");
+  const [verTitle, setVerTitle] = useState("Retail Partner Agreement");
   const [verContent, setVerContent] = useState("");
   const [verEffDate, setVerEffDate] = useState("");
   const [verFile, setVerFile] = useState<File | null>(null);
@@ -206,6 +206,16 @@ export default function AdminAgreementWorkspace({ initialTab = "signed" }: { ini
       await loadAll();
     } catch (err: any) {
       setFeedback({ type: "error", text: err?.response?.data?.detail || "Toggle failed." });
+    }
+  };
+
+  const handleToggleVersion = async (versionRefId: number, active: boolean) => {
+    try {
+      await apiClient.patch(`/api/v1/admin/agreements/versions/${versionRefId}/toggle`, { is_active: active });
+      setFeedback({ type: "success", text: `Agreement version ${active ? "activated" : "deactivated"}.` });
+      await loadAll();
+    } catch (err: any) {
+      setFeedback({ type: "error", text: err?.response?.data?.detail || "Version toggle failed." });
     }
   };
 
@@ -385,9 +395,14 @@ export default function AdminAgreementWorkspace({ initialTab = "signed" }: { ini
               <Grid size={{ xs: 12, sm: 3 }}>
                 <TextField select fullWidth size="small" label="Status" value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setPage(0); }}>
                   <MenuItem value="ALL">All Statuses</MenuItem>
+                  <MenuItem value="DRAFT">Draft</MenuItem>
+                  <MenuItem value="PENDING_RETAILER_SIGNATURE">Pending Retailer Signature</MenuItem>
+                  <MenuItem value="RETAILER_SIGNED">Retailer Signed</MenuItem>
                   <MenuItem value="PENDING_COMPANY_APPROVAL">Pending Company Approval</MenuItem>
+                  <MenuItem value="COMPANY_APPROVED">Company Approved</MenuItem>
                   <MenuItem value="FULLY_EXECUTED">Fully Executed</MenuItem>
                   <MenuItem value="REJECTED">Rejected</MenuItem>
+                  <MenuItem value="SUPERSEDED">Superseded</MenuItem>
                 </TextField>
               </Grid>
               <Grid size={{ xs: 6, sm: 2.5 }}>
@@ -467,8 +482,8 @@ export default function AdminAgreementWorkspace({ initialTab = "signed" }: { ini
         {/* Tab 1: Agreement Template */}
         {tab === 1 && (
           <Box sx={{ p: 2.5 }}>
-            <Alert severity="info" sx={{ mb: 2 }}>
-              Original legal wording from <code>agreement.txt</code> is preserved verbatim in v1.0. Historical dates (April 14 2017), pin variations, and the IT Act 2000 electronic-record statement are flagged for legal review before modification.
+            <Alert severity="warning" sx={{ mb: 2 }}>
+              <strong>Legal Review Gate (Required Before Publishing):</strong> YES Bank and BC Agent sections have been removed while preserving applicable Retail Partner clauses verbatim. Please have authorized legal personnel review: (1) outdated date (<code>April 14 2017</code>), (2) conflicting company PIN codes (<code>600 228</code> vs <code>600 258</code>) and Mumbai jurisdiction vs Chennai office, (3) the IT Act 2000 electronic-record statement (&ldquo;does not require any physical or digital signatures&rdquo;) vs the digital signing workflow, and (4) legal approval of uploaded signature images &amp; PAN-based PDF password protection.
             </Alert>
             <Card variant="outlined">
               <CardContent>
@@ -649,7 +664,12 @@ export default function AdminAgreementWorkspace({ initialTab = "signed" }: { ini
                       <TableCell>{v.title}</TableCell>
                       <TableCell>{v.source_file_type}</TableCell>
                       <TableCell><Chip size="small" label={v.is_published ? "PUBLISHED" : "DRAFT"} color={v.is_published ? "success" : "default"} /></TableCell>
-                      <TableCell><Chip size="small" label={v.is_active ? "ACTIVE" : "INACTIVE"} color={v.is_active ? "primary" : "default"} /></TableCell>
+                      <TableCell>
+                        <Stack direction="row" spacing={1} alignItems="center">
+                          <Switch size="small" checked={Boolean(v.is_active)} onChange={(e) => handleToggleVersion(v.ref_id, e.target.checked)} />
+                          <Chip size="small" label={v.is_active ? "ACTIVE" : "INACTIVE"} color={v.is_active ? "primary" : "default"} />
+                        </Stack>
+                      </TableCell>
                       <TableCell align="right">
                         <Stack direction="row" spacing={1} justifyContent="flex-end">
                           <Button size="small" onClick={() => setViewVersion(v)} startIcon={<VisibilityRoundedIcon fontSize="small" />}>
