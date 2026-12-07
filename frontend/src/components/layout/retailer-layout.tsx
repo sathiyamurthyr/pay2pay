@@ -770,6 +770,7 @@ export const RetailerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
       title: "ACCOUNT",
       items: [
         { label: "Profile", path: "/retailer/profile", icon: PersonIcon },
+        { label: "Retailer Agreement", path: "/retailer/agreement", icon: ReceiptLongIcon },
         { label: "Settings", path: "/retailer/security", icon: ShieldIcon },
         { label: "Logout", path: "/logout", icon: LogoutIcon },
       ],
@@ -801,6 +802,16 @@ export const RetailerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
         acct.push({ label: "Logout", path: "/logout", icon: LogoutIcon });
       }
       categories = Array.from(grouped.entries()).map(([title, items]) => ({ title, items }));
+      const hasAgr = categories.some((c) => c.items.some((i) => i.path === "/retailer/agreement"));
+      if (!hasAgr) {
+        const acct = categories.find((c) => c.title.toUpperCase().includes("ACCOUNT"));
+        const agrItem = { label: "Retailer Agreement", path: "/retailer/agreement", icon: ReceiptLongIcon };
+        if (acct) {
+          acct.items.unshift(agrItem);
+        } else {
+          categories.push({ title: "MY ACCOUNT", items: [agrItem] });
+        }
+      }
     } else {
       categories = fallbackCategories.map((c) => ({ ...c, items: [...c.items] }));
     }

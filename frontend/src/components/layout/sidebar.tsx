@@ -195,6 +195,16 @@ const ADMIN_NAV: NavCategory[] = [
     ],
   },
   {
+    category: "Agreement Management",
+    items: [
+      { label: "Agreement Template", href: "/admin/agreements/template", icon: FileText },
+      { label: "Company Logo", href: "/admin/agreements/logo", icon: Globe },
+      { label: "Director Signature", href: "/admin/agreements/director-signature", icon: ShieldCheck },
+      { label: "Agreement Versions", href: "/admin/agreements/versions", icon: Layers },
+      { label: "Signed Agreements", href: "/admin/agreements", icon: ScrollText },
+    ],
+  },
+  {
     category: "Reports",
     items: [
       { label: "Transaction Report", href: "/admin/reports/transactions", icon: FileText, badge: "Master" },
