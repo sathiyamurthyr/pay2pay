@@ -12,7 +12,8 @@ import uuid
 import pytest
 from httpx import ASGITransport, AsyncClient
 from PIL import Image
-from sqlalchemy import BigInteger
+from pypdf import PdfReader
+from sqlalchemy import BigInteger, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.ext.compiler import compiles
@@ -215,15 +216,67 @@ async def test_agreement_full_workflow_and_security(agreement_db):
         assert executed["has_executed_pdf"] is True
         assert len(executed["pdf_sha256"]) == 64
 
-        # 10. Download PDF from both Retailer & Admin and verify SHA-256 checksum
+        # 10. Download PDF from both Retailer & Admin and verify SHA-256 checksum + AES-256 PAN encryption
         r_pdf = await client.get(f"/api/v1/retailer/agreement/download?agreement_ref_id={agr['ref_id']}", headers=r1)
         a_pdf = await client.get(f"/api/v1/admin/agreements/{agr['ref_id']}/download", headers=adm1)
         assert r_pdf.status_code == 200 and a_pdf.status_code == 200
         assert r_pdf.content[:4] == b"%PDF"
         assert hashlib.sha256(r_pdf.content).hexdigest() == executed["pdf_sha256"]
         assert hashlib.sha256(a_pdf.content).hexdigest() == executed["pdf_sha256"]
+        cd = r_pdf.headers.get("content-disposition", "")
+        assert "Retailer_Agreement_" in cd and "_Signed.pdf" in cd
+
+        reader = PdfReader(io.BytesIO(r_pdf.content))
+        assert reader.is_encrypted is True
+        assert reader.decrypt("WRONGPAN99") == 0
+        assert reader.decrypt("ABCDE1234F") != 0
+        assert len(reader.pages) >= 1
+
+        # Cross-company admin cannot download Company 1's agreement
+        assert (await client.get(f"/api/v1/admin/agreements/{agr['ref_id']}/download", headers=adm2)).status_code == 404
 
         # 11. Audit logs recorded signing, approval & downloads
         aud = (await client.get(f"/api/v1/admin/agreements/{agr['ref_id']}/audit", headers=adm1)).json()["items"]
         actions = {x["action"] for x in aud}
         assert {"RETAILER_SIGNED", "COMPANY_APPROVED_AND_EXECUTED", "PDF_DOWNLOADED"}.issubset(actions)
+
+
+@pytest.mark.asyncio
+async def test_pan_normalization_and_missing_pan_blocks_pdf(agreement_db):
+    Session, ids = agreement_db
+    r1 = _hdr(ids["r1"], "RETAILER", 1, 101, "N4Y-R101")
+    r2 = _hdr(ids["r2"], "RETAILER", 2, 201, "SMS-R201")
+
+    # Normalize lowercase/whitespace PAN -> UPPERCASE without spaces
+    async with Session() as s:
+        await s.execute(
+            update(RetailerKycModel)
+            .where(RetailerKycModel.retailer_id == ids["r1"])
+            .values(pan_number=" abcde 1234f ")
+        )
+        await s.commit()
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        res_ok = await client.get("/api/v1/retailer/agreement/download", headers=r1)
+        assert res_ok.status_code == 200
+        reader = PdfReader(io.BytesIO(res_ok.content))
+        assert reader.is_encrypted is True
+        assert reader.decrypt(" abcde 1234f ") == 0
+        assert reader.decrypt("ABCDE1234F") != 0
+
+        # Missing PAN blocks PDF generation with 422
+        async with Session() as s:
+            await s.execute(
+                update(RetailerKycModel)
+                .where(RetailerKycModel.retailer_id == ids["r1"])
+                .values(pan_number="")
+            )
+            await s.commit()
+
+        res_missing = await client.get("/api/v1/retailer/agreement/download", headers=r1)
+        assert res_missing.status_code == 422
+        assert "PAN" in res_missing.json()["detail"]
+
+        # Retailer without KYC record in another company also blocked
+        res_r2 = await client.get("/api/v1/retailer/agreement/download", headers=r2)
+        assert res_r2.status_code == 422

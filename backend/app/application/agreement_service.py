@@ -17,6 +17,7 @@ import io
 import logging
 import os
 import re
+import secrets
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -24,6 +25,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 from cryptography.fernet import Fernet
+from pypdf import PdfReader, PdfWriter
+from pypdf.constants import UserAccessPermissions
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
@@ -98,6 +101,11 @@ def _mask_pan(pan: Optional[str]) -> str:
 
 def _safe_filename(name: str) -> str:
     return re.sub(r"[^a-zA-Z0-9._-]", "_", (name or "file").strip())[:80]
+
+
+def _safe_part(val: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9]+", "_", (val or "").strip()).strip("_")
+    return cleaned[:40] or "NA"
 
 
 def _escape_xml(text_val: str) -> str:
@@ -1023,14 +1031,18 @@ class AgreementService:
         agr.company_signed_at = now_utc
         agr.company_signed_ist = ist_str
 
-        # Generate immutable executed PDF & SHA-256
-        pdf_bytes = cls.build_agreement_pdf(
+        # Generate immutable AES-256 PAN-encrypted executed PDF & SHA-256
+        norm_pan = await cls.resolve_normalized_pan(
+            db, cmp_ref_id=cmp_ref_id, retailer_ref_id=agr.retailer_ref_id
+        )
+        raw_pdf_bytes = cls.build_agreement_pdf(
             agr=agr,
             logo_bytes=cls.read_private_bytes(logo_asset.storage_key) if logo_asset else None,
             retailer_sig_bytes=cls.read_private_bytes(agr.retailer_signature_key) if agr.retailer_signature_key else None,
             director_sig_bytes=dir_sig_bytes,
             include_company_countersign=True,
         )
+        pdf_bytes = cls.encrypt_pdf_aes256(raw_pdf_bytes, norm_pan)
         pdf_sha = hashlib.sha256(pdf_bytes).hexdigest()
         pdf_key = f"retailer-agreements/{int(cmp_ref_id)}/{agr.retailer_ref_id}/{agr.ref_id}/executed-pdf/{agr.agreement_reference}.pdf"
         cls.save_private_bytes(pdf_key, pdf_bytes)
@@ -1133,7 +1145,13 @@ class AgreementService:
             ).scalars().first()
 
         if agr and agr.executed_pdf_key and agr.status == "FULLY_EXECUTED":
+            norm_pan = await cls.resolve_normalized_pan(
+                db, cmp_ref_id=cmp_ref_id, retailer_ref_id=agr.retailer_ref_id
+            )
             pdf_bytes = cls.read_private_bytes(agr.executed_pdf_key)
+            if not PdfReader(io.BytesIO(pdf_bytes)).is_encrypted:
+                pdf_bytes = cls.encrypt_pdf_aes256(pdf_bytes, norm_pan)
+            fname = cls.build_pdf_filename(agr, agr.retailer_snapshot or {})
             await cls.log_audit(
                 db,
                 cmp_ref_id=cmp_ref_id,
@@ -1143,10 +1161,15 @@ class AgreementService:
                 actor_email=actor_email,
                 actor_role=actor_role,
                 ip_address=ip_address,
-                details={"sha256": agr.pdf_sha256},
+                details={"sha256": agr.pdf_sha256, "encrypted": True},
             )
             await db.commit()
-            return pdf_bytes, f"{agr.agreement_reference}.pdf", agr.pdf_sha256
+            return pdf_bytes, fname, agr.pdf_sha256
+
+        target_ret_ref = int(agr.retailer_ref_id if agr else (retailer_ref_id or 0))
+        norm_pan = await cls.resolve_normalized_pan(
+            db, cmp_ref_id=cmp_ref_id, retailer_ref_id=target_ret_ref
+        )
 
         # If not yet executed, generate an unsigned/pending preview PDF using active version + retailer snapshot
         active_ver = (
@@ -1188,14 +1211,79 @@ class AgreementService:
             retailer_snapshot=snap,
             agreement_content_snapshot=active_ver.content_text,
         )
-        pdf_bytes = cls.build_agreement_pdf(
+        raw_pdf_bytes = cls.build_agreement_pdf(
             agr=preview_agr,
             logo_bytes=cls.read_private_bytes(logo_asset.storage_key) if logo_asset else None,
             retailer_sig_bytes=cls.read_private_bytes(agr.retailer_signature_key) if (agr and agr.retailer_signature_key) else None,
             director_sig_bytes=None,
             include_company_countersign=False,
         )
-        return pdf_bytes, f"{preview_agr.agreement_reference}.pdf", None
+        pdf_bytes = cls.encrypt_pdf_aes256(raw_pdf_bytes, norm_pan)
+        fname = cls.build_pdf_filename(preview_agr, snap)
+        return pdf_bytes, fname, None
+
+    @classmethod
+    async def resolve_normalized_pan(
+        cls,
+        db: AsyncSession,
+        *,
+        cmp_ref_id: int,
+        retailer_ref_id: int,
+    ) -> str:
+        """Retrieves retailer PAN from verified KYC record and normalizes to UPPERCASE without spaces."""
+        ret = (
+            await db.execute(
+                select(RetailerModel).where(
+                    RetailerModel.retailer_ref_id == int(retailer_ref_id),
+                    RetailerModel.company_ref_id == int(cmp_ref_id),
+                )
+            )
+        ).scalars().first()
+        if not ret:
+            raise LookupError("Retailer record not found for PAN verification.")
+        kyc = (
+            await db.execute(select(RetailerKycModel).where(RetailerKycModel.retailer_id == ret.public_id))
+        ).scalars().first()
+        raw_pan = getattr(kyc, "pan_number", None) if kyc else None
+        norm_pan = re.sub(r"\s+", "", (raw_pan or "")).strip().upper()
+        if not re.fullmatch(r"[A-Z]{5}[0-9]{4}[A-Z]", norm_pan):
+            raise ValueError(
+                "Valid registered PAN number is required to generate your password-protected agreement PDF. Please update and verify your KYC information."
+            )
+        return norm_pan
+
+    @staticmethod
+    def encrypt_pdf_aes256(raw_pdf_bytes: bytes, user_password: str) -> bytes:
+        """Applies AES-256 encryption and verifies decryption before returning."""
+        if not user_password:
+            raise ValueError("PDF password cannot be empty.")
+        reader = PdfReader(io.BytesIO(raw_pdf_bytes))
+        writer = PdfWriter()
+        writer.append_pages_from_reader(reader)
+        owner_password = secrets.token_urlsafe(32)
+        writer.encrypt(
+            user_password=user_password,
+            owner_password=owner_password,
+            algorithm="AES-256",
+            permissions_flag=UserAccessPermissions.PRINT,
+        )
+        out = io.BytesIO()
+        writer.write(out)
+        enc_bytes = out.getvalue()
+
+        verify = PdfReader(io.BytesIO(enc_bytes))
+        if not verify.is_encrypted:
+            raise RuntimeError("PDF encryption verification failed: output is not encrypted.")
+        if verify.decrypt(user_password) == 0:
+            raise RuntimeError("PDF encryption verification failed: user password could not decrypt.")
+        return enc_bytes
+
+    @staticmethod
+    def build_pdf_filename(agr: RetailerAgreementModel, snap: Dict[str, Any]) -> str:
+        r_name = _safe_part(str(snap.get("retailer_name") or snap.get("business_name") or "Retailer"))
+        r_id = _safe_part(str(snap.get("retailer_id") or agr.retailer_ref_id))
+        a_ref = _safe_part(agr.agreement_reference)
+        return f"Retailer_Agreement_{r_name}_{r_id}_{a_ref}_Signed.pdf"
 
     @classmethod
     def build_agreement_pdf(

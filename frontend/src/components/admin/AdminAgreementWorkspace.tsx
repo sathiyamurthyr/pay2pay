@@ -39,6 +39,7 @@ import CancelRoundedIcon from "@mui/icons-material/CancelRounded";
 import HistoryRoundedIcon from "@mui/icons-material/HistoryRounded";
 import VisibilityRoundedIcon from "@mui/icons-material/VisibilityRounded";
 import RefreshRoundedIcon from "@mui/icons-material/RefreshRounded";
+import LockRoundedIcon from "@mui/icons-material/LockRounded";
 import apiClient from "@/lib/api";
 
 export type AdminAgreementTab = "signed" | "template" | "logo" | "director-signature" | "versions";
@@ -98,6 +99,8 @@ export default function AdminAgreementWorkspace({ initialTab = "signed" }: { ini
   const [auditLogs, setAuditLogs] = useState<any[] | null>(null);
   const [rejectTarget, setRejectTarget] = useState<any | null>(null);
   const [rejectReason, setRejectReason] = useState("");
+  const [downloadTarget, setDownloadTarget] = useState<any | null>(null);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
 
   // Logo Upload State
   const [logoFile, setLogoFile] = useState<File | null>(null);
@@ -264,17 +267,56 @@ export default function AdminAgreementWorkspace({ initialTab = "signed" }: { ini
     }
   };
 
+  const safePart = (val: unknown, fallback: string) => {
+    const cleaned = String(val ?? "")
+      .trim()
+      .replace(/[^A-Za-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "");
+    return (cleaned || fallback).slice(0, 48);
+  };
+
+  const buildAdminDownloadFilename = (agr: any) => {
+    const rName = safePart(agr?.retailer_name || agr?.shop_name, "Retailer");
+    const rId = safePart(agr?.retailer_id, "ID");
+    const aRef = safePart(agr?.agreement_reference, "Agreement");
+    return `Retailer_Agreement_${rName}_${rId}_${aRef}_Signed.pdf`;
+  };
+
+  const extractBlobError = async (err: any, fallback: string): Promise<string> => {
+    const dataBlob = err?.response?.data;
+    if (dataBlob instanceof Blob) {
+      try {
+        const txt = await dataBlob.text();
+        const parsed = JSON.parse(txt);
+        if (parsed?.detail) return String(parsed.detail);
+      } catch {
+        // ignore parse error
+      }
+    } else if (err?.response?.data?.detail) {
+      return String(err.response.data.detail);
+    }
+    return fallback;
+  };
+
   const handleDownloadPdf = async (agr: any) => {
     try {
+      setDownloadingPdf(true);
       const res = await apiClient.get(`/api/v1/admin/agreements/${agr.ref_id}/download`, { responseType: "blob" });
+      const cd: string = res.headers?.["content-disposition"] || "";
+      const match = cd.match(/filename="?([^"]+)"?/i);
+      const resolvedName = match?.[1] || buildAdminDownloadFilename(agr);
       const url = URL.createObjectURL(res.data);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `${agr.agreement_reference}.pdf`;
+      a.download = resolvedName;
       a.click();
       URL.revokeObjectURL(url);
+      setDownloadTarget(null);
     } catch (err: any) {
-      setFeedback({ type: "error", text: err?.response?.data?.detail || "PDF download failed." });
+      const msg = await extractBlobError(err, "PDF download failed.");
+      setFeedback({ type: "error", text: msg });
+    } finally {
+      setDownloadingPdf(false);
     }
   };
 
@@ -394,7 +436,7 @@ export default function AdminAgreementWorkspace({ initialTab = "signed" }: { ini
                         <TableCell align="right">
                           <Stack direction="row" spacing={0.5} justifyContent="flex-end">
                             <Button size="small" onClick={() => handleViewDetail(a)} startIcon={<VisibilityRoundedIcon fontSize="small" />}>View</Button>
-                            <Button size="small" onClick={() => handleDownloadPdf(a)} startIcon={<DownloadRoundedIcon fontSize="small" />}>PDF</Button>
+                            <Button size="small" onClick={() => setDownloadTarget(a)} startIcon={<DownloadRoundedIcon fontSize="small" />}>PDF</Button>
                             {a.status === "PENDING_COMPANY_APPROVAL" && (
                               <>
                                 <Button size="small" color="success" variant="contained" onClick={() => handleApprove(a)} startIcon={<CheckCircleRoundedIcon fontSize="small" />}>Approve</Button>
@@ -703,6 +745,69 @@ export default function AdminAgreementWorkspace({ initialTab = "signed" }: { ini
           </Table>
         </DialogContent>
         <DialogActions><Button onClick={() => setAuditLogs(null)}>Close</Button></DialogActions>
+      </Dialog>
+
+      {/* Download Confirmation Dialog */}
+      <Dialog open={Boolean(downloadTarget)} onClose={() => !downloadingPdf && setDownloadTarget(null)} maxWidth="sm" fullWidth>
+        <DialogTitle sx={{ display: "flex", alignItems: "center", gap: 1, fontWeight: 700 }}>
+          <LockRoundedIcon sx={{ color: BURGUNDY }} />
+          Download Your Signed Agreement
+        </DialogTitle>
+        <DialogContent dividers>
+          <Alert severity="info" sx={{ mb: 2 }}>
+            Your signed retailer agreement is password protected for security.
+          </Alert>
+          <Stack spacing={1.25}>
+            <Box>
+              <Typography variant="caption" color="text.secondary">
+                Agreement Filename
+              </Typography>
+              <Typography variant="body2" fontWeight={600} sx={{ wordBreak: "break-all" }}>
+                {downloadTarget ? buildAdminDownloadFilename(downloadTarget) : ""}
+              </Typography>
+            </Box>
+            <Stack direction="row" spacing={3}>
+              <Box>
+                <Typography variant="caption" color="text.secondary">
+                  Agreement Reference
+                </Typography>
+                <Typography variant="body2" fontWeight={600}>
+                  {downloadTarget?.agreement_reference || "-"}
+                </Typography>
+              </Box>
+              <Box>
+                <Typography variant="caption" color="text.secondary">
+                  Agreement Version
+                </Typography>
+                <Typography variant="body2" fontWeight={600}>
+                  v{downloadTarget?.version_number || "1.0"}
+                </Typography>
+              </Box>
+            </Stack>
+            <Paper variant="outlined" sx={{ p: 1.5, bgcolor: "#FAF8F9", borderRadius: 1.5 }}>
+              <Typography variant="subtitle2" fontWeight={700} gutterBottom>
+                PDF Password Instructions
+              </Typography>
+              <Typography variant="body2" color="text.secondary">
+                To open the downloaded PDF, enter the retailer&apos;s registered PAN number in UPPERCASE without spaces.
+              </Typography>
+            </Paper>
+          </Stack>
+        </DialogContent>
+        <DialogActions sx={{ px: 3, py: 2 }}>
+          <Button onClick={() => setDownloadTarget(null)} disabled={downloadingPdf} sx={{ textTransform: "none" }}>
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            startIcon={<DownloadRoundedIcon />}
+            disabled={downloadingPdf || !downloadTarget}
+            onClick={() => downloadTarget && handleDownloadPdf(downloadTarget)}
+            sx={{ bgcolor: BURGUNDY, "&:hover": { bgcolor: "#85072F" }, textTransform: "none", fontWeight: 600 }}
+          >
+            {downloadingPdf ? "Downloading..." : "Download"}
+          </Button>
+        </DialogActions>
       </Dialog>
     </Box>
   );

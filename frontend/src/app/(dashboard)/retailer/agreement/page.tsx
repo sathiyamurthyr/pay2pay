@@ -10,6 +10,10 @@ import {
   Checkbox,
   Chip,
   CircularProgress,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
   Divider,
   FormControlLabel,
   Grid,
@@ -21,6 +25,7 @@ import DownloadRoundedIcon from "@mui/icons-material/DownloadRounded";
 import DrawRoundedIcon from "@mui/icons-material/DrawRounded";
 import ClearRoundedIcon from "@mui/icons-material/ClearRounded";
 import CheckCircleRoundedIcon from "@mui/icons-material/CheckCircleRounded";
+import LockRoundedIcon from "@mui/icons-material/LockRounded";
 import apiClient from "@/lib/api";
 
 const BURGUNDY = "#A20A3A";
@@ -36,6 +41,7 @@ export default function RetailerAgreementPage() {
   const [previewSig, setPreviewSig] = useState<string>("");
   const [submitting, setSubmitting] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [downloadConfirmOpen, setDownloadConfirmOpen] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const drawingRef = useRef(false);
@@ -141,6 +147,37 @@ export default function RetailerAgreementPage() {
     }
   };
 
+  const safePart = (val: unknown, fallback: string) => {
+    const cleaned = String(val ?? "")
+      .trim()
+      .replace(/[^A-Za-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "");
+    return (cleaned || fallback).slice(0, 48);
+  };
+
+  const buildDownloadFilename = (agr: any, detObj: any, verObj: any) => {
+    const rName = safePart(detObj?.retailer_name || detObj?.shop_name, "Retailer");
+    const rId = safePart(detObj?.retailer_id, "ID");
+    const aRef = safePart(agr?.agreement_reference || `v${verObj?.version_number || "1.0"}`, "Agreement");
+    return `Retailer_Agreement_${rName}_${rId}_${aRef}_Signed.pdf`;
+  };
+
+  const extractBlobError = async (err: any, fallback: string): Promise<string> => {
+    const dataBlob = err?.response?.data;
+    if (dataBlob instanceof Blob) {
+      try {
+        const txt = await dataBlob.text();
+        const parsed = JSON.parse(txt);
+        if (parsed?.detail) return String(parsed.detail);
+      } catch {
+        // ignore JSON parse failure
+      }
+    } else if (err?.response?.data?.detail) {
+      return String(err.response.data.detail);
+    }
+    return fallback;
+  };
+
   const handleDownloadPdf = async (agrRefId?: number, fileName?: string) => {
     try {
       setDownloading(true);
@@ -149,14 +186,19 @@ export default function RetailerAgreementPage() {
         params,
         responseType: "blob",
       });
+      const cd: string = res.headers?.["content-disposition"] || "";
+      const match = cd.match(/filename="?([^"]+)"?/i);
+      const resolvedName = match?.[1] || fileName || "Retailer_Agreement_Signed.pdf";
       const url = URL.createObjectURL(res.data);
       const a = document.createElement("a");
       a.href = url;
-      a.download = fileName || `Retailer_Agreement.pdf`;
+      a.download = resolvedName;
       a.click();
       URL.revokeObjectURL(url);
+      setDownloadConfirmOpen(false);
     } catch (err: any) {
-      setFeedback({ type: "error", text: err?.response?.data?.detail || "Failed to download PDF." });
+      const msg = await extractBlobError(err, "Failed to download PDF.");
+      setFeedback({ type: "error", text: msg });
     } finally {
       setDownloading(false);
     }
@@ -213,7 +255,7 @@ export default function RetailerAgreementPage() {
             variant="outlined"
             startIcon={<DownloadRoundedIcon />}
             disabled={downloading || !ver}
-            onClick={() => handleDownloadPdf(cur?.ref_id, cur ? `${cur.agreement_reference}.pdf` : undefined)}
+            onClick={() => setDownloadConfirmOpen(true)}
             sx={{ borderColor: BURGUNDY, color: BURGUNDY, textTransform: "none", fontWeight: 600 }}
           >
             {cur?.status === "FULLY_EXECUTED" ? "Download Signed PDF" : "Download Agreement PDF"}
@@ -334,6 +376,68 @@ export default function RetailerAgreementPage() {
             : `Agreement ${cur.agreement_reference} signed on ${cur.retailer_signed_ist}. Status: ${cur.status} (Awaiting Company Countersignature).`}
         </Alert>
       ) : null}
+
+      <Dialog open={downloadConfirmOpen} onClose={() => !downloading && setDownloadConfirmOpen(false)} maxWidth="sm" fullWidth>
+        <DialogTitle sx={{ display: "flex", alignItems: "center", gap: 1, fontWeight: 700 }}>
+          <LockRoundedIcon sx={{ color: BURGUNDY }} />
+          Download Your Signed Agreement
+        </DialogTitle>
+        <DialogContent dividers>
+          <Alert severity="info" sx={{ mb: 2 }}>
+            Your signed retailer agreement is password protected for security.
+          </Alert>
+          <Stack spacing={1.25}>
+            <Box>
+              <Typography variant="caption" color="text.secondary">
+                Agreement Filename
+              </Typography>
+              <Typography variant="body2" fontWeight={600} sx={{ wordBreak: "break-all" }}>
+                {buildDownloadFilename(cur, det, ver)}
+              </Typography>
+            </Box>
+            <Stack direction="row" spacing={3}>
+              <Box>
+                <Typography variant="caption" color="text.secondary">
+                  Agreement Reference
+                </Typography>
+                <Typography variant="body2" fontWeight={600}>
+                  {cur?.agreement_reference || "Pending Execution"}
+                </Typography>
+              </Box>
+              <Box>
+                <Typography variant="caption" color="text.secondary">
+                  Agreement Version
+                </Typography>
+                <Typography variant="body2" fontWeight={600}>
+                  v{ver?.version_number || "1.0"}
+                </Typography>
+              </Box>
+            </Stack>
+            <Paper variant="outlined" sx={{ p: 1.5, bgcolor: "#FAF8F9", borderRadius: 1.5 }}>
+              <Typography variant="subtitle2" fontWeight={700} gutterBottom>
+                PDF Password Instructions
+              </Typography>
+              <Typography variant="body2" color="text.secondary">
+                To open the downloaded PDF, enter your registered PAN number in UPPERCASE without spaces.
+              </Typography>
+            </Paper>
+          </Stack>
+        </DialogContent>
+        <DialogActions sx={{ px: 3, py: 2 }}>
+          <Button onClick={() => setDownloadConfirmOpen(false)} disabled={downloading} sx={{ textTransform: "none" }}>
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            startIcon={<DownloadRoundedIcon />}
+            disabled={downloading}
+            onClick={() => handleDownloadPdf(cur?.ref_id, buildDownloadFilename(cur, det, ver))}
+            sx={{ bgcolor: BURGUNDY, "&:hover": { bgcolor: "#85072F" }, textTransform: "none", fontWeight: 600 }}
+          >
+            {downloading ? "Downloading..." : "Download"}
+          </Button>
+        </DialogActions>
+      </Dialog>
     </Box>
   );
 }

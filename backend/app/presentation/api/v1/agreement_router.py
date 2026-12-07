@@ -406,6 +406,8 @@ async def admin_download_agreement_pdf(
         return Response(content=pdf_bytes, media_type="application/pdf", headers=hdrs)
     except LookupError as le:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(le))
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(ve))
 
 
 @router.get("/admin/agreements/{agreement_ref_id}/signature/{kind}")
@@ -533,3 +535,5 @@ async def retailer_download_agreement_pdf(
         return Response(content=pdf_bytes, media_type="application/pdf", headers=hdrs)
     except LookupError as le:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(le))
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(ve))
