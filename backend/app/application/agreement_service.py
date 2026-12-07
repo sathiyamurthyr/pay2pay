@@ -1030,6 +1030,7 @@ class AgreementService:
         agr.company_approved_by = actor_email
         agr.company_signed_at = now_utc
         agr.company_signed_ist = ist_str
+        agr.status = "FULLY_EXECUTED"
 
         # Generate immutable AES-256 PAN-encrypted executed PDF & SHA-256
         norm_pan = await cls.resolve_normalized_pan(
@@ -1049,7 +1050,6 @@ class AgreementService:
 
         agr.executed_pdf_key = pdf_key
         agr.pdf_sha256 = pdf_sha
-        agr.status = "FULLY_EXECUTED"
 
         await cls.log_audit(
             db,

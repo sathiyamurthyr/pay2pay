@@ -231,6 +231,8 @@ async def test_agreement_full_workflow_and_security(agreement_db):
         assert reader.decrypt("WRONGPAN99") == 0
         assert reader.decrypt("ABCDE1234F") != 0
         assert len(reader.pages) >= 1
+        first_page_text = reader.pages[0].extract_text() or ""
+        assert "FULLY_EXECUTED" in first_page_text
 
         # Cross-company admin cannot download Company 1's agreement
         assert (await client.get(f"/api/v1/admin/agreements/{agr['ref_id']}/download", headers=adm2)).status_code == 404
