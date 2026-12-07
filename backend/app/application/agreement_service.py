@@ -1036,6 +1036,10 @@ class AgreementService:
         norm_pan = await cls.resolve_normalized_pan(
             db, cmp_ref_id=cmp_ref_id, retailer_ref_id=agr.retailer_ref_id
         )
+        snap = dict(agr.retailer_snapshot or {})
+        if not snap.get("pan_masked") or snap.get("pan_masked") == "Not Provided":
+            snap["pan_masked"] = _mask_pan(norm_pan)
+            agr.retailer_snapshot = snap
         raw_pdf_bytes = cls.build_agreement_pdf(
             agr=agr,
             logo_bytes=cls.read_private_bytes(logo_asset.storage_key) if logo_asset else None,
@@ -1198,7 +1202,9 @@ class AgreementService:
             )
         ).scalars().first()
 
-        snap = agr.retailer_snapshot if agr else (await cls.build_retailer_snapshot(db, cmp_ref_id=cmp_ref_id, retailer_ref_id=int(retailer_ref_id or 0)))[0]
+        snap = dict(agr.retailer_snapshot if agr else (await cls.build_retailer_snapshot(db, cmp_ref_id=cmp_ref_id, retailer_ref_id=int(retailer_ref_id or 0)))[0])
+        if not snap.get("pan_masked") or snap.get("pan_masked") == "Not Provided":
+            snap["pan_masked"] = _mask_pan(norm_pan)
         preview_agr = agr or RetailerAgreementModel(
             agreement_reference=f"PREVIEW-{cmp_ref_id}-{retailer_ref_id or 0}",
             cmp_ref_id=int(cmp_ref_id),
