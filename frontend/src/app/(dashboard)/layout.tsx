@@ -7,7 +7,6 @@ import { RetailerLayout } from "@/components/layout/retailer-layout";
 import { Sidebar } from "@/components/layout/sidebar";
 import { Navbar } from "@/components/layout/navbar";
 import "@/app/admin.css";
-import "@/app/(dashboard)/retailer/payin/payin.css";
 
 const DEV_BYPASS = false;
 
@@ -177,7 +176,12 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
   if (isAdminOrSuperAdminRoute || (isSuperAdminOrAdminUser && !pathname?.startsWith("/retailer"))) {
     return (
-      <div className="admin-portal-theme flex h-screen bg-[#F8FAFC] text-[#0F172A] overflow-hidden" data-portal="admin">
+      <div
+        className="admin-portal-theme flex h-screen bg-[var(--company-background,#F8FAFC)] text-[var(--company-text,#0F172A)] overflow-hidden"
+        data-portal="admin"
+        data-company={user?.company_code || ""}
+        data-company-theme={user?.company_code || "NEUTRAL"}
+      >
         <Sidebar alwaysExpanded={true} />
         <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
           <Navbar />

@@ -10,7 +10,7 @@
  * Master authoritative color palette for SMSPAY enterprise fintech theme.
  */
 
-:root {
+[data-company-theme] {
   /* ── Primary Brand Palette (Domain Aware) ── */
   --color-primary-navy: #102A43;
   --color-primary-blue: var(--brand-primary, #2563EB);
@@ -84,7 +84,7 @@
  * Master authoritative gradient systems for SMSPAY enterprise fintech theme.
  */
 
-:root {
+[data-company-theme] {
   /* ── Application Header Gradient ── */
   --gradient-header: linear-gradient(110deg, #102A43 0%, #1D4ED8 65%, #0D9488 100%);
 
@@ -118,7 +118,7 @@
  * Frosted glass surfaces, dark-glass controls, and depth effects.
  */
 
-:root {
+[data-company-theme] {
   /* ── Light Surface Glass (Cards & Containers) ── */
   --glass-bg: rgba(255, 255, 255, 0.78);
   --glass-bg-hover: rgba(255, 255, 255, 0.90);
@@ -156,7 +156,7 @@
  * High-legibility enterprise fintech typography hierarchy.
  */
 
-:root {
+[data-company-theme] {
   /* ── Font Families ── */
   --font-family-sans: 'Inter', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   --font-family-mono: var(--font-geist-mono), 'JetBrains Mono', 'Roboto Mono', 'SF Mono', Consolas, monospace;
@@ -202,7 +202,7 @@
  * SMSPAY Central Design Tokens: Spacing, Radii, Z-Index & Transitions
  */
 
-:root {
+[data-company-theme] {
   /* ── Spacing Scale ── */
   --space-2xs: 0.125rem; /* 2px */
   --space-xs: 0.25rem;   /* 4px */
@@ -244,7 +244,7 @@
  * SMSPAY Central Design Tokens: Shadows & Elevation
  */
 
-:root {
+[data-company-theme] {
   /* ── Depth & Elevation ── */
   --shadow-2xs: 0 1px 2px rgba(16, 42, 67, 0.04);
   --shadow-xs: 0 1px 3px rgba(16, 42, 67, 0.05);

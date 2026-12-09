@@ -70,14 +70,14 @@ export default function RetailerSecurityPage() {
         </div>
 
         {/* Tab Switcher */}
-        <div className="flex items-center gap-1 p-1 rounded-xl bg-neutral-900 border border-neutral-800 self-start sm:self-auto">
+        <div className="flex items-center gap-1 p-1 rounded-xl bg-[var(--company-background,#F8FAFC)] border border-[var(--company-border,#E2E8F0)] self-start sm:self-auto">
           <button
             type="button"
             onClick={() => setActiveTab("vault")}
             className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${
               activeTab === "vault"
-                ? "bg-amber-500 text-neutral-950 shadow-sm"
-                : "text-neutral-400 hover:text-white"
+                ? "bg-[var(--company-button)] text-[var(--company-button-text)] shadow-sm"
+                : "text-slate-600 hover:text-[var(--company-text,#0F172A)]"
             }`}
           >
             <Database className="w-3.5 h-3.5" />
@@ -88,8 +88,8 @@ export default function RetailerSecurityPage() {
             onClick={() => setActiveTab("pin")}
             className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${
               activeTab === "pin"
-                ? "bg-amber-500 text-neutral-950 shadow-sm"
-                : "text-neutral-400 hover:text-white"
+                ? "bg-[var(--company-button)] text-[var(--company-button-text)] shadow-sm"
+                : "text-slate-600 hover:text-[var(--company-text,#0F172A)]"
             }`}
           >
             <KeyRound className="w-3.5 h-3.5" />

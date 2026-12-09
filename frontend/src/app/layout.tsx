@@ -1,7 +1,6 @@
 import { headers } from "next/headers";
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
-import "./(dashboard)/retailer/payin/payin.css";
 import Providers from "./providers";
 import { resolveBrandingByHost } from "@/lib/company-branding";
 
@@ -128,32 +127,39 @@ export default async function RootLayout({
     ssrHost = (headersList.get("x-forwarded-host") || headersList.get("host") || "").trim();
   } catch { }
   const ssrBranding = resolveBrandingByHost(ssrHost);
+  const ssrPrimary = ssrBranding?.primary_colour || "";
+  const ssrSecondary = ssrBranding?.secondary_colour || "";
   const htmlStyle: React.CSSProperties = {
     overflowX: "hidden",
     maxWidth: "100vw",
-    ...(ssrBranding?.primary_colour
+    ...(ssrPrimary
       ? ({
-          "--brand-primary": ssrBranding.primary_colour,
-          "--brand-surface": `${ssrBranding.primary_colour}12`,
-          "--brand-border": `${ssrBranding.primary_colour}40`,
-          "--accent": ssrBranding.primary_colour,
+          "--company-primary": ssrPrimary,
+          "--company-accent": ssrPrimary,
+          "--company-button": ssrPrimary,
+          "--company-button-text": "#FFFFFF",
+          "--company-background": ssrBranding?.company_code === "NEAR4YOU" ? "#FAF8F9" : "#F8FAFC",
+          "--company-surface": "#FFFFFF",
+          "--company-text": ssrBranding?.company_code === "NEAR4YOU" ? "#292329" : "#0F172A",
+          "--company-border": ssrBranding?.company_code === "NEAR4YOU" ? "#E8E2E5" : "#E2E8F0",
         } as React.CSSProperties)
       : {}),
-    ...(ssrBranding?.secondary_colour
+    ...(ssrSecondary
       ? ({
-          "--brand-secondary": ssrBranding.secondary_colour,
-          "--accent-gold": ssrBranding.secondary_colour,
-        } as React.CSSProperties)
-      : {}),
-    ...(ssrBranding?.primary_colour && ssrBranding?.secondary_colour
-      ? ({
-          "--brand-gradient": `linear-gradient(135deg, ${ssrBranding.primary_colour} 0%, ${ssrBranding.secondary_colour} 100%)`,
+          "--company-secondary": ssrSecondary,
         } as React.CSSProperties)
       : {}),
   };
 
   return (
-    <html lang="en" className="light" data-company={ssrBranding?.company_code || ""} suppressHydrationWarning style={htmlStyle}>
+    <html
+      lang="en"
+      className="light"
+      data-company={ssrBranding?.company_code || ""}
+      data-company-theme={ssrBranding?.company_code || "NEUTRAL"}
+      suppressHydrationWarning
+      style={htmlStyle}
+    >
       <body className="antialiased min-h-screen bg-[#FFFFFF] text-[var(--text-primary,#0F172A)]" suppressHydrationWarning style={{ overflowX: "hidden", maxWidth: "100vw" }}>
         <script
           id="form-input-sanitizer"

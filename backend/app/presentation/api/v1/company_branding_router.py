@@ -148,10 +148,28 @@ async def get_authenticated_company_branding(
     4. First active company fallback
     """
     tenant_ref_id = None
-    company_ref_id = company_ref_id_param
+    company_ref_id = None
     tenant_id_uuid = None
     company_id_uuid = None
     retailer_ref_id = None
+
+    # Validate optional company_ref_id_param strictly against authenticated JWT role/company
+    if company_ref_id_param is not None:
+        auth_header_pre = request.headers.get("Authorization", "")
+        tok_pre = auth_header_pre.replace("Bearer ", "").strip() if "Bearer " in auth_header_pre else (
+            request.cookies.get("p2p_admin_token")
+            or request.cookies.get("p2p_super_admin_token")
+            or request.cookies.get("p2p_retailer_token")
+            or request.cookies.get("pay2pay_access_token")
+            or request.cookies.get("p2p_access_token")
+        )
+        payload_pre = decode_access_token(tok_pre) if tok_pre else None
+        if not payload_pre:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required for company_ref_id_param.")
+        roles_pre = {str(r).upper() for r in (payload_pre.get("roles") or [])}
+        if not roles_pre.intersection({"SUPER_ADMIN", "PLATFORM_ADMIN"}) and payload_pre.get("company_ref_id") != company_ref_id_param:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-company branding access denied.")
+        company_ref_id = company_ref_id_param
 
     # 1. Resolve authoritatively from incoming HTTP hostname first (never let ?company= or ?domain= spoof production host)
     host_header = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
