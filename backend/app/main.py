@@ -49,6 +49,7 @@ app.mount("/uploads", StaticFiles(directory="uploads"), name="uploads")
 
 @app.on_event("startup")
 async def startup_db():
+    app.state.is_shutting_down = False
     # Reload trigger for bank master 1000 limit
     print("ALL REGISTERED ROUTES:", [r.path for r in app.routes if hasattr(r, 'path')])
     try:
@@ -77,6 +78,16 @@ async def startup_db():
     asyncio.create_task(background_urbanrupee_status_poller(300))
 
 
+@app.on_event("shutdown")
+async def shutdown_graceful():
+    app.state.is_shutting_down = True
+    await asyncio.sleep(0.25)
+    try:
+        await engine.dispose()
+    except Exception:
+        pass
+
+
 # Enterprise CORS Configuration
 app.add_middleware(
     CORSMiddleware,
@@ -92,6 +103,9 @@ app.add_middleware(ApiPayloadSecurityMiddleware)
 
 from app.core.enterprise_api_logging_middleware import EnterpriseApiLoggingMiddleware
 app.add_middleware(EnterpriseApiLoggingMiddleware)
+
+from app.core.observability import ScalabilityAndRateLimitMiddleware, observability_router
+app.add_middleware(ScalabilityAndRateLimitMiddleware)
 
 
 @app.middleware("http")
@@ -636,6 +650,7 @@ app.include_router(bank_deposit_router.router, prefix="/v1")
 app.include_router(bank_deposit_router.router, prefix=f"{settings.API_V1_STR}/api/v1")
 app.include_router(bank_deposit_router.router, prefix="/api")
 app.include_router(bank_deposit_router.router, prefix="")
+app.include_router(observability_router)
 
 @app.get("/health", tags=["Health"])
 @app.get(f"{settings.API_V1_STR}/health", tags=["Health"])
