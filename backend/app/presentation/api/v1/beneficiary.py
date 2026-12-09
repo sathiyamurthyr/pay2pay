@@ -2,13 +2,14 @@
 Beneficiary API Endpoints.
 """
 
-from typing import List, Optional
+from typing import Any, List, Optional
 import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from pydantic import BaseModel, Field
 
 from app.core.database import get_db
+from app.application.dependencies import get_current_token_payload, get_optional_current_user
 from app.application.dtos import APIResponse
 from app.application.beneficiary_dtos import (
     BeneficiaryRegisterRequest as BeneficiaryCreateRequest,
@@ -429,12 +430,29 @@ async def get_bank_branches(
 async def add_and_verify_epic014_beneficiary(
     req: AddAndVerifyBeneficiaryReq,
     request: Request,
+    payload: dict = Depends(get_current_token_payload),
+    current_user: Optional[Any] = Depends(get_optional_current_user),
     db: AsyncSession = Depends(get_db)
 ):
     from app.application.epic014_beneficiary_service import Epic014BeneficiaryService
+    from app.application.menu_favorite_service import MenuFavoriteService
+    from app.application.transaction_security_service import TransactionSecurityService
     from app.infrastructure.db.customer_models import CustomerModel
     from app.infrastructure.db.models import RetailerModel, RetailerWalletModel
     from sqlalchemy import select, or_
+
+    identity = await MenuFavoriteService.resolve_authenticated_identity(
+        db=db, request=request, token_payload=payload, current_user=current_user
+    )
+    await TransactionSecurityService.create_incident_alert(
+        db,
+        cmp_ref_id=int(identity.company_ref_id),
+        user_ref_id=int(identity.user_ref_id or 0),
+        severity="LOW",
+        category="BENEFICIARY_CREATED",
+        title="New beneficiary registration initiated",
+        details={"customer_ref": str(req.customer_id), "actor": identity.actor_email},
+    )
 
     cust_uuid = None
     if isinstance(req.customer_id, str):

@@ -31,6 +31,7 @@ import {
   ChevronRight,
   FileText
 } from "lucide-react";
+import EmergencySecurityPanel from "@/components/security/EmergencySecurityPanel";
 
 // ─── DOMAIN CONFIGURATIONS ───
 interface DomainConfig {
@@ -288,6 +289,7 @@ export default function GlobalSecurityPage() {
 
       {/* ── MAIN WORKSPACE CONTAINER ── */}
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 -mt-6 relative z-20 space-y-8">
+        <EmergencySecurityPanel />
         
         {/* ── 1. MULTI-DOMAIN ARCHITECTURE & CRYPTOGRAPHIC ISOLATION ── */}
         <section className="bg-white/85 backdrop-blur-md border border-slate-200/90 rounded-2xl p-6 sm:p-8 shadow-sm">

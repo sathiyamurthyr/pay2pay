@@ -151,13 +151,15 @@ async def global_exception_handler(request: Request, exc: Exception):
 
 app.include_router(auth.router, prefix=settings.API_V1_STR)
 app.include_router(tenants.router, prefix=settings.API_V1_STR)
-from app.presentation.api.v1 import company_branding_router, company_profile_router
+from app.presentation.api.v1 import company_branding_router, company_profile_router, transaction_security_router
 app.include_router(company_branding_router.router, prefix=settings.API_V1_STR)
 app.include_router(company_branding_router.router, prefix="/api")
 app.include_router(company_branding_router.router, prefix="")
 app.include_router(company_profile_router.router, prefix=settings.API_V1_STR)
 app.include_router(company_profile_router.router, prefix="/api")
 app.include_router(company_profile_router.router, prefix="")
+app.include_router(transaction_security_router.router, prefix=settings.API_V1_STR)
+app.include_router(transaction_security_router.router, prefix="/api")
 app.include_router(companies.router, prefix=settings.API_V1_STR)
 app.include_router(users.router, prefix=settings.API_V1_STR)
 app.include_router(roles.router, prefix=settings.API_V1_STR)

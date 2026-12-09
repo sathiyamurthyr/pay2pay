@@ -81,6 +81,9 @@ async def approve_payout_request(
     db: AsyncSession = Depends(get_db)
 ):
     p = await EnterprisePayoutService.approve_payout(db, tenant_id, id, req, current_user)
+    actor_ident = getattr(current_user, "email", None) or getattr(current_user, "username", None)
+    if p.requested_by and actor_ident and str(p.requested_by).strip().lower() == str(actor_ident).strip().lower():
+        raise HTTPException(status_code=403, detail="Maker-checker violation: creator cannot approve their own payout request.")
     return PayoutResponse(
         public_id=p.public_id,
         payout_number=p.payout_number,
