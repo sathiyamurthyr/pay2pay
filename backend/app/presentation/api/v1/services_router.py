@@ -401,3 +401,173 @@ async def toggle_pos_mode_from_services(
         "mode": result,
         "pos_modes": all_modes
     }
+
+
+class CustomerVerificationConfigUpdateReq(BaseModel):
+    verification_method: str = Field(..., description="PAN or AADHAAR")
+    verification_charge: float = Field(4.00, ge=0, description="Charge per verification in INR")
+    is_enabled: bool = Field(True, description="Enable or disable customer identity verification")
+    company_ref_id: Optional[int] = Field(None, description="Allowed only for SUPER_ADMIN / PLATFORM_ADMIN")
+
+
+def _resolve_authorized_admin_company(
+    request: Request,
+    current_user: Optional[Any],
+    token_payload: Optional[dict],
+    requested_company_ref: Optional[int] = None,
+) -> tuple[int, Optional[uuid.UUID], Optional[str]]:
+    """Enforce Admin authorization and strict company/tenant isolation server-side."""
+    if not current_user and not token_payload:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
+
+    roles: List[str] = []
+    if token_payload:
+        raw_roles = token_payload.get("roles") or []
+        if isinstance(raw_roles, str):
+            raw_roles = [raw_roles]
+        roles.extend(str(r).upper() for r in raw_roles)
+        if token_payload.get("role"):
+            roles.append(str(token_payload["role"]).upper())
+    if current_user and getattr(current_user, "user_type", None):
+        roles.append(str(current_user.user_type).upper())
+
+    allowed_admin_roles = {"ADMIN", "COMPANY_ADMIN", "SUPER_ADMIN", "PLATFORM_ADMIN"}
+    if not any(r in allowed_admin_roles for r in roles):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin authorization required.")
+
+    is_super = any(r in ("SUPER_ADMIN", "PLATFORM_ADMIN") for r in roles)
+    user_comp_ref = getattr(current_user, "company_ref_id", None) if current_user else None
+    if user_comp_ref is None and token_payload and token_payload.get("company_ref_id"):
+        try:
+            user_comp_ref = int(token_payload["company_ref_id"])
+        except (ValueError, TypeError):
+            user_comp_ref = None
+
+    if is_super:
+        target_comp_ref = requested_company_ref or user_comp_ref or resolve_request_company_ref(request) or 1
+    else:
+        auth_comp_ref = user_comp_ref or resolve_request_company_ref(request)
+        if not auth_comp_ref:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Unable to resolve authorized company.")
+        if requested_company_ref is not None and int(requested_company_ref) != int(auth_comp_ref):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-company configuration access denied.")
+        target_comp_ref = int(auth_comp_ref)
+
+    actor_id = getattr(current_user, "public_id", None) if current_user else None
+    actor_email = (
+        getattr(current_user, "email", None)
+        or (token_payload.get("email") if token_payload else None)
+        or (token_payload.get("sub") if token_payload else None)
+    )
+    return target_comp_ref, actor_id, actor_email
+
+
+@router.get("/admin/customer-verification-config")
+async def get_customer_verification_config(
+    request: Request,
+    company_ref_id: Optional[int] = Query(None),
+    db: AsyncSession = Depends(get_db),
+    token_payload: dict = Depends(get_optional_token_payload),
+    current_user: Optional[Any] = Depends(get_optional_current_user),
+):
+    """Get company-wise customer identity verification configuration (PAN / Aadhaar)."""
+    from app.application.customer_identity_verification_service import CustomerIdentityVerificationService
+
+    target_comp_ref, _, _ = _resolve_authorized_admin_company(
+        request, current_user, token_payload, company_ref_id
+    )
+    cfg = await CustomerIdentityVerificationService.get_company_verification_config(db, target_comp_ref)
+    return {"status": "SUCCESS", "data": cfg}
+
+
+@router.put("/admin/customer-verification-config")
+async def update_customer_verification_config(
+    req: CustomerVerificationConfigUpdateReq,
+    request: Request,
+    company_ref_id: Optional[int] = Query(None),
+    db: AsyncSession = Depends(get_db),
+    token_payload: dict = Depends(get_optional_token_payload),
+    current_user: Optional[Any] = Depends(get_optional_current_user),
+):
+    """Update company-wise customer identity verification method, charge, and status with audit trail."""
+    from app.application.customer_identity_verification_service import CustomerIdentityVerificationService
+
+    requested_comp = company_ref_id if company_ref_id is not None else req.company_ref_id
+    target_comp_ref, actor_id, actor_email = _resolve_authorized_admin_company(
+        request, current_user, token_payload, requested_comp
+    )
+    cfg = await CustomerIdentityVerificationService.update_company_verification_config(
+        db=db,
+        company_ref_id=target_comp_ref,
+        verification_method=req.verification_method,
+        verification_charge=req.verification_charge,
+        is_enabled=req.is_enabled,
+        actor_id=actor_id,
+        actor_email=actor_email,
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    return {
+        "status": "SUCCESS",
+        "message": f"Customer verification updated to {cfg['verification_method']} (₹{cfg['verification_charge']:.2f}) for company #{target_comp_ref}.",
+        "data": cfg,
+    }
+
+
+class BankVerificationConfigUpdateReq(BaseModel):
+    verification_method: str = Field(..., description="PENNY_LESS or PENNY_DROP")
+    verification_charge: float = Field(3.54, ge=0, description="Charge per verification in INR")
+    is_enabled: bool = Field(True, description="Enable or disable bank account verification")
+    company_ref_id: Optional[int] = Field(None, description="Allowed only for SUPER_ADMIN / PLATFORM_ADMIN")
+
+
+@router.get("/admin/bank-verification-config")
+async def get_bank_verification_config(
+    request: Request,
+    company_ref_id: Optional[int] = Query(None),
+    db: AsyncSession = Depends(get_db),
+    token_payload: dict = Depends(get_optional_token_payload),
+    current_user: Optional[Any] = Depends(get_optional_current_user),
+):
+    """Get company-wise bank account verification configuration (PENNY_LESS / PENNY_DROP)."""
+    from app.application.bank_verification_service import BankVerificationConfigService
+
+    target_comp_ref, _, _ = _resolve_authorized_admin_company(
+        request, current_user, token_payload, company_ref_id
+    )
+    cfg = await BankVerificationConfigService.get_company_config(db, target_comp_ref)
+    return {"status": "SUCCESS", "data": cfg}
+
+
+@router.put("/admin/bank-verification-config")
+async def update_bank_verification_config(
+    req: BankVerificationConfigUpdateReq,
+    request: Request,
+    company_ref_id: Optional[int] = Query(None),
+    db: AsyncSession = Depends(get_db),
+    token_payload: dict = Depends(get_optional_token_payload),
+    current_user: Optional[Any] = Depends(get_optional_current_user),
+):
+    """Update company-wise bank account verification method (PENNY_LESS / PENNY_DROP), charge, and status."""
+    from app.application.bank_verification_service import BankVerificationConfigService
+
+    requested_comp = company_ref_id if company_ref_id is not None else req.company_ref_id
+    target_comp_ref, actor_id, actor_email = _resolve_authorized_admin_company(
+        request, current_user, token_payload, requested_comp
+    )
+    cfg = await BankVerificationConfigService.update_company_config(
+        db=db,
+        company_ref_id=target_comp_ref,
+        verification_method=req.verification_method,
+        verification_charge=req.verification_charge,
+        is_enabled=req.is_enabled,
+        actor_id=actor_id,
+        actor_email=actor_email,
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    return {
+        "status": "SUCCESS",
+        "message": f"Bank verification updated to {cfg['verification_method']} (₹{cfg['verification_charge']:.2f}) for company #{target_comp_ref}.",
+        "data": cfg,
+    }

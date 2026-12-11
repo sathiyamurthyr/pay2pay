@@ -62,22 +62,134 @@ def _format_photo_url(url: Optional[str]) -> Optional[str]:
     return f"data:image/jpeg;base64,{s}"
 
 
+async def resolve_customer_kyc_verification_info(
+    db: AsyncSession,
+    c: CustomerModel,
+    kyc_obj: Optional[CustomerKycModel] = None,
+) -> Dict[str, Any]:
+    """Resolve authoritative KYC verification method & status from persisted identity/KYC records."""
+    from app.infrastructure.db.ekyc_models import CustomerIdentityVerificationTxnModel
+
+    id_rows = (
+        await db.execute(
+            select(CustomerIdentityModel).where(
+                and_(
+                    CustomerIdentityModel.customer_id == c.public_id,
+                    CustomerIdentityModel.is_deleted == False,
+                )
+            )
+        )
+    ).scalars().all()
+
+    pan_id = next((r for r in id_rows if str(r.identity_type or "").upper() == "PAN"), None)
+    aadhaar_id = next((r for r in id_rows if str(r.identity_type or "").upper() == "AADHAAR"), None)
+
+    if kyc_obj is None:
+        kyc_obj = (
+            await db.execute(
+                select(CustomerKycModel)
+                .where(CustomerKycModel.customer_id == c.public_id)
+                .order_by(CustomerKycModel.created_date.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
+    pan_verified = bool(
+        (pan_id and str(pan_id.verification_status or "").upper() == "VERIFIED")
+        or (kyc_obj and getattr(kyc_obj, "pan_verified", False))
+    )
+    aadhaar_verified = bool(
+        (aadhaar_id and str(aadhaar_id.verification_status or "").upper() == "VERIFIED")
+        or (kyc_obj and getattr(kyc_obj, "aadhaar_verified", False))
+    )
+
+    txn_row = None
+    if not pan_verified and not aadhaar_verified:
+        txn_row = (
+            await db.execute(
+                select(CustomerIdentityVerificationTxnModel)
+                .where(CustomerIdentityVerificationTxnModel.customer_id == c.public_id)
+                .order_by(CustomerIdentityVerificationTxnModel.created_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if txn_row:
+            t_status = str(txn_row.verification_status or "").upper()
+            t_method = str(txn_row.verification_method or "").upper() or None
+            if t_status == "VERIFIED":
+                if t_method == "PAN":
+                    pan_verified = True
+                elif t_method == "AADHAAR":
+                    aadhaar_verified = True
+
+    if pan_verified and not aadhaar_verified:
+        verification_method: Optional[str] = "PAN"
+        kyc_verification_status = "VERIFIED"
+    elif aadhaar_verified:
+        verification_method = "AADHAAR"
+        kyc_verification_status = "VERIFIED"
+    elif txn_row and str(txn_row.verification_status or "").upper() in ("PENDING", "TIMEOUT_PENDING"):
+        verification_method = str(txn_row.verification_method or "").upper() or None
+        kyc_verification_status = "PENDING"
+    elif txn_row and str(txn_row.verification_status or "").upper() in ("FAILED", "REFUNDED"):
+        verification_method = str(txn_row.verification_method or "").upper() or None
+        kyc_verification_status = "FAILED"
+    elif str(c.kyc_status or "").upper() in ("PENDING", "IN_PROGRESS"):
+        verification_method = None
+        kyc_verification_status = "PENDING"
+    elif str(c.kyc_status or "").upper() in ("FAILED", "REJECTED"):
+        verification_method = None
+        kyc_verification_status = "FAILED"
+    elif str(c.kyc_status or "").upper() in ("VERIFIED", "APPROVED") or str(c.kyc_level or "").upper() in (
+        "FULL_KYC",
+        "AADHAAR_KYC",
+    ):
+        # Historical verified customer with no persisted PAN/AADHAAR method record
+        verification_method = None
+        kyc_verification_status = "VERIFIED"
+    else:
+        verification_method = None
+        kyc_verification_status = "NOT_VERIFIED"
+
+    aadhaar_status = (
+        "VERIFIED"
+        if aadhaar_verified
+        else ("FAILED" if kyc_verification_status == "FAILED" and verification_method == "AADHAAR" else "PENDING")
+    )
+
+    return {
+        "verification_method": verification_method,
+        "kyc_verification_status": kyc_verification_status,
+        "pan_verified": pan_verified,
+        "aadhaar_verified": aadhaar_verified,
+        "aadhaar_verification_status": aadhaar_status,
+        "masked_aadhaar": aadhaar_id.identity_number_masked if aadhaar_id else None,
+        "masked_pan": pan_id.identity_number_masked if pan_id else None,
+    }
+
+
 def _to_customer_response(
     c: CustomerModel, 
     photo_url: Optional[str] = None, 
     photo_base64: Optional[str] = None, 
     masked_aadhaar: Optional[str] = None,
+    masked_pan: Optional[str] = None,
     beneficiaries: Optional[List[Dict[str, Any]]] = None,
     aadhaar_verified: Optional[bool] = None,
+    pan_verified: Optional[bool] = None,
     aadhaar_verification_status: Optional[str] = None,
+    verification_method: Optional[str] = None,
+    kyc_verification_status: Optional[str] = None,
 ) -> CustomerResponse:
     formatted_photo = _format_photo_url(photo_url or photo_base64)
-    is_aadhaar_verified = bool(
-        aadhaar_verified or 
-        (c.kyc_status and str(c.kyc_status).upper() in ["VERIFIED", "APPROVED"]) or 
-        (c.kyc_level and str(c.kyc_level).upper() in ["FULL_KYC", "AADHAAR_KYC"])
-    )
+    is_aadhaar_verified = bool(aadhaar_verified)
+    is_pan_verified = bool(pan_verified)
     status_str = "VERIFIED" if is_aadhaar_verified else (aadhaar_verification_status or "PENDING")
+    resolved_kyc_status = kyc_verification_status or (
+        "VERIFIED"
+        if (is_aadhaar_verified or is_pan_verified or str(c.kyc_status or "").upper() in ["VERIFIED", "APPROVED"])
+        else "NOT_VERIFIED"
+    )
     return CustomerResponse(
         public_id=c.public_id,
         customer_number=c.customer_number,
@@ -99,8 +211,12 @@ def _to_customer_response(
         photo_url=formatted_photo,
         photo_base64=formatted_photo,
         masked_aadhaar=masked_aadhaar,
+        masked_pan=masked_pan,
         aadhaar_verified=is_aadhaar_verified,
+        pan_verified=is_pan_verified,
         aadhaar_verification_status=status_str,
+        verification_method=verification_method,
+        kyc_verification_status=resolved_kyc_status,
         beneficiaries=beneficiaries or [],
     )
 
@@ -224,21 +340,20 @@ class CustomerService:
             res_k = await db.execute(select(CustomerKycModel).where(
                 CustomerKycModel.customer_id == c.public_id).order_by(CustomerKycModel.created_date.desc()).limit(1))
             kyc_obj = res_k.scalar_one_or_none()
-            is_aadhaar_verified = bool(
-                (kyc_obj and kyc_obj.aadhaar_verified) or
-                (c.kyc_status and str(c.kyc_status).upper() in ["VERIFIED", "APPROVED"]) or
-                (c.kyc_level and str(c.kyc_level).upper() in ["FULL_KYC", "AADHAAR_KYC"])
-            )
-            aadhaar_status = "VERIFIED" if is_aadhaar_verified else "PENDING"
+            kyc_info = await resolve_customer_kyc_verification_info(db, c, kyc_obj=kyc_obj)
 
             responses.append(_to_customer_response(
                 c, 
                 photo_url=p_url, 
                 photo_base64=p_url, 
-                masked_aadhaar=m_aadhaar, 
+                masked_aadhaar=kyc_info["masked_aadhaar"] or m_aadhaar, 
+                masked_pan=kyc_info["masked_pan"],
                 beneficiaries=b_list,
-                aadhaar_verified=is_aadhaar_verified,
-                aadhaar_verification_status=aadhaar_status
+                aadhaar_verified=kyc_info["aadhaar_verified"],
+                pan_verified=kyc_info["pan_verified"],
+                aadhaar_verification_status=kyc_info["aadhaar_verification_status"],
+                verification_method=kyc_info["verification_method"],
+                kyc_verification_status=kyc_info["kyc_verification_status"],
             ))
         return responses
 

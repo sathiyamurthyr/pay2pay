@@ -144,6 +144,7 @@ export const EnterpriseWorkstationModule: React.FC<EnterpriseWorkstationProps> =
             beneficiary={selectedBeneficiary}
             amount={amount}
             charges={pricingResult.convenienceFee}
+            gstAmount={pricingResult.gstAmount}
             totalPayable={pricingResult.totalPayable}
             transactionMode={selectedMode}
             onBack={() => setCurrentStep(2)}

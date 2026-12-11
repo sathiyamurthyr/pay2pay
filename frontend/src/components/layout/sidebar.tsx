@@ -16,40 +16,15 @@ import {
 import { useAuth } from "@/lib/auth";
 import api from "@/lib/api";
 import { useCompanyBranding } from "@/hooks/useCompanyBranding";
+import { notificationSoundService } from "@/services/notification-sound-service";
 
-// Subtle Web Audio synthesizer for crisp feedback
+// Delegated sidebar feedback sound via centralized NotificationSoundService
 const playStarSound = (isAdded: boolean) => {
-  try {
-    const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
-    const now = ctx.currentTime;
-    if (isAdded) {
-      // Pleasant bright chord
-      [587.33, 739.99, 880.0].forEach((freq, idx) => {
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = "sine";
-        osc.frequency.setValueAtTime(freq, now + idx * 0.05);
-        gain.gain.setValueAtTime(0.1, now + idx * 0.05);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.05 + 0.2);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start(now + idx * 0.05);
-        osc.stop(now + idx * 0.05 + 0.2);
-      });
-    } else {
-      // Soft gentle unpin click
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = "triangle";
-      osc.frequency.setValueAtTime(440, now);
-      gain.gain.setValueAtTime(0.06, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.12);
-    }
-  } catch {}
+  if (isAdded) {
+    notificationSoundService.playSuccess("sidebar-star-add");
+  } else {
+    notificationSoundService.playWarning("sidebar-star-remove");
+  }
 };
 
 interface NavItem {

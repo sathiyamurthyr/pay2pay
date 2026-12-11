@@ -1717,12 +1717,21 @@ export const RetailerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
           {/* Right: Soundbox, Wallet Balance, Notifications, Theme, Profile */}
           <Stack direction="row" spacing={{ xs: 0.5, sm: 1 }} sx={{ alignItems: "center", flexShrink: 0 }}>
             {/* Live Soundbox Toggle Button */}
-            <Tooltip title="Live Soundbox Voice Alerts">
+            <Tooltip title={soundboxEnabled ? "Notification Sound ON (Click to Mute)" : "Notification Sound MUTED (Click to Enable)"}>
               <Button
                 size="small"
                 variant="contained"
                 startIcon={<VolumeUpIcon sx={{ fontSize: 15 }} />}
-                onClick={toggleSoundbox}
+                onClick={() => {
+                  const willEnable = !soundboxEnabled;
+                  toggleSoundbox();
+                  if (willEnable) {
+                    import("@/services/notification-sound-service").then(({ notificationSoundService }) => {
+                      notificationSoundService.initOnUserGesture();
+                      notificationSoundService.playSuccess("soundbox-toggle-on");
+                    });
+                  }
+                }}
                 sx={{
                   borderRadius: "20px",
                   fontSize: "0.72rem",

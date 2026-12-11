@@ -116,6 +116,60 @@ export const SessionLockScreenOverlay: React.FC = () => {
   const inputRef = useRef<HTMLInputElement>(null);
   const isLocked = sessionState === "LOCKED";
 
+  // Automatically attempt fullscreen on lock and on valid user interaction if exited while locked
+  useEffect(() => {
+    if (!isLocked || typeof document === "undefined") return;
+
+    const isCurrentlyFullscreen = () =>
+      Boolean(
+        document.fullscreenElement ||
+          (document as any).webkitFullscreenElement ||
+          (document as any).mozFullScreenElement ||
+          (document as any).msFullscreenElement
+      );
+
+    const tryEnterFullscreen = async () => {
+      if (isCurrentlyFullscreen()) return;
+      const rootEl = document.documentElement as any;
+      const reqFn =
+        rootEl?.requestFullscreen ||
+        rootEl?.webkitRequestFullscreen ||
+        rootEl?.mozRequestFullScreen ||
+        rootEl?.msRequestFullscreen;
+      if (typeof reqFn !== "function") return;
+      try {
+        await reqFn.call(rootEl);
+      } catch {
+        // Browser blocked fullscreen without gesture or denied; keep lock screen visible without popup
+      }
+    };
+
+    tryEnterFullscreen();
+
+    const handleUserGestureReenter = () => {
+      if (isLocked && !isCurrentlyFullscreen()) {
+        tryEnterFullscreen();
+      }
+    };
+
+    const handleFullscreenChange = () => {
+      if (isLocked && !isCurrentlyFullscreen()) {
+        document.addEventListener("pointerdown", handleUserGestureReenter, { once: true });
+        document.addEventListener("keydown", handleUserGestureReenter, { once: true });
+      }
+    };
+
+    document.addEventListener("fullscreenchange", handleFullscreenChange);
+    document.addEventListener("webkitfullscreenchange", handleFullscreenChange);
+
+    return () => {
+      document.removeEventListener("fullscreenchange", handleFullscreenChange);
+      document.removeEventListener("webkitfullscreenchange", handleFullscreenChange);
+      document.removeEventListener("pointerdown", handleUserGestureReenter);
+      document.removeEventListener("keydown", handleUserGestureReenter);
+    };
+  }, [isLocked]);
+
   // Mount tracking for SSR hydration safety & React Portal
   useEffect(() => {
     setMounted(true);
@@ -398,7 +452,7 @@ export const SessionLockScreenOverlay: React.FC = () => {
   const overlayContent = (
     <div
       id="pay2pay-session-lockscreen-root"
-      className="fixed inset-0 z-[9999999] flex flex-col items-center justify-center p-4 sm:p-6 select-none overflow-y-auto overflow-x-hidden bg-[#080B11]/95 backdrop-blur-xl transition-all duration-300"
+      className="fixed inset-0 z-[9999999] flex flex-col items-center justify-center p-4 sm:p-6 select-none overflow-y-auto overflow-x-hidden transition-all duration-300"
       style={{
         minHeight: "100vh",
         minWidth: "100vw",
@@ -408,22 +462,25 @@ export const SessionLockScreenOverlay: React.FC = () => {
       {/* KEYFRAME & ANIMATION INJECTIONS */}
       <style>{`
         @keyframes subtlePulse {
-          0%, 100% { transform: scale(1); box-shadow: 0 0 16px rgba(245, 158, 11, 0.2); }
-          50% { transform: scale(1.04); box-shadow: 0 0 28px rgba(245, 158, 11, 0.45); }
-        }
-        @keyframes goldGlow {
-          0%, 100% { filter: drop-shadow(0 0 8px rgba(245, 158, 11, 0.3)); }
-          50% { filter: drop-shadow(0 0 18px rgba(245, 158, 11, 0.6)); }
+          0%, 100% { transform: scale(1); box-shadow: 0 0 12px rgba(245, 158, 11, 0.22); }
+          50% { transform: scale(1.03); box-shadow: 0 0 20px rgba(245, 158, 11, 0.4); }
         }
         @keyframes cardEnter {
-          from { opacity: 0; transform: scale(0.96) translateY(12px); }
+          from { opacity: 0; transform: scale(0.97) translateY(10px); }
           to { opacity: 1; transform: scale(1) translateY(0); }
         }
         .animate-card-enter {
-          animation: cardEnter 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+          animation: cardEnter 0.3s cubic-bezier(0.16, 1, 0.3, 1) forwards;
         }
         .animate-subtle-pulse {
           animation: subtlePulse 3s infinite ease-in-out;
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .animate-card-enter,
+          .animate-subtle-pulse {
+            animation: none !important;
+            transition: none !important;
+          }
         }
         .gold-gradient-text {
           background: linear-gradient(135deg, #FEF08A 0%, #FBBF24 50%, #F59E0B 100%);
@@ -433,9 +490,13 @@ export const SessionLockScreenOverlay: React.FC = () => {
       `}</style>
 
       {/* ── 1. DYNAMIC 4K WALLPAPER BACKGROUND WITH BLURHASH PLACEHOLDER ── */}
-      <div className="absolute inset-0 z-0 bg-[#080B11] overflow-hidden pointer-events-none">
-        {/* Instant 0ms BlurHash Canvas Placeholder */}
-        <div className="absolute inset-0 z-0 transform scale-110 filter blur-[10px] opacity-75 transition-opacity duration-1000">
+      <div className="fixed inset-0 z-0 bg-[#0B0F19] overflow-hidden pointer-events-none">
+        {/* Instant 0ms BlurHash Canvas Placeholder (fades out once image loads) */}
+        <div
+          className={`absolute inset-0 z-0 transition-opacity duration-700 ${
+            wallpaperLoaded ? "opacity-0" : "opacity-80"
+          }`}
+        >
           <BlurHashCanvas
             blurhash={currentWallpaper.blurhash || KNOWN_BLURHASHES.DARK_GRADIENT}
             width={32}
@@ -443,7 +504,7 @@ export const SessionLockScreenOverlay: React.FC = () => {
           />
         </div>
 
-        {/* 4K High-Res Progressive Image with graceful error fallback */}
+        {/* 4K High-Res Sharp Wallpaper Image */}
         {!imageError && (
           <img
             key={currentWallpaper.url}
@@ -451,35 +512,29 @@ export const SessionLockScreenOverlay: React.FC = () => {
             alt={currentWallpaper.title}
             onLoad={() => setWallpaperLoaded(true)}
             onError={() => setImageError(true)}
-            className={`relative z-10 w-full h-full object-cover transition-all duration-1000 ease-out transform scale-105 ${
-              wallpaperLoaded ? "opacity-100 blur-0" : "opacity-0 blur-lg"
+            className={`relative z-10 w-full h-full object-cover object-center transition-opacity duration-700 ease-out ${
+              wallpaperLoaded ? "opacity-100" : "opacity-0"
             }`}
           />
         )}
 
-        {/* Dark Vignette & Ambient Gold Glass Overlay */}
-        <div className="absolute inset-0 z-10 bg-gradient-to-b from-[#080B11]/85 via-[#0B0F19]/75 to-[#080B11]/90 backdrop-blur-[10px]" />
-        <div
-          className="absolute inset-0 z-10 pointer-events-none opacity-40"
-          style={{
-            background: "radial-gradient(circle at 50% 30%, rgba(245, 158, 11, 0.15) 0%, transparent 65%)",
-          }}
-        />
+        {/* Subtle Edge Vignette Only (keeps wallpaper sharp and clearly visible) */}
+        <div className="absolute inset-0 z-10 bg-gradient-to-b from-black/25 via-black/10 to-black/35 pointer-events-none" />
       </div>
 
       {/* ── 2. WALLPAPER INFO & SWITCHER BADGE (TOP-RIGHT) ── */}
-      <div className="fixed top-4 right-4 sm:top-6 sm:right-6 z-30 flex items-center gap-2">
-        <div className="hidden sm:flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#0B0F19]/90 border border-amber-500/30 text-slate-200 text-[11px] backdrop-blur-xl shadow-lg shadow-black/60">
+      <div className="fixed top-3 right-3 sm:top-5 sm:right-5 z-30 flex items-center gap-2">
+        <div className="hidden sm:flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-black/55 border border-white/20 text-slate-100 text-[11px] backdrop-blur-md shadow-lg">
           <ImageIcon className="w-3.5 h-3.5 text-amber-400 shrink-0" />
           <span className="font-semibold text-white">{currentWallpaper.title}</span>
-          <span className="text-slate-500">·</span>
-          <span className="text-slate-300 font-medium">{currentWallpaper.location}</span>
+          <span className="text-white/40">·</span>
+          <span className="text-slate-200 font-medium">{currentWallpaper.location}</span>
         </div>
         <button
           type="button"
           onClick={handleNextWallpaper}
           title="Change 4K Wallpaper"
-          className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#0B0F19]/90 hover:bg-slate-800/90 border border-amber-400/60 hover:border-amber-300 text-amber-300 hover:text-amber-100 text-xs font-bold backdrop-blur-xl transition-all shadow-lg shadow-black/60 active:scale-95 cursor-pointer"
+          className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-black/55 hover:bg-black/75 border border-amber-400/50 hover:border-amber-300 text-amber-200 hover:text-white text-xs font-bold backdrop-blur-md transition-all shadow-lg active:scale-95 cursor-pointer"
         >
           <RefreshCw className={`w-3.5 h-3.5 text-amber-400 transition-transform duration-500 shrink-0 ${isRotating ? "rotate-180" : ""}`} />
           <span className="hidden sm:inline font-bold">Change Wallpaper</span>
@@ -488,25 +543,30 @@ export const SessionLockScreenOverlay: React.FC = () => {
 
       {/* ── 3. MAIN FROSTED GLASS WORKSTATION LOCK CARD ── */}
       <div
-        className="animate-card-enter relative z-20 my-auto w-full max-w-[460px] text-center p-6 sm:p-7 overflow-hidden transition-all duration-300 rounded-[28px] border shadow-2xl"
+        className="animate-card-enter relative z-20 my-auto w-full max-w-[440px] text-center p-5 sm:p-6 overflow-hidden transition-all duration-300 rounded-[24px] border shadow-2xl"
         style={{
-          backgroundColor: "rgba(11, 15, 25, 0.94)",
-          backdropFilter: "blur(32px) saturate(180%)",
-          WebkitBackdropFilter: "blur(32px) saturate(180%)",
-          borderColor: "rgba(245, 158, 11, 0.28)",
-          boxShadow: "0 30px 80px rgba(0, 0, 0, 0.85), 0 0 35px rgba(245, 158, 11, 0.12), inset 0 1px 0 rgba(254, 240, 138, 0.25)",
+          backgroundColor: "rgba(12, 15, 22, 0.78)",
+          backdropFilter: "blur(20px) saturate(160%)",
+          WebkitBackdropFilter: "blur(20px) saturate(160%)",
+          borderColor: "rgba(245, 158, 11, 0.32)",
+          boxShadow: `0 24px 64px rgba(0, 0, 0, 0.65), 0 0 28px ${brandPrimary}30, inset 0 1px 0 rgba(255, 255, 255, 0.14)`,
         }}
       >
-        {/* Specular Top Sheen Highlight Line */}
-        <div className="absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-transparent via-amber-400/90 to-transparent pointer-events-none" />
+        {/* Company-Themed Top Accent Highlight Line */}
+        <div
+          className="absolute inset-x-0 top-0 h-[2px] pointer-events-none"
+          style={{
+            background: `linear-gradient(90deg, transparent 0%, ${brandPrimary} 35%, #FBBF24 65%, transparent 100%)`,
+          }}
+        />
 
         {/* ══════════════════════════════════════════════════════════════════════ */}
         {/* ── TOP SECTION: SECURITY / UNLOCK (PRIMARY ACTION AREA) ──────────── */}
         {/* ══════════════════════════════════════════════════════════════════════ */}
-        <div className="flex flex-col items-center justify-center text-center mb-5">
+        <div className="flex flex-col items-center justify-center text-center mb-4">
           {/* Glowing Lock Icon */}
-          <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/40 flex items-center justify-center animate-subtle-pulse shadow-md shadow-amber-500/30 mb-2.5">
-            <Lock className="w-5 h-5 text-amber-400 drop-shadow-[0_0_8px_rgba(245,158,11,0.6)]" />
+          <div className="w-11 h-11 rounded-2xl bg-amber-500/15 border border-amber-400/40 flex items-center justify-center animate-subtle-pulse mb-2.5">
+            <Lock className="w-5 h-5 text-amber-400 drop-shadow-[0_0_8px_rgba(245,158,11,0.55)]" />
           </div>
 
           {/* 1. Workstation Locked Title */}
@@ -574,13 +634,13 @@ export const SessionLockScreenOverlay: React.FC = () => {
           )}
 
           {/* 5 & 6. Side-by-Side Action Buttons: [ LOGOUT ] | [ UNLOCK WORKSTATION → ] */}
-          <div className="grid grid-cols-2 gap-3 w-full pt-0.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full pt-0.5">
             {/* 5. LEFT: LOGOUT BUTTON */}
             <button
               type="button"
               onClick={handleLogout}
               title="Terminate session and return to login"
-              className="w-full h-12 px-4 rounded-xl text-xs font-black uppercase tracking-wider transition-all flex items-center justify-center gap-2 border bg-slate-800/80 hover:bg-rose-950/40 text-slate-100 hover:text-rose-200 border-slate-700/80 hover:border-rose-500/60 active:scale-[0.98] cursor-pointer shadow-md backdrop-blur-md"
+              className="w-full h-11 px-4 rounded-xl text-xs font-black uppercase tracking-wider transition-all flex items-center justify-center gap-2 border bg-white/[0.07] hover:bg-rose-950/50 text-slate-100 hover:text-rose-200 border-white/15 hover:border-rose-500/60 active:scale-[0.98] cursor-pointer shadow-md"
             >
               <LogOut className="w-4 h-4 text-rose-400 shrink-0" />
               <span>LOGOUT</span>
@@ -591,12 +651,12 @@ export const SessionLockScreenOverlay: React.FC = () => {
               type="submit"
               disabled={isLoading || pin.length < 4}
               style={{
-                boxShadow: pin.length === 4 && !isLoading ? "0 8px 30px rgba(245, 158, 11, 0.45)" : "none",
+                boxShadow: pin.length === 4 && !isLoading ? "0 8px 24px rgba(245, 158, 11, 0.4)" : "none",
               }}
-              className={`w-full h-12 px-4 rounded-xl text-xs font-black uppercase tracking-wider transition-all flex items-center justify-center gap-2 border ${
+              className={`w-full h-11 px-4 rounded-xl text-xs font-black uppercase tracking-wider transition-all flex items-center justify-center gap-2 border ${
                 pin.length === 4 && !isLoading
                   ? "bg-gradient-to-r from-[#FEF08A] via-[#FBBF24] to-[#D97706] text-slate-950 border-amber-300 hover:from-[#FEF08A] hover:via-[#F59E0B] hover:to-[#B45309] active:scale-[0.98] cursor-pointer shadow-lg"
-                  : "bg-slate-800/60 text-slate-400 border-slate-700/60 opacity-60 cursor-not-allowed"
+                  : "bg-white/[0.06] text-slate-400 border-white/10 opacity-65 cursor-not-allowed"
               }`}
             >
               {isLoading ? (

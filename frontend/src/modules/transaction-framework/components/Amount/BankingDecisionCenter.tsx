@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import {
   Box,
   Typography,
@@ -16,8 +16,6 @@ import AutoFixHighIcon from "@mui/icons-material/AutoFixHigh";
 import CallSplitIcon from "@mui/icons-material/CallSplit";
 import EventIcon from "@mui/icons-material/Event";
 import { ComprehensiveValidationResult } from "../../services/RuleEngineAdapter";
-import { bankingSounds } from "../../utils/bankingSounds";
-import { useRetailerStore } from "@/stores/use-retailer-store";
 
 export interface BankingDecisionCenterProps {
   validationResult: ComprehensiveValidationResult;
@@ -30,26 +28,7 @@ export const BankingDecisionCenter: React.FC<BankingDecisionCenterProps> = ({
   onAutoFixAmount,
   onOpenTopup,
 }) => {
-  const { soundboxEnabled } = useRetailerStore();
   const [activeTab, setActiveTab] = useState<"decision" | "matrix" | "telemetry">("decision");
-
-  useEffect(() => {
-    bankingSounds.setMuted(!soundboxEnabled);
-  }, [soundboxEnabled]);
-
-  useEffect(() => {
-    if (validationResult.amount <= 0) return;
-
-    if (validationResult.allowed) {
-      bankingSounds.playSuccess(`success-${validationResult.amount}`);
-    } else if (validationResult.validationErrors.some((e) => e.severity === "CRITICAL")) {
-      bankingSounds.playError(`critical-${validationResult.amount}`);
-    } else if (validationResult.validationErrors.length > 0) {
-      bankingSounds.playError(`error-${validationResult.amount}`);
-    } else if (validationResult.validationWarnings.length > 0) {
-      bankingSounds.playWarning(`warning-${validationResult.amount}`);
-    }
-  }, [validationResult]);
 
   const amount = validationResult.amount;
   const totalPayable = validationResult.totalPayable;

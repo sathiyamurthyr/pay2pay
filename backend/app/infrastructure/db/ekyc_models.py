@@ -5,7 +5,7 @@ Contains SQLAlchemy Async Mappings for all 11 required eKYC tables.
 import uuid
 from datetime import datetime, timezone
 from typing import Optional
-from sqlalchemy import String, Integer, Float, Boolean, DateTime, Text, ForeignKey, JSON
+from sqlalchemy import String, Integer, BigInteger, Float, Numeric, Boolean, DateTime, Text, ForeignKey, JSON, Index, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.dialects.postgresql import UUID
 
@@ -217,3 +217,52 @@ class ApiTransactionLogModel(Base):
     request_payload: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     response_payload: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
+class CustomerIdentityVerificationTxnModel(Base):
+    """Tracks company-wise customer identity verification (PAN / Aadhaar), charge debit, refund & reconciliation."""
+    __tablename__ = "customer_identity_verification_txn"
+    __table_args__ = (
+        UniqueConstraint("idempotency_key", name="uq_cust_id_verif_txn_idempotency"),
+        UniqueConstraint("public_id", name="uq_cust_id_verif_txn_public_id"),
+        Index("ix_cust_id_verif_txn_company_ref", "company_ref_id"),
+        Index("ix_cust_id_verif_txn_mobile", "mobile_number"),
+        Index("ix_cust_id_verif_txn_status", "verification_status"),
+        Index("ix_cust_id_verif_txn_ident_hash", "company_ref_id", "verification_method", "identifier_hash"),
+    )
+
+    customer_identity_verification_txn_ref_id: Mapped[int] = mapped_column(
+        BigInteger, primary_key=True, autoincrement=True
+    )
+    public_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), default=uuid.uuid4, nullable=False)
+    company_ref_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    retailer_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True)
+    customer_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True)
+    mobile_number: Mapped[str] = mapped_column(String(20), nullable=False)
+    verification_method: Mapped[str] = mapped_column(String(20), nullable=False)  # PAN | AADHAAR
+    masked_identifier: Mapped[str] = mapped_column(String(32), nullable=False)
+    identifier_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    charge_amount: Mapped[float] = mapped_column(Numeric(12, 2), nullable=False, default=4.00)
+    verification_status: Mapped[str] = mapped_column(String(30), nullable=False, default="DEBITED")
+    provider_name: Mapped[str] = mapped_column(String(50), nullable=False, default="CASHFREE")
+    provider_ref_id: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    debit_txn_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    refund_txn_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    verified_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    email_status: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    email_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    qr_token: Mapped[Optional[str]] = mapped_column(String(128), nullable=True, unique=True, index=True)
+    qr_revoked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    qr_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    failure_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )

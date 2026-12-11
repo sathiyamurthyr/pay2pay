@@ -98,25 +98,43 @@ export const applyThemeTokensToDOM = (
   const isNear4You = companyCode === "NEAR4YOU";
   const primary = targetBranding?.primary_colour || "#334155";
   const secondary = targetBranding?.secondary_colour || "#475569";
-  const background = isNear4You ? "#FAF8F9" : "#F8FAFC";
-  const surface = "#FFFFFF";
-  const text = isNear4You ? "#292329" : "#0F172A";
+  const accent = targetBranding?.accent_colour || primary;
+  const background = targetBranding?.page_bg || (isNear4You ? "#FAF8F9" : "#F8FAFC");
+  const surface = targetBranding?.card_bg || "#FFFFFF";
+  const headerBg = targetBranding?.header_bg || surface;
+  const text = targetBranding?.text_colour || (isNear4You ? "#292329" : "#0F172A");
   const subtext = isNear4You ? "#625B60" : "#334155";
-  const muted = isNear4You ? "#8A8288" : "#64748B";
-  const border = isNear4You ? "#E8E2E5" : "#E2E8F0";
+  const muted = targetBranding?.muted_colour || (isNear4You ? "#64748B" : "#64748B");
+  const border = targetBranding?.border_colour || (isNear4You ? "#E8E2E5" : "#E2E8F0");
   const borderStrong = isNear4You ? "#D8D0D4" : "#CBD5E1";
+  const inputBg = targetBranding?.input_bg || "#FFFFFF";
+  const inputText = targetBranding?.input_text || text;
+  const inputBorder = targetBranding?.input_border || borderStrong;
   const buttonText = getContrastText(primary);
+  const headerText = getContrastText(headerBg) === "#FFFFFF" && headerBg !== "#FFFFFF" ? "#FFFFFF" : text;
 
   // Canonical Company-Scoped CSS Variables
   root.style.setProperty("--company-primary", primary);
   root.style.setProperty("--company-secondary", secondary);
-  root.style.setProperty("--company-accent", primary);
+  root.style.setProperty("--company-accent", accent);
   root.style.setProperty("--company-background", background);
   root.style.setProperty("--company-surface", surface);
   root.style.setProperty("--company-text", text);
   root.style.setProperty("--company-border", border);
   root.style.setProperty("--company-button", primary);
   root.style.setProperty("--company-button-text", buttonText);
+
+  // Standardized App, Surface, Header & Input Tokens
+  root.style.setProperty("--app-background", background);
+  root.style.setProperty("--surface-background", surface);
+  root.style.setProperty("--header-background", headerBg);
+  root.style.setProperty("--header-text", headerText);
+  root.style.setProperty("--input-background", inputBg);
+  root.style.setProperty("--input-text", inputText);
+  root.style.setProperty("--input-border", inputBorder);
+  root.style.setProperty("--input-placeholder", "#64748B");
+  root.style.setProperty("--input-focus-border", primary);
+  root.style.setProperty("--error", "#DC2626");
 
   // Derived Semantic & Component Tokens
   root.style.setProperty("--background-primary", background);

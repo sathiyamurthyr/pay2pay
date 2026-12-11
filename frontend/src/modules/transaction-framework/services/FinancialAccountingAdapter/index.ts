@@ -81,6 +81,7 @@ export interface ProcessTransactionParams {
   amount: number;
   mode?: "IMPS" | "NEFT" | "RTGS" | "UPI";
   pin: string;
+  idempotencyKey?: string;
   walletBalance?: number;
   beneficiaryMonthlyRemaining?: number;
 }
@@ -89,6 +90,7 @@ export interface FinancialProcessResult {
   success: boolean;
   transactionId: string;
   referenceNo: string;
+  mode?: string;
   utr?: string;
   npciRef?: string;
   bankRef?: string;
@@ -394,6 +396,9 @@ class FinancialAccountingService {
       if (token) {
         reqHeaders["Authorization"] = `Bearer ${token}`;
       }
+      if (params.idempotencyKey) {
+        reqHeaders["Idempotency-Key"] = params.idempotencyKey;
+      }
 
       let apiData: any = null;
       try {
@@ -460,6 +465,7 @@ class FinancialAccountingService {
             success: true,
             transactionId: apiData.transaction_number || apiData.transaction_id || apiData.data?.transaction_number || apiData.data?.transaction_id || transactionId,
             referenceNo: apiData.reference_number || apiData.reference_no || apiData.data?.reference_number || apiData.data?.reference_no || referenceNo,
+            mode: apiData.mode || apiData.data?.mode || mode,
             utr: apiData.utr || apiData.utr_number || apiData.data?.utr || apiData.data?.utr_number || "—",
             npciRef: apiData.rrn || apiData.data?.npci_ref || apiData.data?.rrn || "—",
             bankRef: apiData.vendor_transaction_id || apiData.data?.bank_ref || apiData.data?.vendor_transaction_id || "—",
@@ -488,6 +494,7 @@ class FinancialAccountingService {
             success: true,
             transactionId: apiData.transaction_number || apiData.transaction_id || apiData.data?.transaction_number || apiData.data?.transaction_id || transactionId,
             referenceNo: apiData.reference_number || apiData.reference_no || apiData.data?.reference_number || apiData.data?.reference_no || referenceNo,
+            mode: apiData.mode || apiData.data?.mode || mode,
             utr: apiData.utr || apiData.utr_number || "PENDING_BANK_CONFIRMATION",
             npciRef: apiData.rrn || "—",
             bankRef: apiData.vendor_transaction_id || "—",

@@ -39,9 +39,20 @@ import ContentCopyIcon from "@mui/icons-material/ContentCopy";
 import VerifiedUserIcon from "@mui/icons-material/VerifiedUser";
 import SecurityIcon from "@mui/icons-material/Security";
 import GppBadIcon from "@mui/icons-material/GppBad";
+import LockOutlinedIcon from "@mui/icons-material/LockOutlined";
+import BackspaceOutlinedIcon from "@mui/icons-material/BackspaceOutlined";
+import AccountBalanceIcon from "@mui/icons-material/AccountBalance";
 import ImageIcon from "@mui/icons-material/Image";
 import CollectionsIcon from "@mui/icons-material/Collections";
 import PhotoCameraIcon from "@mui/icons-material/PhotoCamera";
+import { DEFAULT_BANK_LOGO, resolveBankLogoPath } from "@/lib/bank-logos";
+import { PaymentModeBadge } from "@/components/ui/payment-mode-badge";
+import {
+  formatInr,
+  generateIdempotencyKey,
+  maskBeneficiaryAccount,
+  shufflePinDigitsSecure,
+} from "@/lib/secure-pin-keypad";
 import { CustomerData } from "../../hooks/useCustomer";
 import { BeneficiaryData } from "../../hooks/useBeneficiary";
 import { bankingSounds } from "../../utils/bankingSounds";
@@ -61,6 +72,7 @@ export interface WorkstationStep4Props {
   beneficiary: BeneficiaryData | null;
   amount: number;
   charges: number;
+  gstAmount?: number;
   totalPayable: number;
   transactionMode?: "IMPS" | "NEFT" | "RTGS" | "UPI";
   onBack?: () => void;
@@ -81,6 +93,7 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
   beneficiary,
   amount,
   charges,
+  gstAmount,
   totalPayable,
   transactionMode = "IMPS",
   onBack,
@@ -94,11 +107,16 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
   const pinLength = config.pinLength || 4;
 
   const [pinDigits, setPinDigits] = useState<string[]>(Array(pinLength).fill(""));
-  const [revealedIndex, setRevealedIndex] = useState<number | null>(null);
+  const [keypadDigits, setKeypadDigits] = useState<string[]>(() => shufflePinDigitsSecure());
   const [attemptsLeft, setAttemptsLeft] = useState<number>(AuthEngine.getAttemptsLeft());
   const [isLocked, setIsLocked] = useState<boolean>(AuthEngine.isLocked());
   const [isShaking, setIsShaking] = useState<boolean>(false);
+  const [isAuthorizing, setIsAuthorizing] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [bankLogoError, setBankLogoError] = useState<boolean>(false);
+  const [companyLogoError, setCompanyLogoError] = useState<boolean>(false);
+  const isSubmittingRef = useRef<boolean>(false);
+  const idempotencyKeyRef = useRef<string>(generateIdempotencyKey("N4Y-AUTH"));
 
   const [viewState, setViewState] = useState<"PIN_ENTRY" | "PROCESSING" | "SUCCESS_RECEIPT" | "PENDING_RECEIPT" | "FAILURE_RECEIPT">("PIN_ENTRY");
   const [timelineSteps, setTimelineSteps] = useState<ProgressStep[]>(BANKING_GRADE_STEPS_TEMPLATE);
@@ -247,50 +265,67 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
     }
   }, [viewState, amount, totalPayable, currentWalletBalance, beneficiary]);
 
+  // Reset image fallback state when bank or company logo URL changes
+  const resolvedBankLogo = resolveBankLogoPath({
+    ifsc_prefix: beneficiary?.ifscPrefix,
+    ifsc_code: beneficiary?.ifsc,
+    bank_code: beneficiary?.bankCode,
+    short_name: beneficiary?.bankShortName,
+  });
+  useEffect(() => {
+    setBankLogoError(false);
+  }, [resolvedBankLogo]);
+
+  useEffect(() => {
+    setCompanyLogoError(false);
+  }, [branding?.logo_url]);
+
+  // Clear PIN from memory when component unmounts
+  useEffect(() => {
+    return () => {
+      setPinDigits(Array(pinLength).fill(""));
+    };
+  }, [pinLength]);
+
   const currentPin = pinDigits.join("");
 
   const handleAddDigit = (digit: string) => {
-    if (isLocked || viewState !== "PIN_ENTRY") return;
+    if (isLocked || viewState !== "PIN_ENTRY" || isSubmittingRef.current) return;
+    if (!/^\d$/.test(digit)) return;
 
     const firstEmptyIndex = pinDigits.findIndex((d) => d === "");
     if (firstEmptyIndex !== -1) {
-      bankingSounds.playWarning();
       const nextDigits = [...pinDigits];
       nextDigits[firstEmptyIndex] = digit;
       setPinDigits(nextDigits);
-      setRevealedIndex(firstEmptyIndex);
-
-      setTimeout(() => {
-        setRevealedIndex((prev) => (prev === firstEmptyIndex ? null : prev));
-      }, 300);
 
       if (firstEmptyIndex < pinLength - 1) {
         inputRefs.current[firstEmptyIndex + 1]?.focus();
-      }
-
-      if (firstEmptyIndex === pinLength - 1) {
-        executeAuthorizationPipeline(nextDigits.join(""));
       }
     }
   };
 
   const handleDeleteDigit = () => {
-    if (isLocked || viewState !== "PIN_ENTRY") return;
+    if (isLocked || viewState !== "PIN_ENTRY" || isSubmittingRef.current) return;
 
     const lastFilledIndex = pinDigits.map((d) => d !== "").lastIndexOf(true);
     if (lastFilledIndex !== -1) {
-      bankingSounds.playWarning();
       const nextDigits = [...pinDigits];
       nextDigits[lastFilledIndex] = "";
       setPinDigits(nextDigits);
-      setRevealedIndex(null);
       inputRefs.current[lastFilledIndex]?.focus();
     }
   };
 
+  const handleClearPin = () => {
+    if (isLocked || viewState !== "PIN_ENTRY" || isSubmittingRef.current) return;
+    setPinDigits(Array(pinLength).fill(""));
+    inputRefs.current[0]?.focus();
+  };
+
   const handlePaste = (e: React.ClipboardEvent) => {
     e.preventDefault();
-    if (isLocked || viewState !== "PIN_ENTRY") return;
+    if (isLocked || viewState !== "PIN_ENTRY" || isSubmittingRef.current) return;
     const pasted = e.clipboardData.getData("text").replace(/\D/g, "").slice(0, pinLength);
     if (pasted) {
       const nextDigits = Array(pinLength).fill("");
@@ -298,19 +333,42 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
         nextDigits[i] = pasted[i];
       }
       setPinDigits(nextDigits);
-      if (pasted.length === pinLength && config.autoSubmit) {
-        executeAuthorizationPipeline(nextDigits.join(""));
-      }
+      const nextFocus = Math.min(pasted.length, pinLength - 1);
+      inputRefs.current[nextFocus]?.focus();
     }
   };
 
+  const handleConfirmAndPay = () => {
+    if (
+      isLocked ||
+      viewState !== "PIN_ENTRY" ||
+      isSubmittingRef.current ||
+      currentPin.length !== pinLength
+    ) {
+      return;
+    }
+    isSubmittingRef.current = true;
+    setIsAuthorizing(true);
+    executeAuthorizationPipeline(currentPin);
+  };
+
+  const handleBackNavigation = () => {
+    if (isSubmittingRef.current) return;
+    setPinDigits(Array(pinLength).fill(""));
+    setErrorMessage(null);
+    if (onBack) onBack();
+  };
+
   const executeAuthorizationPipeline = async (pinValue: string) => {
-    if (isLocked || viewState !== "PIN_ENTRY") return;
+    if (isLocked || viewState !== "PIN_ENTRY") {
+      isSubmittingRef.current = false;
+      setIsAuthorizing(false);
+      return;
+    }
 
     setViewState("PROCESSING");
     setErrorMessage(null);
     setElapsedSeconds(0);
-    bankingSounds.playWarning();
 
     // Start backend ACID transaction immediately in background so SP Txn ID is generated upfront
     let backgroundTxId = "";
@@ -326,6 +384,7 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
       amount,
       mode: transactionMode,
       pin: pinValue,
+      idempotencyKey: idempotencyKeyRef.current,
       walletBalance: (typeof walletBalance === "number" && walletBalance >= 0) ? walletBalance : ((customer as any)?.walletBalance || 0),
       beneficiaryMonthlyRemaining: beneficiary?.monthlyRemaining,
     }).then((res) => {
@@ -367,7 +426,7 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
     await markStep(1, "s2", "KYC status & account active", 70, 90);
 
     // Step 3: Validating Beneficiary (s3)
-    await markStep(2, "s3", `Account: ${beneficiary?.accountNumber || beneficiary?.name || "Verified"}`, 70, 90);
+    await markStep(2, "s3", `Account: ${maskBeneficiaryAccount(beneficiary?.accountNumber, beneficiary?.maskedAccountNumber)}`, 70, 90);
 
     // Step 4: Checking Wallet Balance (s4)
     const storeWalletState = useRetailerStore.getState().wallet;
@@ -412,6 +471,8 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
       finResult = await transactionPromise;
     } catch (awaitErr: any) {
       console.error("[Payout Pipeline] Unhandled error awaiting transactionPromise:", awaitErr);
+      isSubmittingRef.current = false;
+      setIsAuthorizing(false);
       stepsCopy[11].status = "FAILED";
       stepsCopy[11].subTitle = "Processing error — see error message";
       setTimelineSteps([...stepsCopy]);
@@ -423,6 +484,8 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
       return;
     }
 
+    isSubmittingRef.current = false;
+    setIsAuthorizing(false);
     setLiveFinResult(finResult);
 
     if (finResult.walletBalanceAfter !== undefined && finResult.walletBalanceAfter !== null) {
@@ -452,18 +515,34 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
     }
 
     if (!finResult.success) {
+      const lowerErr = (finResult.errorMessage || "").toLowerCase();
       const isPinError =
-        (finResult.errorMessage || "").toLowerCase().includes("pin") ||
-        (finResult.errorMessage || "").toLowerCase().includes("mpin") ||
-        (finResult.errorMessage || "").toLowerCase().includes("attempt");
+        lowerErr.includes("pin") ||
+        lowerErr.includes("mpin") ||
+        lowerErr.includes("attempt") ||
+        lowerErr.includes("locked");
 
       if (isPinError) {
         bankingSounds.playError();
         setIsShaking(true);
         setTimeout(() => setIsShaking(false), 600);
         setPinDigits(Array(pinLength).fill(""));
-        const remaining = Math.max(0, attemptsLeft - 1);
-        setAttemptsLeft(remaining);
+        // Reshuffle randomized keypad immediately after an unsuccessful PIN attempt
+        setKeypadDigits(shufflePinDigitsSecure());
+        // Prepare new idempotency key for the next retry submission
+        idempotencyKeyRef.current = generateIdempotencyKey("N4Y-AUTH");
+
+        if (lowerErr.includes("locked") || lowerErr.includes("maximum")) {
+          setIsLocked(true);
+          setAttemptsLeft(0);
+        } else {
+          const matchRemaining = lowerErr.match(/(\d+)\s*attempt/);
+          if (matchRemaining && matchRemaining[1]) {
+            setAttemptsLeft(Math.max(0, Number(matchRemaining[1])));
+          } else {
+            setAttemptsLeft((prev) => Math.max(0, prev - 1));
+          }
+        }
         setErrorMessage(sanitizeCustomerErrorMessage(finResult.errorMessage));
         setViewState("PIN_ENTRY");
         setTimeout(() => {
@@ -594,7 +673,7 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (isLocked || viewState !== "PIN_ENTRY" || supervisorModalOpen) return;
+      if (isLocked || viewState !== "PIN_ENTRY" || supervisorModalOpen || isSubmittingRef.current) return;
 
       if (e.key >= "0" && e.key <= "9") {
         e.preventDefault();
@@ -602,30 +681,32 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
       } else if (e.key === "Backspace") {
         e.preventDefault();
         handleDeleteDigit();
+      } else if (e.key === "Delete") {
+        e.preventDefault();
+        handleClearPin();
       } else if (e.key === "Escape") {
         e.preventDefault();
-        if (onBack) onBack();
+        handleBackNavigation();
       } else if (e.key === "Enter" || (e.ctrlKey && e.key === "Enter")) {
         e.preventDefault();
         if (currentPin.length === pinLength) {
-          executeAuthorizationPipeline(currentPin);
+          handleConfirmAndPay();
         }
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [currentPin, isLocked, viewState, supervisorModalOpen]);
+  }, [currentPin, pinDigits, isLocked, viewState, supervisorModalOpen]);
 
-  const gst = 3.00;
-  const totalAmountPaid = totalPayable || (amount + (charges || 22.00) + gst);
-
-  const modeIcons: Record<string, string> = {
-    IMPS: "⚡ IMPS",
-    NEFT: "🏦 NEFT",
-    RTGS: "🏛 RTGS",
-    UPI: "📱 UPI",
-  };
-  const modeDisplay = modeIcons[transactionMode] || `⚡ ${transactionMode}`;
+  const effectiveMode = String((liveFinResult as any)?.mode || transactionMode || "IMPS").toUpperCase();
+  const computedTotalFromProps = typeof totalPayable === "number" && totalPayable > 0
+    ? totalPayable
+    : Number(amount || 0) + Number(charges || 0) + Number(gstAmount || 0);
+  const gst =
+    typeof gstAmount === "number"
+      ? gstAmount
+      : Math.max(0, Number((computedTotalFromProps - Number(amount || 0) - Number(charges || 0)).toFixed(2)));
+  const totalAmountPaid = computedTotalFromProps;
 
   // Dynamic live transaction attributes — always prefer real API-sourced values
   // IMPORTANT: never call generateTransactionNumber() on render — it creates a new random ID each time
@@ -650,7 +731,8 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
 
   const displayBeneName = beneficiary?.name || "Beneficiary Account";
   const displayBeneBank = beneficiary?.bankName || "Partner Bank";
-  const displayBeneAccount = beneficiary?.accountNumber || "";
+  const displayBeneAccount = maskBeneficiaryAccount(beneficiary?.accountNumber, beneficiary?.maskedAccountNumber);
+  const maskedBeneAccount = displayBeneAccount;
   const displayBeneIfsc = beneficiary?.ifsc || "";
   const liveToken = (liveFinResult as any)?.receiptToken || (liveFinResult as any)?.receipt_token || shareRecord?.receiptToken || (liveFinResult?.transactionId ? `P2P-${liveFinResult.transactionId.slice(-8).toUpperCase()}` : "P2P-69439E2E");
 
@@ -758,184 +840,165 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
         }
       `}</style>
 
-      {/* ── 1. PREMIUM MOBILE & DESKTOP TOP HEADER ── */}
-      <Box
+      {/* ── 1. NEAR4YOU BRANDED AUTHORIZATION HEADER ── */}
+      <Paper
+        elevation={0}
+        data-testid="pin-auth-header"
         sx={{
-          mb: 2.5,
-          p: { xs: 1.5, sm: 2 },
-          borderRadius: "18px",
-          bgcolor: "var(--surface, #FFFFFF)",
-          border: "1px solid var(--brand-border, #E2E8F0)",
-          boxShadow: "0 8px 24px rgba(15, 23, 42, 0.06)",
+          mb: 2,
+          px: { xs: 1.5, sm: 2.25 },
+          py: { xs: 1.25, sm: 1.5 },
+          borderRadius: "16px",
+          bgcolor: "#FFFFFF",
+          border: "1px solid var(--brand-border, rgba(162, 10, 58, 0.18))",
+          boxShadow: "0 4px 16px rgba(15, 23, 42, 0.05)",
           display: "flex",
+          flexWrap: "wrap",
           alignItems: "center",
           justifyContent: "space-between",
           gap: 1.5,
         }}
       >
-        {/* Left: Hamburger + Title */}
-        <Stack direction="row" spacing={1.5} sx={{ alignItems: "center" }}>
-          <IconButton
-            size="small"
-            aria-label="Menu"
+        {/* Left: Company Logo + Retailer Portal Title + Page Title */}
+        <Stack direction="row" spacing={1.5} sx={{ alignItems: "center", minWidth: 0 }}>
+          <Box
             sx={{
-              color: "var(--text-secondary, #334155)",
-              bgcolor: "var(--background-secondary, #F8FAFC)",
-              border: "1px solid var(--border, #E2E8F0)",
+              width: 40,
+              height: 40,
               borderRadius: "10px",
-              p: 0.75,
-              transition: "all 0.15s ease",
-              "&:hover": {
-                bgcolor: "var(--brand-surface, #EFF6FF)",
-                borderColor: "var(--brand-primary, #0F3B7D)",
-                color: "var(--brand-primary, #0F3B7D)",
-              },
+              bgcolor: "#FAF8F9",
+              border: "1px solid rgba(162, 10, 58, 0.18)",
+              p: "4px",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              flexShrink: 0,
+              overflow: "hidden",
             }}
           >
-            <Box component="span" sx={{ fontSize: 18, lineHeight: 1 }}>☰</Box>
-          </IconButton>
-          <Box>
-            <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
-              <Typography
-                sx={{
-                  fontWeight: 900,
-                  fontSize: { xs: "16px", sm: "18px" },
-                  letterSpacing: "-0.3px",
-                  color: "var(--brand-primary, #0F3B7D)",
-                }}
-              >
-                DMT
-              </Typography>
-              <Chip
-                label="DirectSwitch"
-                size="small"
-                sx={{
-                  height: 18,
-                  fontSize: "9px",
-                  fontWeight: 800,
-                  bgcolor: "var(--brand-surface, #EFF6FF)",
-                  color: "var(--brand-primary, #0F3B7D)",
-                  border: "1px solid var(--brand-border, rgba(15, 59, 125, 0.25))",
-                }}
+            {companyLogoError ? (
+              <AccountBalanceIcon sx={{ fontSize: 22, color: "var(--brand-primary, #A20A3A)" }} />
+            ) : (
+              <Box
+                component="img"
+                data-testid="pin-header-company-logo"
+                src={branding?.logo_url || "/branding/logo.svg"}
+                alt={branding?.display_name || "Near4You"}
+                onError={() => setCompanyLogoError(true)}
+                sx={{ width: "100%", height: "100%", objectFit: "contain", display: "block" }}
               />
-            </Stack>
-            <Typography sx={{ color: "var(--text-muted, #64748B)", fontSize: { xs: "10.5px", sm: "11.5px" }, fontWeight: 600 }}>
-              Transaction Authorization
+            )}
+          </Box>
+          <Box sx={{ minWidth: 0 }}>
+            <Typography
+              sx={{
+                color: "var(--brand-primary, #A20A3A)",
+                fontSize: "11px",
+                fontWeight: 800,
+                letterSpacing: "0.04em",
+                textTransform: "uppercase",
+                lineHeight: 1.1,
+              }}
+              noWrap
+            >
+              {(branding?.display_name || "Near4You")} Retailer Portal
+            </Typography>
+            <Typography
+              component="h1"
+              sx={{
+                fontWeight: 900,
+                fontSize: { xs: "15.5px", sm: "18px" },
+                letterSpacing: "-0.2px",
+                color: "#0F172A",
+                lineHeight: 1.2,
+              }}
+              noWrap
+            >
+              Confirm &amp; Authorize Payment
             </Typography>
           </Box>
         </Stack>
 
-        {/* Right: Wallet Balance Pill + Refresh + Notification + Avatar */}
-        <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
-          {/* Brand Wallet Pill */}
+        {/* Right: Secure Transaction Shield Badge + Wallet Balance Pill + Refresh */}
+        <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexWrap: "wrap" }}>
+          <Box
+            data-testid="secure-transaction-badge"
+            sx={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 0.6,
+              px: 1.25,
+              py: 0.55,
+              borderRadius: "999px",
+              bgcolor: "#F0FDF4",
+              border: "1px solid #BBF7D0",
+              color: "#166534",
+            }}
+          >
+            <VerifiedUserIcon sx={{ fontSize: 15, color: "#16A34A" }} />
+            <Typography sx={{ fontSize: "11px", fontWeight: 800, lineHeight: 1 }}>
+              Secure Transaction
+            </Typography>
+          </Box>
+
           <Box
             sx={{
               display: "flex",
               alignItems: "center",
-              gap: 0.75,
-              px: { xs: 1.5, sm: 2 },
-              py: 0.75,
+              gap: 0.6,
+              px: 1.5,
+              py: 0.55,
               borderRadius: "999px",
-              bgcolor: "var(--brand-surface, #EFF6FF)",
-              border: "1px solid var(--brand-border, rgba(15, 59, 125, 0.25))",
+              bgcolor: "var(--brand-surface, #FAF8F9)",
+              border: "1px solid var(--brand-border, rgba(162, 10, 58, 0.22))",
             }}
           >
-            <Typography sx={{ color: "var(--text-muted, #64748B)", fontSize: "10px", fontWeight: 700, display: { xs: "none", sm: "inline" } }}>
-              WALLET:
+            <Typography sx={{ color: "#64748B", fontSize: "10px", fontWeight: 700, display: { xs: "none", sm: "inline" } }}>
+              WALLET
             </Typography>
             <Typography
               sx={{
                 fontWeight: 900,
-                fontSize: { xs: "12.5px", sm: "14px" },
-                color: "var(--brand-primary, #0F3B7D)",
+                fontSize: { xs: "12px", sm: "13px" },
+                color: "var(--brand-primary, #A20A3A)",
               }}
             >
-              ₹{(animatedWallet ?? currentWalletBalance ?? 0).toLocaleString()}
+              {formatInr(animatedWallet ?? currentWalletBalance ?? 0)}
             </Typography>
           </Box>
 
-          {/* Sync / Refresh Button */}
           <IconButton
             size="small"
             aria-label="Refresh Balance"
             onClick={() => useRetailerStore.getState().syncBalance?.()}
             sx={{
-              color: "var(--brand-primary, #0F3B7D)",
-              bgcolor: "var(--brand-surface, #EFF6FF)",
-              border: "1px solid var(--brand-border, rgba(15, 59, 125, 0.25))",
-              borderRadius: "10px",
-              p: 0.75,
-              transition: "all 0.15s ease",
+              width: 32,
+              height: 32,
+              color: "var(--brand-primary, #A20A3A)",
+              bgcolor: "var(--brand-surface, #FAF8F9)",
+              border: "1px solid var(--brand-border, rgba(162, 10, 58, 0.22))",
+              borderRadius: "9px",
               "&:hover": {
-                bgcolor: "var(--brand-primary, #0F3B7D)",
+                bgcolor: "var(--brand-primary, #A20A3A)",
                 color: "#FFFFFF",
-                transform: "rotate(45deg)",
               },
             }}
           >
             <SyncIcon sx={{ fontSize: 16 }} />
           </IconButton>
-
-          {/* Notification Bell */}
-          <IconButton
-            size="small"
-            aria-label="Notifications"
-            sx={{
-              color: "var(--text-secondary, #334155)",
-              bgcolor: "var(--background-secondary, #F8FAFC)",
-              border: "1px solid var(--border, #E2E8F0)",
-              borderRadius: "10px",
-              p: 0.75,
-              position: "relative",
-              "&:hover": { bgcolor: "var(--brand-surface, #EFF6FF)", color: "var(--brand-primary, #0F3B7D)" },
-            }}
-          >
-            <Box component="span" sx={{ fontSize: 14 }}>🔔</Box>
-            <Box
-              sx={{
-                position: "absolute",
-                top: 4,
-                right: 4,
-                width: 6,
-                height: 6,
-                borderRadius: "50%",
-                bgcolor: "var(--brand-secondary, #D4AF37)",
-              }}
-            />
-          </IconButton>
-
-          {/* Profile Avatar */}
-          <Box
-            sx={{
-              width: 32,
-              height: 32,
-              borderRadius: "50%",
-              background: "var(--brand-gradient, linear-gradient(135deg, #0F3B7D 0%, #D4AF37 100%))",
-              border: "1.5px solid #FFFFFF",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              fontWeight: 900,
-              fontSize: "12px",
-              color: "#FFFFFF",
-              boxShadow: "0 2px 8px rgba(15, 23, 42, 0.14)",
-            }}
-          >
-            {(customer?.name || "S")[0].toUpperCase()}
-          </Box>
         </Stack>
-      </Box>
+      </Paper>
 
       {/* ── 2. MAIN WORKSTATION CARD ── */}
       <Paper
         elevation={0}
         sx={{
           width: "100%",
-          borderRadius: "24px",
-          bgcolor: "var(--background-secondary, #F8FAFC)",
-          border: "1px solid var(--brand-border, #E2E8F0)",
-          boxShadow: "0 14px 36px rgba(15, 23, 42, 0.06)",
-          p: { xs: 2, sm: 3 },
+          borderRadius: "20px",
+          bgcolor: "var(--background-secondary, #FAF8F9)",
+          border: "1px solid var(--brand-border, rgba(162, 10, 58, 0.16))",
+          boxShadow: "0 10px 28px rgba(15, 23, 42, 0.05)",
+          p: { xs: 1.5, sm: 2.5 },
           boxSizing: "border-box",
           overflow: "hidden",
           position: "relative",
@@ -949,7 +1012,7 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
             left: 0,
             right: 0,
             height: "3px",
-            background: "var(--brand-gradient, linear-gradient(135deg, #0F3B7D 0%, #D4AF37 100%))",
+            background: "var(--brand-gradient, linear-gradient(135deg, #A20A3A 0%, #FF9933 100%))",
           }}
         />
         {/* CANVAS CONFETTI OVERLAY */}
@@ -973,21 +1036,22 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
             display: "grid",
             gridTemplateColumns: {
               xs: "1fr",
-              md: "50% 50%",
+              md: "1fr 1fr",
             },
-            gap: 2.5,
+            gap: { xs: 2, sm: 2.5 },
             alignItems: "stretch",
           }}
         >
           {/* ── LEFT PANEL: TRANSACTION SUMMARY & LIVE BALANCES ── */}
           <Paper
             elevation={0}
+            data-testid="pin-tx-summary-card"
             sx={{
               p: { xs: 2, sm: 2.5 },
-              borderRadius: "18px",
+              borderRadius: "16px",
               bgcolor: "#FFFFFF",
-              border: "1px solid var(--brand-border, #E2E8F0)",
-              boxShadow: "0 8px 24px rgba(15, 23, 42, 0.05)",
+              border: "1px solid var(--brand-border, rgba(162, 10, 58, 0.16))",
+              boxShadow: "0 4px 16px rgba(15, 23, 42, 0.04)",
               display: "flex",
               flexDirection: "column",
               justifyContent: "space-between",
@@ -1002,109 +1066,145 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
                     width: 8,
                     height: 8,
                     borderRadius: "50%",
-                    bgcolor: "var(--brand-primary, #0F3B7D)",
+                    bgcolor: "var(--brand-primary, #A20A3A)",
                   }}
                 />
                 <Typography
                   sx={{
                     fontWeight: 900,
-                    fontSize: "12px",
+                    fontSize: "11.5px",
                     letterSpacing: "0.08em",
                     textTransform: "uppercase",
-                    color: "var(--brand-primary, #0F3B7D)",
+                    color: "var(--brand-primary, #A20A3A)",
                   }}
                 >
-                  TRANSACTION SUMMARY & LIVE BALANCES
+                  Transaction Summary
                 </Typography>
               </Stack>
 
               {/* Data Items List */}
               <Stack spacing={1.25}>
                 {/* 1. Customer */}
-                <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center" }}>
-                  <Typography sx={{ color: "var(--text-muted, #64748B)", fontSize: "12px", fontWeight: 600 }}>Customer</Typography>
+                <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center", gap: 1 }}>
+                  <Typography sx={{ color: "#64748B", fontSize: "12px", fontWeight: 600 }}>Customer</Typography>
                   <Typography
                     sx={{
-                      fontWeight: 900,
-                      fontSize: "13.5px",
-                      color: "var(--brand-primary, #0F3B7D)",
+                      fontWeight: 800,
+                      fontSize: "13px",
+                      color: "#0F172A",
+                      textAlign: "right",
                     }}
+                    noWrap
                   >
                     {customer?.name || "Customer"}
                   </Typography>
                 </Stack>
 
                 {/* 2. Beneficiary */}
-                <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center" }}>
-                  <Typography sx={{ color: "var(--text-muted, #64748B)", fontSize: "12px", fontWeight: 600 }}>Beneficiary</Typography>
-                  <Typography sx={{ fontWeight: 800, color: "var(--text-primary, #0F172A)", fontSize: "13px" }}>
+                <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center", gap: 1 }}>
+                  <Typography sx={{ color: "#64748B", fontSize: "12px", fontWeight: 600 }}>Beneficiary</Typography>
+                  <Typography sx={{ fontWeight: 800, color: "#0F172A", fontSize: "13px", textAlign: "right" }} noWrap>
                     {displayBeneName}
                   </Typography>
                 </Stack>
 
-                {/* 3. Transaction Mode */}
-                <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center" }}>
-                  <Typography sx={{ color: "var(--text-muted, #64748B)", fontSize: "12px", fontWeight: 600 }}>Transaction Mode</Typography>
-                  <Box
-                    sx={{
-                      px: 1.5,
-                      py: 0.25,
-                      borderRadius: "999px",
-                      bgcolor: "var(--brand-surface, #EFF6FF)",
-                      border: "1px solid var(--brand-border, rgba(15, 59, 125, 0.25))",
-                      color: "var(--brand-primary, #0F3B7D)",
-                      fontSize: "11px",
-                      fontWeight: 900,
-                      letterSpacing: "0.05em",
-                    }}
+                {/* 3. Transaction Mode with Payment Mode SVG Logo */}
+                <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center", gap: 1 }}>
+                  <Typography sx={{ color: "#64748B", fontSize: "12px", fontWeight: 600 }}>Transaction Mode</Typography>
+                  <PaymentModeBadge mode={effectiveMode} testId="pin-summary-mode-badge" />
+                </Stack>
+
+                {/* 4. Bank Logo + Bank Name */}
+                <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center", gap: 1 }}>
+                  <Typography sx={{ color: "#64748B", fontSize: "12px", fontWeight: 600 }}>Bank</Typography>
+                  <Stack direction="row" spacing={0.85} sx={{ alignItems: "center", minWidth: 0 }}>
+                    <Box
+                      sx={{
+                        width: 26,
+                        height: 26,
+                        borderRadius: "6px",
+                        bgcolor: "#FFFFFF",
+                        border: "1px solid #E2E8F0",
+                        p: "3px",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        flexShrink: 0,
+                      }}
+                    >
+                      {bankLogoError ? (
+                        <AccountBalanceIcon sx={{ fontSize: 15, color: "#64748B" }} />
+                      ) : (
+                        <Box
+                          component="img"
+                          data-testid="pin-summary-bank-logo"
+                          src={resolvedBankLogo || DEFAULT_BANK_LOGO}
+                          alt={displayBeneBank}
+                          onError={() => setBankLogoError(true)}
+                          sx={{ width: "100%", height: "100%", objectFit: "contain", display: "block" }}
+                        />
+                      )}
+                    </Box>
+                    <Typography sx={{ fontWeight: 800, color: "#0F172A", fontSize: "12.5px" }} noWrap>
+                      {displayBeneBank}
+                    </Typography>
+                  </Stack>
+                </Stack>
+
+                {/* 5. Masked Account Number */}
+                <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center", gap: 1 }}>
+                  <Typography sx={{ color: "#64748B", fontSize: "12px", fontWeight: 600 }}>Account</Typography>
+                  <Typography
+                    data-testid="pin-summary-masked-account"
+                    sx={{ fontWeight: 800, color: "#0F172A", fontFamily: "monospace", fontSize: "12.5px", letterSpacing: "0.04em" }}
                   >
-                    {modeDisplay}
-                  </Box>
-                </Stack>
-
-                {/* 4. Bank */}
-                <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center" }}>
-                  <Typography sx={{ color: "var(--text-muted, #64748B)", fontSize: "12px", fontWeight: 600 }}>Bank</Typography>
-                  <Typography sx={{ fontWeight: 800, color: "var(--brand-primary, #0F3B7D)", fontSize: "12.5px" }}>
-                    {displayBeneBank}
+                    {maskedBeneAccount}
                   </Typography>
                 </Stack>
 
-                {/* 5. Account */}
-                <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center" }}>
-                  <Typography sx={{ color: "var(--text-muted, #64748B)", fontSize: "12px", fontWeight: 600 }}>Account</Typography>
-                  <Typography sx={{ fontWeight: 800, color: "var(--text-primary, #0F172A)", fontFamily: "monospace", fontSize: "12.5px", letterSpacing: "0.05em" }}>
-                    {displayBeneAccount}
-                  </Typography>
-                </Stack>
-
-                <Divider sx={{ borderColor: "var(--border, #E2E8F0)", my: 0.5 }} />
+                <Divider sx={{ borderColor: "#E2E8F0", my: 0.5 }} />
 
                 {/* 6. Wallet Balance */}
-                <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center" }}>
-                  <Typography sx={{ color: "var(--text-secondary, #334155)", fontSize: "12px", fontWeight: 600 }}>Wallet Balance</Typography>
+                <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center", gap: 1 }}>
+                  <Typography sx={{ color: "#475569", fontSize: "12px", fontWeight: 600 }}>Available Wallet Balance</Typography>
                   <Typography
+                    data-testid="pin-summary-wallet-balance"
                     sx={{
                       fontWeight: 900,
-                      fontSize: "14px",
-                      color: viewState === "SUCCESS_RECEIPT" ? "#15803D" : "var(--brand-primary, #0F3B7D)",
+                      fontSize: "13.5px",
+                      color: viewState === "SUCCESS_RECEIPT" ? "#15803D" : "#0F172A",
                     }}
                   >
-                    ₹{(animatedWallet ?? currentWalletBalance ?? 0).toLocaleString()}
+                    {formatInr(animatedWallet ?? currentWalletBalance ?? 0)}
                   </Typography>
                 </Stack>
 
                 {/* 7. Monthly Remaining Limit */}
-                <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center" }}>
-                  <Typography sx={{ color: "var(--text-secondary, #334155)", fontSize: "12px", fontWeight: 600 }}>Monthly Remaining Limit</Typography>
-                  <Typography sx={{ fontWeight: 900, color: "var(--brand-primary, #0F3B7D)", fontSize: "13.5px" }}>
-                    ₹{(animatedLimit ?? beneficiary?.monthlyRemaining ?? 0).toLocaleString()}
+                <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center", gap: 1 }}>
+                  <Typography sx={{ color: "#475569", fontSize: "12px", fontWeight: 600 }}>Monthly Remaining Limit</Typography>
+                  <Typography
+                    data-testid="pin-summary-remaining-limit"
+                    sx={{ fontWeight: 800, color: "#15803D", fontSize: "13px" }}
+                  >
+                    {formatInr(animatedLimit ?? beneficiary?.monthlyRemaining ?? 0)}
                   </Typography>
                 </Stack>
 
-                <Divider sx={{ borderColor: "var(--border, #E2E8F0)", my: 0.5 }} />
+                {/* 8. Transfer + Charges Breakdown */}
+                <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center", gap: 1 }}>
+                  <Typography sx={{ color: "#64748B", fontSize: "11.5px", fontWeight: 600 }}>Transfer Amount</Typography>
+                  <Typography sx={{ fontWeight: 700, color: "#0F172A", fontSize: "12px" }}>
+                    {formatInr(amount)}
+                  </Typography>
+                </Stack>
+                <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center", gap: 1 }}>
+                  <Typography sx={{ color: "#64748B", fontSize: "11.5px", fontWeight: 600 }}>Charges &amp; GST</Typography>
+                  <Typography sx={{ fontWeight: 700, color: "#475569", fontSize: "12px" }}>
+                    {formatInr(Number(charges || 0) + Number(gst || 0))}
+                  </Typography>
+                </Stack>
 
-                {/* 8. TOTAL AMOUNT PAID */}
+                {/* 9. TOTAL AMOUNT PAYABLE */}
                 <Stack
                   direction="row"
                   sx={{
@@ -1112,78 +1212,109 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
                     alignItems: "center",
                     p: 1.25,
                     borderRadius: "12px",
-                    bgcolor: "var(--brand-surface, #EFF6FF)",
-                    border: "1px solid var(--brand-border, rgba(15, 59, 125, 0.25))",
+                    bgcolor: "var(--brand-surface, #FAF8F9)",
+                    border: "1px solid var(--brand-border, rgba(162, 10, 58, 0.25))",
                   }}
                 >
                   <Box>
-                    <Typography sx={{ color: "var(--text-primary, #0F172A)", fontWeight: 800, fontSize: "11px", letterSpacing: "0.05em" }}>
-                      TOTAL AMOUNT PAID
+                    <Typography sx={{ color: "#0F172A", fontWeight: 800, fontSize: "11px", letterSpacing: "0.04em" }}>
+                      TOTAL PAYABLE
                     </Typography>
-                    <Typography sx={{ color: "var(--text-muted, #64748B)", fontSize: "9.5px" }}>
-                      Includes charges & GST
+                    <Typography sx={{ color: "#64748B", fontSize: "10px" }}>
+                      Includes applicable charges &amp; GST
                     </Typography>
                   </Box>
                   <Typography
+                    data-testid="pin-summary-total-payable"
                     sx={{
                       fontWeight: 900,
-                      fontSize: "19px",
-                      color: "var(--brand-primary, #0F3B7D)",
+                      fontSize: "18.5px",
+                      color: "var(--brand-primary, #A20A3A)",
                     }}
                   >
-                    ₹{(totalAmountPaid ?? 0).toLocaleString()}
+                    {formatInr(totalAmountPaid)}
                   </Typography>
                 </Stack>
               </Stack>
             </Box>
 
-            {/* ── 3. LIVE EXECUTION STATUS BANNER ── */}
+            {/* ── TRANSACTION EXECUTION STATUS BANNER ── */}
             <Box
+              data-testid="pin-summary-tx-status"
               sx={{
                 mt: 2,
-                p: 1.25,
-                borderRadius: "12px",
-                bgcolor: "#F0FDF4",
-                border: "1px solid #86EFAC",
+                p: 1.1,
+                borderRadius: "10px",
+                bgcolor:
+                  viewState === "FAILURE_RECEIPT" || isLocked
+                    ? "#FEF2F2"
+                    : viewState === "PENDING_RECEIPT" || viewState === "PROCESSING"
+                      ? "#FFFBEB"
+                      : "#F0FDF4",
+                border:
+                  viewState === "FAILURE_RECEIPT" || isLocked
+                    ? "1px solid #FECACA"
+                    : viewState === "PENDING_RECEIPT" || viewState === "PROCESSING"
+                      ? "1px solid #FDE68A"
+                      : "1px solid #BBF7D0",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
-                gap: 1.25,
+                gap: 1,
               }}
             >
-              {/* Animated Status Pulse Indicator */}
-              <Box sx={{ position: "relative", width: 10, height: 10, display: "flex", alignItems: "center", justifyContent: "center" }}>
-                <Box
-                  sx={{
-                    position: "absolute",
-                    width: 10,
-                    height: 10,
-                    borderRadius: "50%",
-                    bgcolor: "#16A34A",
-                    opacity: 0.75,
-                    animation: "ping 1.5s cubic-bezier(0, 0, 0.2, 1) infinite",
-                  }}
-                />
-                <Box sx={{ width: 6, height: 6, borderRadius: "50%", bgcolor: "#16A34A" }} />
-              </Box>
-
-              <Typography sx={{ color: "#166534", fontWeight: 800, fontSize: "11.5px", textAlign: "center" }}>
-                {viewState === "SUCCESS_RECEIPT"
-                  ? `SETTLED SUCCESSFULLY · UTR: ${utr}`
-                  : `Ready to Execute · Mode: ${transactionMode} · ETA: 1.2 sec · Route: HDFC DirectSwitch`}
+              <Box
+                sx={{
+                  width: 8,
+                  height: 8,
+                  borderRadius: "50%",
+                  bgcolor:
+                    viewState === "FAILURE_RECEIPT" || isLocked
+                      ? "#DC2626"
+                      : viewState === "PENDING_RECEIPT" || viewState === "PROCESSING"
+                        ? "#D97706"
+                        : "#16A34A",
+                  flexShrink: 0,
+                }}
+              />
+              <Typography
+                sx={{
+                  color:
+                    viewState === "FAILURE_RECEIPT" || isLocked
+                      ? "#991B1B"
+                      : viewState === "PENDING_RECEIPT" || viewState === "PROCESSING"
+                        ? "#92400E"
+                        : "#166534",
+                  fontWeight: 800,
+                  fontSize: "11.5px",
+                  textAlign: "center",
+                }}
+              >
+                {isLocked
+                  ? "Terminal PIN Locked · Contact Supervisor"
+                  : viewState === "PROCESSING"
+                    ? `Authorizing ${effectiveMode} Transaction...`
+                    : viewState === "SUCCESS_RECEIPT"
+                      ? `Settled Successfully (${effectiveMode}) · UTR: ${utr}`
+                      : viewState === "PENDING_RECEIPT"
+                        ? `Pending Bank Confirmation (${effectiveMode})`
+                        : viewState === "FAILURE_RECEIPT"
+                          ? "Transaction Failed · Balance Safe"
+                          : `Ready for PIN Authorization · Mode: ${effectiveMode}`}
               </Typography>
             </Box>
           </Paper>
 
-          {/* ── RIGHT PANEL: OPERATOR PIN AUTHORIZATION & NUMERIC KEYPAD ── */}
+          {/* ── RIGHT PANEL: OPERATOR PIN AUTHORIZATION & RANDOMIZED KEYPAD ── */}
           <Paper
             elevation={0}
+            data-testid="pin-auth-card"
             sx={{
               p: { xs: 2, sm: 2.5 },
-              borderRadius: "18px",
+              borderRadius: "16px",
               bgcolor: "#FFFFFF",
-              border: "1px solid var(--brand-border, #E2E8F0)",
-              boxShadow: "0 8px 24px rgba(15, 23, 42, 0.05)",
+              border: "1px solid var(--brand-border, rgba(162, 10, 58, 0.16))",
+              boxShadow: "0 4px 16px rgba(15, 23, 42, 0.04)",
               display: "flex",
               flexDirection: "column",
               justifyContent: "space-between",
@@ -1195,62 +1326,80 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
             {viewState === "PIN_ENTRY" && (
               <Box sx={{ width: "100%", height: "100%", display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
                 <Box sx={{ width: "100%" }}>
-                  {/* Heading & Description */}
-                  <Box sx={{ textAlign: "center", mb: 2 }}>
+                  {/* Lock Icon + Heading & Instruction */}
+                  <Box sx={{ textAlign: "center", mb: 1.5 }}>
+                    <Box
+                      sx={{
+                        width: 40,
+                        height: 40,
+                        borderRadius: "12px",
+                        bgcolor: "var(--brand-surface, #FAF8F9)",
+                        border: "1px solid var(--brand-border, rgba(162, 10, 58, 0.22))",
+                        color: "var(--brand-primary, #A20A3A)",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        mb: 1,
+                      }}
+                    >
+                      <LockOutlinedIcon sx={{ fontSize: 20 }} />
+                    </Box>
                     <Typography
                       sx={{
                         fontWeight: 900,
-                        fontSize: { xs: "18px", sm: "20px" },
-                        mb: 0.5,
-                        color: "var(--brand-primary, #0F3B7D)",
+                        fontSize: { xs: "17px", sm: "19px" },
+                        mb: 0.35,
+                        color: "#0F172A",
                       }}
                     >
                       Operator PIN Authorization
                     </Typography>
-                    <Typography sx={{ color: "var(--text-muted, #64748B)", fontSize: "12px", maxWidth: 360, mx: "auto" }}>
+                    <Typography sx={{ color: "#64748B", fontSize: "12px", maxWidth: 340, mx: "auto" }}>
                       Enter your secure 4-digit Operator PIN to authorize this transaction.
                     </Typography>
                   </Box>
 
-                  {/* Error Toast / Alert */}
+                  {/* Error Alert */}
                   {errorMessage && (
                     <Box
+                      role="alert"
+                      data-testid="pin-error-alert"
                       sx={{
-                        p: 1.25,
-                        mb: 2,
-                        borderRadius: "12px",
+                        p: 1.15,
+                        mb: 1.5,
+                        borderRadius: "10px",
                         bgcolor: "#FEF2F2",
                         border: "1px solid #FECACA",
                         color: "#991B1B",
                         display: "flex",
                         alignItems: "center",
                         justifyContent: "space-between",
+                        gap: 1,
                         animation: "shake 0.4s ease-in-out",
                       }}
                     >
-                      <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
-                        <Box component="span" sx={{ fontSize: 16 }}>⚠️</Box>
-                        <Typography sx={{ fontSize: "11.5px", fontWeight: 800 }}>{errorMessage}</Typography>
-                      </Stack>
+                      <Typography sx={{ fontSize: "11.5px", fontWeight: 700 }}>
+                        {errorMessage}
+                      </Typography>
                       {isLocked ? (
                         <Button
                           size="small"
                           variant="contained"
                           color="error"
                           onClick={() => setSupervisorModalOpen(true)}
-                          sx={{ height: 24, fontSize: "9.5px", fontWeight: 900, borderRadius: "6px" }}
+                          sx={{ height: 24, fontSize: "10px", fontWeight: 800, borderRadius: "6px", flexShrink: 0 }}
                         >
-                          Supervisor Override
+                          Unlock
                         </Button>
                       ) : (
-                        <IconButton size="small" onClick={() => setErrorMessage(null)} sx={{ color: "#991B1B", p: 0.5 }}>
+                        <IconButton size="small" aria-label="Dismiss PIN error" onClick={() => setErrorMessage(null)} sx={{ color: "#991B1B", p: 0.35 }}>
                           ✕
                         </IconButton>
                       )}
                     </Box>
                   )}
 
-                  {/* 4 LARGE PIN INPUT BOXES */}
+                  {/* 4 MASKED PIN INPUT BOXES */}
                   {(() => {
                     const activeInputIdx = pinDigits.findIndex((d) => d === "");
                     const currentFocusIdx = activeInputIdx !== -1 ? activeInputIdx : pinLength - 1;
@@ -1262,60 +1411,59 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
                           display: "flex",
                           alignItems: "center",
                           justifyContent: "center",
-                          gap: { xs: "10px", sm: "14px" },
-                          my: 2,
+                          gap: { xs: "10px", sm: "12px" },
+                          my: 1.5,
                           animation: isShaking ? "shake 0.4s ease-in-out" : "none",
                         }}
                       >
                         {Array.from({ length: pinLength }).map((_, idx) => {
                           const digit = pinDigits[idx] || "";
-                          const isRevealed = revealedIndex === idx;
-                          const displayChar = digit ? (isRevealed ? digit : "•") : "";
+                          const displayChar = digit ? "•" : "";
                           const isFocusedBox = idx === currentFocusIdx && viewState === "PIN_ENTRY" && !isLocked;
 
                           return (
                             <Box
                               key={idx}
+                              data-testid={`pin-box-${idx + 1}`}
                               onClick={() => inputRefs.current[idx]?.focus()}
                               sx={{
-                                width: { xs: 54, sm: 60 },
-                                height: { xs: 54, sm: 60 },
-                                borderRadius: "16px",
+                                width: { xs: 48, sm: 54 },
+                                height: { xs: 48, sm: 54 },
+                                borderRadius: "14px",
                                 bgcolor: digit
-                                  ? "var(--brand-surface, #EFF6FF)"
+                                  ? "var(--brand-surface, #FAF8F9)"
                                   : isFocusedBox
-                                    ? "var(--brand-surface, #EFF6FF)"
+                                    ? "#FFFFFF"
                                     : "#F8FAFC",
                                 border: errorMessage
                                   ? "2px solid #DC2626"
                                   : isFocusedBox
-                                    ? "2px solid var(--brand-primary, #0F3B7D)"
+                                    ? "2px solid var(--brand-primary, #A20A3A)"
                                     : digit
-                                      ? "2px solid var(--brand-border, #0F3B7D)"
+                                      ? "2px solid var(--brand-border, rgba(162, 10, 58, 0.45))"
                                       : "1.5px solid #CBD5E1",
-                                boxShadow: errorMessage
-                                  ? "0 0 0 3px rgba(220, 38, 38, 0.14)"
-                                  : isFocusedBox
-                                    ? "0 0 0 3px var(--grid-search-focus-shadow, rgba(15, 59, 125, 0.14))"
-                                    : "none",
-                                transition: "all 0.2s cubic-bezier(0.4, 0, 0.2, 1)",
+                                boxShadow: isFocusedBox && !errorMessage
+                                  ? "0 0 0 3px rgba(162, 10, 58, 0.12)"
+                                  : "none",
+                                transition: "all 0.15s ease",
                                 display: "flex",
                                 alignItems: "center",
                                 justifyContent: "center",
-                                color: "var(--brand-primary, #0F3B7D)",
-                                fontSize: digit ? "30px" : "20px",
+                                color: "var(--brand-primary, #A20A3A)",
+                                fontSize: "26px",
                                 fontWeight: 900,
                                 cursor: "pointer",
                                 position: "relative",
-                                transform: isFocusedBox ? "scale(1.06)" : "scale(1)",
                               }}
                             >
-                              {displayChar || (isFocusedBox && <Box sx={{ width: 2.5, height: 24, bgcolor: "var(--brand-primary, #0F3B7D)", borderRadius: "1px", animation: "blink 1s infinite" }} />)}
+                              {displayChar || (isFocusedBox && <Box sx={{ width: 2, height: 20, bgcolor: "var(--brand-primary, #A20A3A)", borderRadius: "1px", animation: "blink 1s infinite" }} />)}
                               <input
                                 ref={(el) => {
                                   inputRefs.current[idx] = el;
                                 }}
-                                type="text"
+                                type="password"
+                                inputMode="none"
+                                onPaste={handlePaste}
                                 style={{ position: "absolute", opacity: 0, width: 1, height: 1 }}
                                 readOnly
                                 autoComplete="off"
@@ -1328,147 +1476,224 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
                     );
                   })()}
 
-                  {/* Forgot PIN Link */}
-                  <Box sx={{ textAlign: "center", mb: 2 }}>
-                    <Typography
+                  {/* Forgot PIN? Contact Supervisor */}
+                  <Box sx={{ textAlign: "center", mb: 1.5 }}>
+                    <Button
+                      variant="text"
+                      size="small"
                       onClick={() => setSupervisorModalOpen(true)}
                       sx={{
-                        color: "var(--brand-primary, #0F3B7D)",
+                        color: "var(--brand-primary, #A20A3A)",
                         fontSize: "11.5px",
                         fontWeight: 700,
-                        cursor: "pointer",
-                        display: "inline-block",
-                        transition: "all 0.15s ease",
-                        "&:hover": { textDecoration: "underline", opacity: 0.85 },
+                        textTransform: "none",
+                        p: 0.25,
+                        minWidth: "auto",
+                        "&:hover": { textDecoration: "underline", bgcolor: "transparent" },
                       }}
                     >
-                      Forgot PIN? (Contact Supervisor)
-                    </Typography>
+                      Forgot PIN? Contact Supervisor
+                    </Button>
                   </Box>
 
-                  {/* ── 4. NUMERIC KEYPAD (MOBILE ON-SCREEN KEYPAD) ── */}
+                  {/* ── CRYPTOGRAPHICALLY RANDOMIZED NUMERIC KEYPAD ── */}
                   <Box
+                    data-testid="pin-keypad-grid"
                     sx={{
                       display: "grid",
                       gridTemplateColumns: "repeat(3, 1fr)",
-                      gap: { xs: 1, sm: 1.25 },
-                      maxWidth: 340,
+                      gap: { xs: 0.9, sm: 1 },
+                      maxWidth: 320,
                       mx: "auto",
-                      mb: 2,
+                      mb: 1.75,
                     }}
                   >
-                    {[
-                      { digit: "1", sub: "" },
-                      { digit: "2", sub: "ABC" },
-                      { digit: "3", sub: "DEF" },
-                      { digit: "4", sub: "GHI" },
-                      { digit: "5", sub: "JKL" },
-                      { digit: "6", sub: "MNO" },
-                      { digit: "7", sub: "PQRS" },
-                      { digit: "8", sub: "TUV" },
-                      { digit: "9", sub: "WXYZ" },
-                      { digit: "CLEAR", sub: "" },
-                      { digit: "0", sub: "+" },
-                      { digit: "BACK", sub: "" },
-                    ].map((btn, bIdx) => {
-                      const isClear = btn.digit === "CLEAR";
-                      const isBack = btn.digit === "BACK";
+                    {keypadDigits.slice(0, 9).map((digitValue) => (
+                      <Button
+                        key={`digit-${digitValue}`}
+                        data-testid={`pin-key-${digitValue}`}
+                        aria-label={digitValue}
+                        disabled={isLocked || isAuthorizing}
+                        onClick={() => handleAddDigit(digitValue)}
+                        sx={{
+                          height: { xs: 48, sm: 52 },
+                          borderRadius: "12px",
+                          bgcolor: "#FAF8F9",
+                          border: "1px solid #E2E8F0",
+                          color: "#0F172A",
+                          fontSize: "18px",
+                          fontWeight: 800,
+                          minWidth: 0,
+                          transition: "all 0.12s ease",
+                          "&:hover": {
+                            bgcolor: "#FFFFFF",
+                            borderColor: "var(--brand-primary, #A20A3A)",
+                            color: "var(--brand-primary, #A20A3A)",
+                          },
+                          "&:active": {
+                            bgcolor: "var(--brand-primary, #A20A3A)",
+                            color: "#FFFFFF",
+                            transform: "scale(0.96)",
+                          },
+                          "&:focus-visible": {
+                            outline: "2px solid var(--brand-primary, #A20A3A)",
+                            outlineOffset: "2px",
+                          },
+                        }}
+                      >
+                        {digitValue}
+                      </Button>
+                    ))}
 
-                      return (
-                        <Button
-                          key={bIdx}
-                          onClick={() => {
-                            if (isClear) {
-                              setPinDigits(Array(pinLength).fill(""));
-                              setRevealedIndex(null);
-                              inputRefs.current[0]?.focus();
-                            } else if (isBack) {
-                              handleDeleteDigit();
-                            } else {
-                              handleAddDigit(btn.digit);
-                            }
-                          }}
-                          disabled={isLocked}
-                          sx={{
-                            height: { xs: 54, sm: 58 },
-                            borderRadius: "16px",
-                            bgcolor: isClear
-                              ? "#FEF2F2"
-                              : isBack
-                                ? "var(--brand-surface, #EFF6FF)"
-                                : "#F8FAFC",
-                            border: isClear
-                              ? "1px solid #FECACA"
-                              : isBack
-                                ? "1px solid var(--brand-border, #CBD5E1)"
-                                : "1px solid #E2E8F0",
-                            boxShadow: "0 2px 6px rgba(15, 23, 42, 0.04)",
-                            color: isClear ? "#DC2626" : isBack ? "var(--brand-primary, #0F3B7D)" : "var(--text-primary, #0F172A)",
-                            display: "flex",
-                            flexDirection: "column",
-                            alignItems: "center",
-                            justifyContent: "center",
-                            p: 0,
-                            minWidth: 0,
-                            transition: "all 0.12s cubic-bezier(0.4, 0, 0.2, 1)",
-                            "&:hover": {
-                              bgcolor: isClear ? "#FEE2E2" : "var(--brand-surface, #EFF6FF)",
-                              borderColor: isClear ? "#EF4444" : "var(--brand-primary, #0F3B7D)",
-                              transform: "translateY(-1px)",
-                            },
-                            "&:active": {
-                              bgcolor: "var(--brand-primary, #0F3B7D)",
-                              color: "#FFFFFF",
-                              transform: "scale(0.95)",
-                            },
-                          }}
-                        >
-                          {isClear ? (
-                            <Typography sx={{ fontSize: "12px", fontWeight: 900, color: "#DC2626" }}>Clear</Typography>
-                          ) : isBack ? (
-                            <Typography sx={{ fontSize: "20px", fontWeight: 900 }}>⌫</Typography>
-                          ) : (
-                            <>
-                              <Typography sx={{ fontSize: "20px", fontWeight: 900, lineHeight: 1 }}>{btn.digit}</Typography>
-                              {btn.sub && (
-                                <Typography sx={{ fontSize: "8.5px", fontWeight: 700, color: "#64748B", letterSpacing: "0.1em", mt: 0.25 }}>
-                                  {btn.sub}
-                                </Typography>
-                              )}
-                            </>
-                          )}
-                        </Button>
-                      );
-                    })}
+                    {/* Row 4: Fixed Clear | Last Randomized Digit | Fixed Backspace */}
+                    <Button
+                      data-testid="pin-key-clear"
+                      aria-label="Clear PIN"
+                      disabled={isLocked || isAuthorizing}
+                      onClick={handleClearPin}
+                      sx={{
+                        height: { xs: 48, sm: 52 },
+                        borderRadius: "12px",
+                        bgcolor: "#FEF2F2",
+                        border: "1px solid #FECACA",
+                        color: "#DC2626",
+                        fontSize: "12px",
+                        fontWeight: 800,
+                        textTransform: "none",
+                        minWidth: 0,
+                        "&:hover": { bgcolor: "#FEE2E2", borderColor: "#FCA5A5" },
+                        "&:focus-visible": {
+                          outline: "2px solid #DC2626",
+                          outlineOffset: "2px",
+                        },
+                      }}
+                    >
+                      Clear
+                    </Button>
+
+                    <Button
+                      key={`digit-${keypadDigits[9]}`}
+                      data-testid={`pin-key-${keypadDigits[9]}`}
+                      aria-label={keypadDigits[9]}
+                      disabled={isLocked || isAuthorizing}
+                      onClick={() => handleAddDigit(keypadDigits[9])}
+                      sx={{
+                        height: { xs: 48, sm: 52 },
+                        borderRadius: "12px",
+                        bgcolor: "#FAF8F9",
+                        border: "1px solid #E2E8F0",
+                        color: "#0F172A",
+                        fontSize: "18px",
+                        fontWeight: 800,
+                        minWidth: 0,
+                        transition: "all 0.12s ease",
+                        "&:hover": {
+                          bgcolor: "#FFFFFF",
+                          borderColor: "var(--brand-primary, #A20A3A)",
+                          color: "var(--brand-primary, #A20A3A)",
+                        },
+                        "&:active": {
+                          bgcolor: "var(--brand-primary, #A20A3A)",
+                          color: "#FFFFFF",
+                          transform: "scale(0.96)",
+                        },
+                        "&:focus-visible": {
+                          outline: "2px solid var(--brand-primary, #A20A3A)",
+                          outlineOffset: "2px",
+                        },
+                      }}
+                    >
+                      {keypadDigits[9]}
+                    </Button>
+
+                    <Button
+                      data-testid="pin-key-backspace"
+                      aria-label="Backspace"
+                      disabled={isLocked || isAuthorizing}
+                      onClick={handleDeleteDigit}
+                      sx={{
+                        height: { xs: 48, sm: 52 },
+                        borderRadius: "12px",
+                        bgcolor: "var(--brand-surface, #FAF8F9)",
+                        border: "1px solid var(--brand-border, rgba(162, 10, 58, 0.22))",
+                        color: "var(--brand-primary, #A20A3A)",
+                        minWidth: 0,
+                        "&:hover": { bgcolor: "#FFFFFF", borderColor: "var(--brand-primary, #A20A3A)" },
+                        "&:focus-visible": {
+                          outline: "2px solid var(--brand-primary, #A20A3A)",
+                          outlineOffset: "2px",
+                        },
+                      }}
+                    >
+                      <BackspaceOutlinedIcon sx={{ fontSize: 19 }} />
+                    </Button>
                   </Box>
                 </Box>
 
-                {/* Back Button */}
-                {onBack && (
+                {/* Primary Confirm & Pay + Secondary Back Buttons */}
+                <Stack spacing={1}>
                   <Button
                     fullWidth
-                    variant="outlined"
-                    onClick={onBack}
-                    startIcon={<ArrowBackIcon />}
+                    variant="contained"
+                    data-testid="confirm-pay-btn"
+                    disabled={isLocked || isAuthorizing || currentPin.length !== pinLength}
+                    onClick={handleConfirmAndPay}
+                    startIcon={
+                      isAuthorizing ? (
+                        <CircularProgress size={16} sx={{ color: "#FFFFFF" }} />
+                      ) : (
+                        <SecurityIcon sx={{ fontSize: 18 }} />
+                      )
+                    }
                     sx={{
-                      height: 44,
-                      borderRadius: "14px",
-                      fontWeight: 800,
-                      fontSize: "13px",
-                      color: "var(--brand-primary, #0F3B7D)",
-                      borderColor: "var(--brand-border, #CBD5E1)",
-                      bgcolor: "var(--brand-surface, #EFF6FF)",
-                      transition: "all 0.15s ease",
-                      "&:hover": {
-                        borderColor: "var(--brand-primary, #0F3B7D)",
-                        bgcolor: "#FFFFFF",
-                        transform: "translateY(-1px)",
+                      height: 46,
+                      borderRadius: "12px",
+                      fontWeight: 900,
+                      fontSize: "13.5px",
+                      textTransform: "none",
+                      background: "var(--brand-gradient, linear-gradient(135deg, #A20A3A 0%, #FF9933 100%))",
+                      color: "#FFFFFF",
+                      boxShadow: "0 6px 18px rgba(162, 10, 58, 0.22)",
+                      "&:hover": { filter: "brightness(1.06)" },
+                      "&.Mui-disabled": {
+                        background: "#E2E8F0",
+                        color: "#94A3B8",
+                        boxShadow: "none",
                       },
                     }}
                   >
-                    Back to Amount Selection
+                    {isAuthorizing
+                      ? "Authorizing Payment..."
+                      : `Confirm & Pay ${formatInr(totalAmountPaid)}`}
                   </Button>
-                )}
+
+                  {onBack && (
+                    <Button
+                      fullWidth
+                      variant="outlined"
+                      data-testid="back-to-amount-btn"
+                      disabled={isAuthorizing}
+                      onClick={handleBackNavigation}
+                      startIcon={<ArrowBackIcon sx={{ fontSize: 17 }} />}
+                      sx={{
+                        height: 42,
+                        borderRadius: "12px",
+                        fontWeight: 700,
+                        fontSize: "12.5px",
+                        textTransform: "none",
+                        color: "var(--brand-primary, #A20A3A)",
+                        borderColor: "var(--brand-border, rgba(162, 10, 58, 0.25))",
+                        bgcolor: "var(--brand-surface, #FAF8F9)",
+                        "&:hover": {
+                          borderColor: "var(--brand-primary, #A20A3A)",
+                          bgcolor: "#FFFFFF",
+                        },
+                      }}
+                    >
+                      Back to Amount Selection
+                    </Button>
+                  )}
+                </Stack>
               </Box>
             )}
 
@@ -1623,6 +1848,8 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
                     onClick={() => {
                       setViewState("PIN_ENTRY");
                       setPinDigits(Array(pinLength).fill(""));
+                      setKeypadDigits(shufflePinDigitsSecure());
+                      idempotencyKeyRef.current = generateIdempotencyKey("N4Y-AUTH");
                       setIsReversing(false);
                     }}
                     sx={{ flex: 1, minWidth: "120px", height: 42, background: "var(--brand-gradient)", color: "#FFFFFF", fontWeight: 800 }}
@@ -1999,6 +2226,8 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
           onRetry={() => {
             setViewState("PIN_ENTRY");
             setPinDigits(Array(pinLength).fill(""));
+            setKeypadDigits(shufflePinDigitsSecure());
+            idempotencyKeyRef.current = generateIdempotencyKey("N4Y-AUTH");
             setIsReversing(false);
           }}
         />
@@ -2653,7 +2882,8 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
               onClick={() => {
                 setErrorModalOpen(false);
                 setPinDigits(Array(pinLength).fill(""));
-                setRevealedIndex(null);
+                setKeypadDigits(shufflePinDigitsSecure());
+                idempotencyKeyRef.current = generateIdempotencyKey("N4Y-AUTH");
                 setTimeout(() => inputRefs.current[0]?.focus(), 100);
               }}
               sx={{
@@ -2689,81 +2919,6 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
           </Stack>
         </DialogContent>
       </Dialog>
-
-      {/* ── 5. COMPACT FLOATING VALIDATION TOAST (ABOVE BOTTOM NAV) ── */}
-      {errorMessage && (
-        <Box
-          sx={{
-            position: "fixed",
-            bottom: { xs: "calc(78px + env(safe-area-inset-bottom, 16px))", sm: "30px" },
-            left: "50%",
-            transform: "translateX(-50%)",
-            width: "calc(100% - 32px)",
-            maxWidth: 440,
-            zIndex: 50,
-            animation: "floatToast 0.3s cubic-bezier(0.16, 1, 0.3, 1)",
-          }}
-        >
-          <Paper
-            elevation={0}
-            sx={{
-              p: 1.5,
-              borderRadius: "16px",
-              bgcolor: "#FEF2F2",
-              border: "1px solid #FECACA",
-              boxShadow: "0 12px 30px rgba(15, 23, 42, 0.14)",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 1.5,
-            }}
-          >
-            <Stack direction="row" spacing={1.25} sx={{ alignItems: "center", minWidth: 0 }}>
-              <Box
-                sx={{
-                  width: 32,
-                  height: 32,
-                  borderRadius: "10px",
-                  bgcolor: "#FEE2E2",
-                  border: "1px solid #FCA5A5",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  fontSize: "15px",
-                  color: "#DC2626",
-                  flexShrink: 0,
-                }}
-              >
-                ⚠️
-              </Box>
-              <Box sx={{ minWidth: 0 }}>
-                <Typography sx={{ fontSize: "11px", fontWeight: 800, color: "#991B1B", lineHeight: 1.2, letterSpacing: "0.02em" }}>
-                  {attemptsLeft <= 1 ? "Security Alert · Final Attempt" : "Validation Alert · 2 Issues"}
-                </Typography>
-                <Typography sx={{ fontSize: "12px", color: "#7F1D1D", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", mt: 0.25 }}>
-                  {errorMessage}
-                </Typography>
-              </Box>
-            </Stack>
-
-            <IconButton
-              size="small"
-              aria-label="Dismiss error"
-              onClick={() => setErrorMessage(null)}
-              sx={{
-                color: "#991B1B",
-                p: 0.6,
-                borderRadius: "8px",
-                bgcolor: "#FEE2E2",
-                border: "1px solid #FECACA",
-                "&:hover": { bgcolor: "#FECACA" },
-              }}
-            >
-              ✕
-            </IconButton>
-          </Paper>
-        </Box>
-      )}
 
       {/* ── 6. MOBILE BOTTOM NAVIGATION & ELEVATED BRAND FAB DOCK ── */}
       <Box

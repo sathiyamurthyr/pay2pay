@@ -43,47 +43,104 @@ async def create_beneficiary_session(
     """
     import secrets
     from datetime import datetime, timedelta
+    from sqlalchemy import and_, select, update
     from app.infrastructure.db.beneficiary_models import BeneficiarySessionModel
+    from app.infrastructure.db.customer_models import CustomerModel
+
+    user_tenant_id = getattr(current_user, "tenant_id", None)
+    user_company_id = getattr(current_user, "company_id", None)
+    user_id = getattr(current_user, "id", None)
+
+    cust = None
+    if req.customer_id:
+        try:
+            cust_uuid = uuid.UUID(str(req.customer_id).strip())
+            c_stmt = select(CustomerModel).where(
+                and_(
+                    CustomerModel.public_id == cust_uuid,
+                    CustomerModel.is_deleted == False,
+                    CustomerModel.customer_status == "ACTIVE",
+                )
+            )
+            if user_tenant_id:
+                c_stmt = c_stmt.where(CustomerModel.tenant_id == user_tenant_id)
+            cust = (await db.execute(c_stmt)).scalars().first()
+        except Exception:
+            cust = None
+
+        if not cust:
+            c_stmt2 = select(CustomerModel).where(
+                and_(
+                    CustomerModel.customer_number == str(req.customer_id).strip(),
+                    CustomerModel.is_deleted == False,
+                    CustomerModel.customer_status == "ACTIVE",
+                )
+            )
+            if user_tenant_id:
+                c_stmt2 = c_stmt2.where(CustomerModel.tenant_id == user_tenant_id)
+            cust = (await db.execute(c_stmt2)).scalars().first()
+
+    if not cust and req.customer_mobile:
+        clean_mob = "".join(filter(str.isdigit, str(req.customer_mobile)))[-10:]
+        if len(clean_mob) == 10:
+            c_stmt3 = select(CustomerModel).where(
+                and_(
+                    CustomerModel.mobile_number == clean_mob,
+                    CustomerModel.is_deleted == False,
+                    CustomerModel.customer_status == "ACTIVE",
+                )
+            )
+            if user_tenant_id:
+                c_stmt3 = c_stmt3.where(CustomerModel.tenant_id == user_tenant_id)
+            cust = (await db.execute(c_stmt3)).scalars().first()
+
+    if not cust:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Authorized active customer not found for the current company/tenant.",
+        )
+
+    # Supersede any prior active session for this authenticated user + tenant
+    await db.execute(
+        update(BeneficiarySessionModel)
+        .where(
+            and_(
+                BeneficiarySessionModel.created_by == str(user_id),
+                BeneficiarySessionModel.tenant_id == (user_tenant_id or cust.tenant_id),
+                BeneficiarySessionModel.status == "ACTIVE",
+            )
+        )
+        .values(status="SUPERSEDED")
+    )
 
     token = secrets.token_urlsafe(32)
     session_id = f"BSESSION-{uuid.uuid4().hex[:12].upper()}"
     expires_at = datetime.utcnow() + timedelta(minutes=30)
 
-    cust_uuid = None
-    if req.customer_id:
-        try:
-            cust_uuid = uuid.UUID(req.customer_id)
-        except Exception:
-            cust_uuid = None
-
     session_obj = BeneficiarySessionModel(
         session_id=session_id,
         session_token=token,
-        customer_id=cust_uuid,
-        customer_mobile=req.customer_mobile,
-        customer_name=req.customer_name,
+        customer_id=cust.public_id,
+        customer_mobile=cust.mobile_number,
+        customer_name=cust.full_name,
         status="ACTIVE",
         expires_at=expires_at,
         last_accessed_at=datetime.utcnow(),
         ip_address=request.client.host if request.client else "127.0.0.1",
         browser=request.headers.get("user-agent", "Browser"),
-        tenant_id=getattr(current_user, "tenant_id", uuid.uuid4()),
-        company_id=getattr(current_user, "company_id", uuid.uuid4()),
-        retailer_id=getattr(current_user, "id", uuid.uuid4()),
-        created_by=str(getattr(current_user, "id", "system")),
-        updated_by=str(getattr(current_user, "id", "system")),
+        tenant_id=user_tenant_id or cust.tenant_id,
+        company_id=user_company_id or uuid.uuid4(),
+        created_by=str(user_id or "system"),
+        updated_by=str(user_id or "system"),
     )
 
     db.add(session_obj)
     await db.commit()
 
-    print(f"[AUDIT LOG] Session Created: session_id={session_id}, user={current_user.email}")
-
     return APIResponse(
         message="Beneficiary session created successfully",
         data={
             "session_id": session_id,
-            "session_token": token,
             "expires_at": expires_at.isoformat(),
         }
     )
@@ -102,20 +159,24 @@ async def get_beneficiary_context(
     Prevents PII leakage in browser URLs or client state.
     """
     from datetime import datetime
-    from sqlalchemy import select
+    from sqlalchemy import and_, select
     from app.infrastructure.db.beneficiary_models import BeneficiarySessionModel
     from app.infrastructure.db.customer_models import CustomerModel
 
     token = session_token or request.headers.get("X-Beneficiary-Session-Token") or request.headers.get("x-session-token")
+    user_id = getattr(current_user, "id", None)
+    user_tenant_id = getattr(current_user, "tenant_id", None)
 
-    stmt = select(BeneficiarySessionModel).where(
-        BeneficiarySessionModel.status == "ACTIVE"
-    )
-
+    conditions = [
+        BeneficiarySessionModel.status == "ACTIVE",
+        BeneficiarySessionModel.created_by == str(user_id),
+    ]
+    if user_tenant_id:
+        conditions.append(BeneficiarySessionModel.tenant_id == user_tenant_id)
     if token:
-        stmt = stmt.where(BeneficiarySessionModel.session_token == token)
+        conditions.append(BeneficiarySessionModel.session_token == token)
 
-    stmt = stmt.order_by(BeneficiarySessionModel.created_at.desc())
+    stmt = select(BeneficiarySessionModel).where(and_(*conditions)).order_by(BeneficiarySessionModel.created_at.desc())
     res = await db.execute(stmt)
     session_obj = res.scalars().first()
 
@@ -138,23 +199,42 @@ async def get_beneficiary_context(
     session_obj.last_accessed_at = datetime.utcnow()
     await db.commit()
 
+    cust = None
+    if session_obj.customer_id:
+        c_cond = [
+            CustomerModel.public_id == session_obj.customer_id,
+            CustomerModel.is_deleted == False,
+            CustomerModel.customer_status == "ACTIVE",
+        ]
+        if user_tenant_id:
+            c_cond.append(CustomerModel.tenant_id == user_tenant_id)
+        c_res = await db.execute(select(CustomerModel).where(and_(*c_cond)))
+        cust = c_res.scalars().first()
+
+    if not cust:
+        return APIResponse(
+            data={
+                "session_id": None,
+                "customer": None,
+                "retailer": {"retailer_id": str(current_user.id), "email": current_user.email},
+                "wallet": {"balance": 0.0},
+                "permissions": ["BENEFICIARY_REGISTER", "BENEFICIARY_VERIFY", "DMT_TRANSFER"],
+            }
+        )
+
     customer_info = {
-        "customer_id": str(session_obj.customer_id) if session_obj.customer_id else "",
-        "full_name": session_obj.customer_name or "Customer",
-        "mobile_number": session_obj.customer_mobile or "",
-        "kyc_status": "VERIFIED",
+        "id": str(cust.public_id),
+        "public_id": str(cust.public_id),
+        "customer_id": str(cust.public_id),
+        "customer_number": cust.customer_number,
+        "full_name": cust.full_name or f"{cust.first_name} {cust.last_name}".strip(),
+        "name": cust.full_name or f"{cust.first_name} {cust.last_name}".strip(),
+        "mobile_number": cust.mobile_number,
+        "mobile": cust.mobile_number,
+        "kyc_status": cust.kyc_status,
         "monthly_limit": 250000.0,
         "remaining_limit": 215000.0,
     }
-
-    if session_obj.customer_id:
-        c_res = await db.execute(select(CustomerModel).where(CustomerModel.public_id == session_obj.customer_id))
-        cust = c_res.scalars().first()
-        if cust:
-            customer_info["full_name"] = f"{cust.first_name} {cust.last_name}".strip()
-            customer_info["mobile_number"] = cust.mobile_number
-
-    print(f"[AUDIT LOG] Session Accessed: session_id={session_obj.session_id}")
 
     return APIResponse(
         data={
@@ -163,7 +243,7 @@ async def get_beneficiary_context(
             "expires_at": session_obj.expires_at.isoformat(),
             "customer": customer_info,
             "retailer": {
-                "retailer_id": str(session_obj.retailer_id or current_user.id),
+                "retailer_id": str(session_obj.created_by or current_user.id),
                 "email": current_user.email,
             },
             "tenant": {"tenant_id": str(session_obj.tenant_id)},
@@ -184,18 +264,28 @@ async def invalidate_beneficiary_session(
     """
     Invalidates/deletes active beneficiary session on completion or cancellation.
     """
-    from sqlalchemy import select
+    from sqlalchemy import and_, update
     from app.infrastructure.db.beneficiary_models import BeneficiarySessionModel
 
+    user_id = getattr(current_user, "id", None)
+    user_tenant_id = getattr(current_user, "tenant_id", None)
     token = session_token or request.headers.get("X-Beneficiary-Session-Token") or request.headers.get("x-session-token")
 
+    conditions = [
+        BeneficiarySessionModel.created_by == str(user_id),
+        BeneficiarySessionModel.status == "ACTIVE",
+    ]
+    if user_tenant_id:
+        conditions.append(BeneficiarySessionModel.tenant_id == user_tenant_id)
     if token:
-        res = await db.execute(select(BeneficiarySessionModel).where(BeneficiarySessionModel.session_token == token))
-        session_obj = res.scalars().first()
-        if session_obj:
-            session_obj.status = "CANCELLED"
-            await db.commit()
-            print(f"[AUDIT LOG] Session Deleted/Invalidated: session_id={session_obj.session_id}")
+        conditions.append(BeneficiarySessionModel.session_token == token)
+
+    await db.execute(
+        update(BeneficiarySessionModel)
+        .where(and_(*conditions))
+        .values(status="CANCELLED")
+    )
+    await db.commit()
 
     return APIResponse(message="Beneficiary session invalidated successfully")
 
@@ -301,27 +391,27 @@ async def search_epic014_bank_master(
 
     # ── Static fallback (used only when table is empty or DB is unreachable) ──
     FALLBACK_BANKS = [
-        {"bank_name": "HDFC Bank",            "ifsc_prefix": "HDFC", "ifsc_code": "HDFC0000123", "short_name": "HDFC",     "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": True,  "logo": "https://logo.clearbit.com/hdfcbank.com"},
-        {"bank_name": "State Bank of India",  "ifsc_prefix": "SBIN", "ifsc_code": "SBIN0000300", "short_name": "SBI",      "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": True,  "logo": "https://logo.clearbit.com/sbi.co.in"},
-        {"bank_name": "ICICI Bank",           "ifsc_prefix": "ICIC", "ifsc_code": "ICIC0000001", "short_name": "ICICI",    "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": True,  "logo": "https://logo.clearbit.com/icicibank.com"},
-        {"bank_name": "Axis Bank",            "ifsc_prefix": "UTIB", "ifsc_code": "UTIB0000005", "short_name": "AXIS",     "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": True,  "logo": "https://logo.clearbit.com/axisbank.com"},
-        {"bank_name": "Kotak Mahindra Bank",  "ifsc_prefix": "KKBK", "ifsc_code": "KKBK0000958", "short_name": "KOTAK",   "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": True,  "logo": "https://logo.clearbit.com/kotak.com"},
-        {"bank_name": "Punjab National Bank", "ifsc_prefix": "PUNB", "ifsc_code": "PUNB0000100", "short_name": "PNB",      "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": True,  "logo": "https://logo.clearbit.com/pnbindia.in"},
-        {"bank_name": "IDBI Bank Ltd",        "ifsc_prefix": "IBKL", "ifsc_code": "IBKL0000001", "short_name": "IDBI",     "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": True,  "logo": "https://logo.clearbit.com/idbibank.com"},
-        {"bank_name": "Yes Bank",             "ifsc_prefix": "YESB", "ifsc_code": "YESB0000001", "short_name": "YES",      "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": True,  "logo": "https://logo.clearbit.com/yesbank.in"},
-        {"bank_name": "Bank of Baroda",       "ifsc_prefix": "BARB", "ifsc_code": "BARB0MUMBAI", "short_name": "BOB",      "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": False, "logo": "https://logo.clearbit.com/bankofbaroda.in"},
-        {"bank_name": "Canara Bank",          "ifsc_prefix": "CNRB", "ifsc_code": "CNRB0000001", "short_name": "CANARA",   "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": False, "logo": "https://logo.clearbit.com/canarabank.com"},
-        {"bank_name": "IndusInd Bank",        "ifsc_prefix": "INDB", "ifsc_code": "INDB0000001", "short_name": "INDUSIND", "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": False, "logo": "https://logo.clearbit.com/indusind.com"},
-        {"bank_name": "IDFC FIRST Bank",      "ifsc_prefix": "IDFB", "ifsc_code": "IDFB0040101", "short_name": "IDFC",     "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": False, "logo": "https://logo.clearbit.com/idfcfirstbank.com"},
-        {"bank_name": "Federal Bank",         "ifsc_prefix": "FDRL", "ifsc_code": "FDRL0000001", "short_name": "FEDERAL",  "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": False, "logo": "https://logo.clearbit.com/federalbank.co.in"},
-        {"bank_name": "Union Bank of India",  "ifsc_prefix": "UBIN", "ifsc_code": "UBIN0530001", "short_name": "UBI",      "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": False, "logo": "https://logo.clearbit.com/unionbankofindia.co.in"},
-        {"bank_name": "Bank of India",        "ifsc_prefix": "BKID", "ifsc_code": "BKID0000001", "short_name": "BOI",      "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": False, "logo": "https://logo.clearbit.com/bankofindia.co.in"},
-        {"bank_name": "Indian Bank",          "ifsc_prefix": "IDIB", "ifsc_code": "IDIB000A001", "short_name": "INDIAN",   "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": False, "logo": "https://logo.clearbit.com/indianbank.in"},
-        {"bank_name": "Airtel Payments Bank", "ifsc_prefix": "AIRP", "ifsc_code": "AIRP0000001", "short_name": "AIRTEL",   "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": False, "logo": "https://logo.clearbit.com/airtel.in"},
-        {"bank_name": "Paytm Payments Bank",  "ifsc_prefix": "PYTM", "ifsc_code": "PYTM0123456", "short_name": "PAYTM",    "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": False, "logo": "https://logo.clearbit.com/paytm.com"},
-        {"bank_name": "Central Bank of India", "ifsc_prefix": "CBIN", "ifsc_code": "CBIN0280001", "short_name": "CENTRAL",  "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": False, "logo": "https://logo.clearbit.com/centralbankofindia.co.in"},
-        {"bank_name": "Indian Overseas Bank","ifsc_prefix": "IOBA", "ifsc_code": "IOBA0000001", "short_name": "IOB",      "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": False, "logo": "https://logo.clearbit.com/iob.in"},
-        {"bank_name": "UCO Bank",             "ifsc_prefix": "UCBA", "ifsc_code": "UCBA0000001", "short_name": "UCO",      "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": False, "logo": "https://logo.clearbit.com/ucobank.com"},
+        {"bank_name": "HDFC Bank",            "ifsc_prefix": "HDFC", "ifsc_code": "HDFC0000123", "short_name": "HDFC",     "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": True,  "logo": "/bank-logos/HDFC.svg"},
+        {"bank_name": "State Bank of India",  "ifsc_prefix": "SBIN", "ifsc_code": "SBIN0000300", "short_name": "SBI",      "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": True,  "logo": "/bank-logos/SBIN.svg"},
+        {"bank_name": "ICICI Bank",           "ifsc_prefix": "ICIC", "ifsc_code": "ICIC0000001", "short_name": "ICICI",    "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": True,  "logo": "/bank-logos/ICIC.svg"},
+        {"bank_name": "Axis Bank",            "ifsc_prefix": "UTIB", "ifsc_code": "UTIB0000005", "short_name": "AXIS",     "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": True,  "logo": "/bank-logos/UTIB.svg"},
+        {"bank_name": "Kotak Mahindra Bank",  "ifsc_prefix": "KKBK", "ifsc_code": "KKBK0000958", "short_name": "KOTAK",   "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": True,  "logo": "/bank-logos/KKBK.svg"},
+        {"bank_name": "Punjab National Bank", "ifsc_prefix": "PUNB", "ifsc_code": "PUNB0000100", "short_name": "PNB",      "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": True,  "logo": "/bank-logos/PUNB.svg"},
+        {"bank_name": "IDBI Bank Ltd",        "ifsc_prefix": "IBKL", "ifsc_code": "IBKL0000001", "short_name": "IDBI",     "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": True,  "logo": "/bank-logos/IBKL.svg"},
+        {"bank_name": "Yes Bank",             "ifsc_prefix": "YESB", "ifsc_code": "YESB0000001", "short_name": "YES",      "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": True,  "logo": "/bank-logos/YESB.svg"},
+        {"bank_name": "Bank of Baroda",       "ifsc_prefix": "BARB", "ifsc_code": "BARB0MUMBAI", "short_name": "BOB",      "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": False, "logo": "/bank-logos/BARB.svg"},
+        {"bank_name": "Canara Bank",          "ifsc_prefix": "CNRB", "ifsc_code": "CNRB0000001", "short_name": "CANARA",   "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": False, "logo": "/bank-logos/CNRB.svg"},
+        {"bank_name": "IndusInd Bank",        "ifsc_prefix": "INDB", "ifsc_code": "INDB0000001", "short_name": "INDUSIND", "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": False, "logo": "/bank-logos/INDB.svg"},
+        {"bank_name": "IDFC FIRST Bank",      "ifsc_prefix": "IDFB", "ifsc_code": "IDFB0040101", "short_name": "IDFC",     "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": False, "logo": "/bank-logos/IDFB.svg"},
+        {"bank_name": "Federal Bank",         "ifsc_prefix": "FDRL", "ifsc_code": "FDRL0000001", "short_name": "FEDERAL",  "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": False, "logo": "/bank-logos/FDRL.svg"},
+        {"bank_name": "Union Bank of India",  "ifsc_prefix": "UBIN", "ifsc_code": "UBIN0530001", "short_name": "UBI",      "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": False, "logo": "/bank-logos/UBIN.svg"},
+        {"bank_name": "Bank of India",        "ifsc_prefix": "BKID", "ifsc_code": "BKID0000001", "short_name": "BOI",      "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": False, "logo": "/bank-logos/BKID.svg"},
+        {"bank_name": "Indian Bank",          "ifsc_prefix": "IDIB", "ifsc_code": "IDIB000A001", "short_name": "INDIAN",   "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": False, "logo": "/bank-logos/IDIB.svg"},
+        {"bank_name": "Airtel Payments Bank", "ifsc_prefix": "AIRP", "ifsc_code": "AIRP0000001", "short_name": "AIRTEL",   "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": False, "logo": "/bank-logos/AIRP.svg"},
+        {"bank_name": "Paytm Payments Bank",  "ifsc_prefix": "PYTM", "ifsc_code": "PYTM0123456", "short_name": "PAYTM",    "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": False, "logo": "/bank-logos/PYTM.svg"},
+        {"bank_name": "Central Bank of India", "ifsc_prefix": "CBIN", "ifsc_code": "CBIN0280001", "short_name": "CENTRAL",  "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": False, "logo": "/bank-logos/CBIN.svg"},
+        {"bank_name": "Indian Overseas Bank","ifsc_prefix": "IOBA", "ifsc_code": "IOBA0000001", "short_name": "IOB",      "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": False, "logo": "/bank-logos/IOBA.svg"},
+        {"bank_name": "UCO Bank",             "ifsc_prefix": "UCBA", "ifsc_code": "UCBA0000001", "short_name": "UCO",      "neft": True, "imps": True, "upi": True, "rtgs": True, "is_top": False, "logo": "/bank-logos/UCBA.svg"},
     ]
     if query and query.strip():
         q_c = query.strip().upper()
@@ -342,37 +432,28 @@ async def get_epic014_bank_master(
 
 
 def _bank_logo(bank_name: str) -> str:
-    """Map bank name to a Clearbit logo URL."""
-    _LOGO_MAP = {
-        "HDFC BANK": "hdfcbank.com", "HDFC": "hdfcbank.com",
-        "STATE BANK OF INDIA": "sbi.co.in", "SBI": "sbi.co.in",
-        "ICICI BANK": "icicibank.com", "ICICI": "icicibank.com",
-        "AXIS BANK": "axisbank.com",
-        "KOTAK MAHINDRA BANK": "kotak.com", "KOTAK": "kotak.com",
-        "PUNJAB NATIONAL BANK": "pnbindia.in", "PNB": "pnbindia.in",
-        "BANK OF BARODA": "bankofbaroda.in",
-        "CANARA BANK": "canarabank.com",
-        "INDUSIND BANK": "indusind.com",
-        "UNION BANK OF INDIA": "unionbankofindia.co.in",
-        "BANK OF INDIA": "bankofindia.co.in",
-        "INDIAN BANK": "indianbank.in",
-        "YES BANK": "yesbank.in",
-        "IDFC FIRST BANK": "idfcfirstbank.com", "IDFC": "idfcfirstbank.com",
-        "FEDERAL BANK": "federalbank.co.in",
-        "RBL BANK": "rblbank.com",
-        "KARUR VYSYA BANK": "kvb.co.in",
-        "SOUTH INDIAN BANK": "southindianbank.com",
-        "CITY UNION BANK": "cityunionbank.com",
-        "TAMILNAD MERCANTILE BANK": "tmbank.in",
-        "LAKSHMI VILAS BANK": "lvbank.com",
+    """Map bank name to local SVG bank logo asset with DEFAULT.svg fallback."""
+    _LOGO_PREFIX_MAP = {
+        "HDFC": "HDFC", "STATE BANK OF INDIA": "SBIN", "SBI": "SBIN",
+        "ICICI": "ICIC", "AXIS": "UTIB", "KOTAK": "KKBK",
+        "PUNJAB NATIONAL BANK": "PUNB", "PNB": "PUNB", "IDBI": "IBKL",
+        "YES BANK": "YESB", "BANK OF BARODA": "BARB", "CANARA": "CNRB",
+        "INDUSIND": "INDB", "IDFC": "IDFB", "FEDERAL": "FDRL",
+        "UNION BANK OF INDIA": "UBIN", "BANK OF INDIA": "BKID",
+        "INDIAN BANK": "IDIB", "AIRTEL": "AIRP", "PAYTM": "PYTM",
+        "CENTRAL BANK": "CBIN", "INDIAN OVERSEAS": "IOBA", "UCO": "UCBA",
+        "AU SMALL": "AUBL", "BANDHAN": "BDBL", "CITY UNION": "CIUB",
+        "CSB": "CSBK", "DCB": "DCBL", "DBS": "DBSS", "EQUITAS": "ESFB",
+        "FINO": "FINO", "HSBC": "HSBC", "JAMMU": "JAKA", "JIO": "JIOP",
+        "KARNATAKA": "KARB", "KARUR VYSYA": "KVBL", "BANK OF MAHARASHTRA": "MAHB",
+        "PUNJAB & SIND": "PSIB", "RBL": "RATN", "STANDARD CHARTERED": "SCBL",
+        "SOUTH INDIAN": "SIBL", "TAMILNAD MERCANTILE": "TMBL", "CITI": "CITI",
     }
-    upper = bank_name.upper().strip()
-    for key, domain in _LOGO_MAP.items():
+    upper = (bank_name or "").upper().strip()
+    for key, prefix in _LOGO_PREFIX_MAP.items():
         if key in upper:
-            return f"https://logo.clearbit.com/{domain}"
-    # Generic fallback: guess domain from bank name
-    slug = upper.lower().replace("bank", "bank").replace(" ", "").replace("limited", "").replace("ltd", "")
-    return f"https://logo.clearbit.com/{slug}.com"
+            return f"/bank-logos/{prefix}.svg"
+    return "/bank-logos/DEFAULT.svg"
 
 
 @router.get("/epic014/bank-master/branches")
@@ -532,8 +613,22 @@ async def add_and_verify_epic014_beneficiary(
             detail="Authenticated retailer context is required to verify beneficiary."
         )
 
-    # 5. P0 REAL-TIME AUTHORITATIVE WALLET BALANCE PRE-CHECK (GET /api/v1/wallet/balance)
-    REQUIRED_VERIFICATION_AMOUNT = 3.54  # Base Charge: Rs.3.00 + GST 18%: Rs.0.54
+    # 5. Resolve Company-Wise Bank Verification Config (PENNY_LESS vs PENNY_DROP)
+    from app.application.bank_verification_service import BankVerificationConfigService
+    bank_cfg = await BankVerificationConfigService.get_company_config(db, int(identity.company_ref_id or 1))
+    if not bank_cfg.get("is_enabled", True):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "status": "FAILED",
+                "error_code": "BANK_VERIFICATION_DISABLED",
+                "message": "Bank account verification is currently disabled for your company.",
+            },
+        )
+    active_method = str(bank_cfg.get("verification_method") or "PENNY_LESS").upper()
+    REQUIRED_VERIFICATION_AMOUNT = round(float(bank_cfg.get("verification_charge", 3.54)), 2)
+
+    # P0 REAL-TIME AUTHORITATIVE WALLET BALANCE PRE-CHECK
     wallet_stmt = select(RetailerWalletModel).where(
         RetailerWalletModel.retailer_id == retailer_uuid,
         RetailerWalletModel.is_deleted == False
@@ -542,13 +637,13 @@ async def add_and_verify_epic014_beneficiary(
     wallet_obj = wallet_res.scalars().first()
     live_wallet_balance = float(wallet_obj.wallet_balance) if wallet_obj else 0.0
 
-    if live_wallet_balance < REQUIRED_VERIFICATION_AMOUNT:
+    if REQUIRED_VERIFICATION_AMOUNT > 0 and live_wallet_balance < REQUIRED_VERIFICATION_AMOUNT:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail={
                 "status": "FAILED",
                 "error_code": "INSUFFICIENT_BALANCE",
-                "message": f"Insufficient wallet balance. Available: ₹{live_wallet_balance:.2f}, Required: ₹{REQUIRED_VERIFICATION_AMOUNT:.2f} (Charge: ₹3.00 + GST 18%: ₹0.54). Please top up your wallet to verify.",
+                "message": f"Insufficient wallet balance. Available: ₹{live_wallet_balance:.2f}, Required: ₹{REQUIRED_VERIFICATION_AMOUNT:.2f}. Please top up your wallet to verify.",
                 "wallet_balance": live_wallet_balance,
                 "required_amount": REQUIRED_VERIFICATION_AMOUNT
             }
@@ -567,8 +662,32 @@ async def add_and_verify_epic014_beneficiary(
         nickname=req.nickname,
         retailer_id=retailer_uuid,
         current_wallet_balance=live_wallet_balance,
+        verification_method=active_method,
+        configured_charge=REQUIRED_VERIFICATION_AMOUNT,
     )
     return res
+
+
+@router.get("/bank-verification-config", response_model=APIResponse)
+async def get_retailer_bank_verification_config(
+    request: Request,
+    payload: dict = Depends(get_current_token_payload),
+    current_user: Optional[Any] = Depends(get_optional_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return active company-wise bank verification method (PENNY_LESS / PENNY_DROP) and fee."""
+    from app.application.bank_verification_service import BankVerificationConfigService
+    from app.application.menu_favorite_service import MenuFavoriteService
+
+    identity = await MenuFavoriteService.resolve_authenticated_identity(
+        db=db, request=request, token_payload=payload, current_user=current_user
+    )
+    cfg = await BankVerificationConfigService.get_company_config(db, int(identity.company_ref_id or 1))
+    return APIResponse(
+        status="SUCCESS",
+        message="Active bank verification configuration retrieved.",
+        data=cfg,
+    )
 
 
 # ── STANDARD PARAMETERIZED ROUTES ──
@@ -606,6 +725,102 @@ async def list_beneficiaries(
     )
     beneficiaries = await BeneficiaryService.list_beneficiaries(db, search_req)
     return APIResponse(data=[b.model_dump(mode="json") for b in beneficiaries])
+
+
+@router.get("/directory", response_model=APIResponse)
+async def get_beneficiary_directory(
+    request: Request,
+    customer_id: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+    status_filter: Optional[str] = Query("ALL"),
+    bank_name: Optional[str] = Query(None),
+    from_date: Optional[str] = Query(None),
+    to_date: Optional[str] = Query(None),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(5, ge=1, le=50),
+    payload: dict = Depends(get_current_token_payload),
+    current_user: Optional[Any] = Depends(get_optional_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Server-side paginated, filtered, and searched Registered Beneficiaries Directory."""
+    from sqlalchemy import select, or_
+    from app.application.epic014_beneficiary_service import Epic014BeneficiaryService
+    from app.application.menu_favorite_service import MenuFavoriteService
+    from app.infrastructure.db.customer_models import CustomerModel
+
+    identity = await MenuFavoriteService.resolve_authenticated_identity(
+        db=db, request=request, token_payload=payload, current_user=current_user
+    )
+
+    cust_uuid: Optional[uuid.UUID] = None
+    cust_company_id: Optional[uuid.UUID] = None
+    if customer_id and customer_id.strip():
+        raw_cid = customer_id.strip()
+        try:
+            cust_uuid = uuid.UUID(raw_cid)
+        except Exception:
+            clean_str = raw_cid.replace("CUST-", "").replace("cust-", "").strip()
+            c_row = (
+                await db.execute(
+                    select(CustomerModel).where(
+                        or_(
+                            CustomerModel.mobile_number == clean_str,
+                            CustomerModel.customer_number == clean_str,
+                        )
+                    )
+                )
+            ).scalars().first()
+            if c_row:
+                cust_uuid = c_row.public_id
+                cust_company_id = getattr(c_row, "company_id", None)
+
+    if cust_uuid and cust_company_id is None:
+        c_row = (
+            await db.execute(select(CustomerModel).where(CustomerModel.public_id == cust_uuid))
+        ).scalars().first()
+        if c_row:
+            cust_company_id = getattr(c_row, "company_id", None)
+
+    if not cust_uuid:
+        return APIResponse(
+            status="SUCCESS",
+            message="No customer context provided.",
+            data={
+                "items": [],
+                "total": 0,
+                "active_total": 0,
+                "page": 1,
+                "page_size": page_size,
+                "total_pages": 1,
+                "available_banks": [],
+            },
+        )
+
+    # Enforce company isolation when customer belongs to a different company
+    auth_company_id = getattr(identity, "company_id", None)
+    if auth_company_id and cust_company_id and str(auth_company_id) != str(cust_company_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cross-company customer beneficiary access is prohibited.",
+        )
+
+    directory_data = await Epic014BeneficiaryService.get_beneficiary_directory(
+        db=db,
+        customer_id=cust_uuid,
+        company_id=auth_company_id or cust_company_id,
+        search=search,
+        status_filter=status_filter,
+        bank_name=bank_name,
+        from_date=from_date,
+        to_date=to_date,
+        page=page,
+        page_size=page_size,
+    )
+    return APIResponse(
+        status="SUCCESS",
+        message="Beneficiary directory retrieved.",
+        data=directory_data,
+    )
 
 
 @router.get("/{beneficiary_id}", response_model=APIResponse)
@@ -795,10 +1010,11 @@ async def remove_beneficiary_endpoint(
     """
     from datetime import datetime, timezone
     from sqlalchemy import select, or_, text
-    from app.infrastructure.db.beneficiary_models import BeneficiaryModel
-    from app.infrastructure.db.epic014_models import BeneficiaryMasterModel
+    from app.infrastructure.db.beneficiary_models import BeneficiaryBankAccountModel, BeneficiaryModel
+    from app.infrastructure.db.epic014_models import BeneficiaryCustomerMappingModel, BeneficiaryMasterModel
 
     now_utc = datetime.now(timezone.utc)
+    actor_ref = str(getattr(current_user, "email", None) or getattr(current_user, "public_id", None) or "SYSTEM")
     target_uuid = None
     try:
         target_uuid = uuid.UUID(beneficiary_id)
@@ -807,7 +1023,7 @@ async def remove_beneficiary_endpoint(
 
     found = False
 
-    # 1. Check & Inactivate in BeneficiaryModel
+    # 1. Check & Inactivate in BeneficiaryModel + BeneficiaryBankAccountModel
     if target_uuid:
         stmt = select(BeneficiaryModel).where(BeneficiaryModel.public_id == target_uuid)
         ben = (await db.execute(stmt)).scalars().first()
@@ -817,28 +1033,58 @@ async def remove_beneficiary_endpoint(
             ben.beneficiary_status = "INACTIVE"
             ben.record_status = "INACTIVE"
             ben.deleted_at = now_utc
+            ben.deleted_by = actor_ref
             found = True
 
-    # 2. Check & Inactivate in BeneficiaryMasterModel
+        stmt_bba = select(BeneficiaryBankAccountModel).where(
+            BeneficiaryBankAccountModel.beneficiary_id == target_uuid
+        )
+        for bba in (await db.execute(stmt_bba)).scalars().all():
+            bba.is_active = False
+            bba.is_deleted = True
+            bba.deleted_at = now_utc
+            bba.deleted_by = actor_ref
+
+    # 2. Check & Inactivate in BeneficiaryMasterModel + BeneficiaryCustomerMappingModel
     if target_uuid:
         stmt_m = select(BeneficiaryMasterModel).where(BeneficiaryMasterModel.public_id == target_uuid)
         ben_m = (await db.execute(stmt_m)).scalars().first()
         if ben_m:
             ben_m.is_active = False
             ben_m.is_deleted = True
+            ben_m.status = "INACTIVE"
             ben_m.record_status = "INACTIVE"
             ben_m.deleted_at = now_utc
+            ben_m.deleted_by = actor_ref
+            found = True
+
+        stmt_map = select(BeneficiaryCustomerMappingModel).where(
+            BeneficiaryCustomerMappingModel.beneficiary_id == target_uuid
+        )
+        for bm_map in (await db.execute(stmt_map)).scalars().all():
+            bm_map.is_active = False
+            bm_map.is_deleted = True
+            bm_map.deleted_at = now_utc
+            bm_map.deleted_by = actor_ref
             found = True
 
     # 3. Direct SQL update fallback by ID or public_id
     if not found and target_uuid:
         await db.execute(
-            text("UPDATE beneficiary_master SET is_active = false, is_deleted = true, record_status = 'INACTIVE' WHERE public_id = :pid"),
-            {"pid": target_uuid}
+            text("UPDATE beneficiary_master SET is_active = false, is_deleted = true, status = 'INACTIVE', record_status = 'INACTIVE', deleted_at = :dt, deleted_by = :by WHERE public_id = :pid"),
+            {"pid": target_uuid, "dt": now_utc, "by": actor_ref}
         )
         await db.execute(
-            text("UPDATE beneficiary SET is_active = false, is_deleted = true, record_status = 'INACTIVE' WHERE public_id = :pid"),
-            {"pid": target_uuid}
+            text("UPDATE beneficiary_customer_mapping SET is_active = false, is_deleted = true, deleted_at = :dt, deleted_by = :by WHERE beneficiary_id = :pid"),
+            {"pid": target_uuid, "dt": now_utc, "by": actor_ref}
+        )
+        await db.execute(
+            text("UPDATE beneficiary SET is_active = false, is_deleted = true, beneficiary_status = 'INACTIVE', record_status = 'INACTIVE', deleted_at = :dt, deleted_by = :by WHERE public_id = :pid"),
+            {"pid": target_uuid, "dt": now_utc, "by": actor_ref}
+        )
+        await db.execute(
+            text("UPDATE beneficiary_bank_account SET is_active = false, is_deleted = true, deleted_at = :dt, deleted_by = :by WHERE beneficiary_id = :pid"),
+            {"pid": target_uuid, "dt": now_utc, "by": actor_ref}
         )
         found = True
 
@@ -930,4 +1176,112 @@ async def toggle_beneficiary_favorite(
             "source": "DATABASE"
         }
     )
+
+
+# ── CASHFREE SECURE ID PENNY-LESS BANK ACCOUNT VERIFICATION ──────────────────
+
+
+class PennylessBankVerifyReq(BaseModel):
+    account_number: str = Field(..., min_length=9, max_length=22)
+    ifsc_code: str = Field(..., min_length=11, max_length=11)
+    expected_name: Optional[str] = Field(default=None, max_length=300)
+    beneficiary_id: Optional[str] = None
+    idempotency_key: Optional[str] = Field(default=None, max_length=120)
+
+
+@router.post("/bank-verification", response_model=APIResponse)
+async def verify_bank_account_pennyless(
+    req: PennylessBankVerifyReq,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: AdminUserModel = Depends(get_current_user),
+):
+    """Verify beneficiary bank account via Cashfree Secure ID Penny-less BAV V2 (no test deposit)."""
+    from app.application.bank_verification_service import BankVerificationService
+    from app.core.company_resolver import resolve_request_company_ref
+
+    bene_uuid = None
+    if req.beneficiary_id:
+        try:
+            bene_uuid = uuid.UUID(str(req.beneficiary_id).strip())
+        except Exception:
+            raise HTTPException(status_code=400, detail="Invalid beneficiary_id UUID.")
+
+    comp_ref = getattr(current_user, "company_ref_id", None) or resolve_request_company_ref(request) or 1
+    res = await BankVerificationService.initiate_and_verify(
+        db=db,
+        tenant_id=getattr(current_user, "tenant_id", None) or uuid.uuid4(),
+        company_id=getattr(current_user, "company_id", None),
+        company_ref_id=int(comp_ref),
+        actor_id=str(getattr(current_user, "id", "system")),
+        account_number=req.account_number,
+        ifsc_code=req.ifsc_code,
+        expected_name=req.expected_name,
+        beneficiary_id=bene_uuid,
+        idempotency_key=req.idempotency_key,
+    )
+    return APIResponse(message="Bank verification processed", data=res)
+
+
+@router.post("/bank-verification/webhook", response_model=APIResponse)
+async def cashfree_bank_verification_webhook(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """Signed Cashfree Secure ID BAV V2 webhook receiver with idempotent inbox."""
+    from app.application.bank_verification_service import BankVerificationService
+
+    raw_body = await request.body()
+    ts_header = request.headers.get("x-webhook-timestamp")
+    sig_header = request.headers.get("x-webhook-signature")
+    res = await BankVerificationService.process_webhook(
+        db=db,
+        raw_body=raw_body,
+        timestamp_header=ts_header,
+        signature_header=sig_header,
+    )
+    return APIResponse(message="Webhook processed", data=res)
+
+
+@router.get("/bank-verification/{verification_id}", response_model=APIResponse)
+async def get_bank_verification_status(
+    verification_id: str,
+    reconcile: bool = Query(default=False),
+    db: AsyncSession = Depends(get_db),
+    current_user: AdminUserModel = Depends(get_current_user),
+):
+    """Fetch or reconcile a Penny-less bank verification record by internal verification_id."""
+    from app.application.bank_verification_service import BankVerificationService
+
+    res = await BankVerificationService.get_verification(
+        db=db,
+        tenant_id=getattr(current_user, "tenant_id", None),
+        verification_id=verification_id,
+        reconcile=reconcile,
+    )
+    return APIResponse(data=res)
+
+
+@router.get("/{beneficiary_id}/bank-verification-history", response_model=APIResponse)
+async def get_beneficiary_bank_verification_history(
+    beneficiary_id: str,
+    limit: int = Query(default=20, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+    current_user: AdminUserModel = Depends(get_current_user),
+):
+    """Fetch Penny-less bank verification audit history for a beneficiary."""
+    from app.application.bank_verification_service import BankVerificationService
+
+    try:
+        bene_uuid = uuid.UUID(beneficiary_id.strip())
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid beneficiary_id UUID.")
+
+    rows = await BankVerificationService.get_beneficiary_history(
+        db=db,
+        tenant_id=getattr(current_user, "tenant_id", None),
+        beneficiary_id=bene_uuid,
+        limit=limit,
+    )
+    return APIResponse(data=rows)
 

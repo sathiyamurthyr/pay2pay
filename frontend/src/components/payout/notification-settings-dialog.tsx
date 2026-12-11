@@ -13,6 +13,7 @@ import {
   IconButton,
   Paper,
   Chip,
+  Slider,
 } from "@mui/material";
 import CloseIcon from "@mui/icons-material/Close";
 import VolumeUpIcon from "@mui/icons-material/VolumeUp";
@@ -26,6 +27,8 @@ import InfoIcon from "@mui/icons-material/Info";
 import NotificationImportantIcon from "@mui/icons-material/NotificationImportant";
 
 import { notificationEngine, NotificationSettings, NotificationCategory } from "@/services/notification-engine";
+import { notificationSoundService } from "@/services/notification-sound-service";
+import { useRetailerStore } from "@/stores/use-retailer-store";
 
 interface NotificationSettingsDialogProps {
   open: boolean;
@@ -34,17 +37,25 @@ interface NotificationSettingsDialogProps {
 
 export function NotificationSettingsDialog({ open, onClose }: NotificationSettingsDialogProps) {
   const [settings, setSettings] = useState<NotificationSettings>(notificationEngine.getSettings());
+  const [volumePct, setVolumePct] = useState<number>(() => Math.round(notificationSoundService.getVolume() * 100));
 
   useEffect(() => {
     if (open) {
       setSettings(notificationEngine.getSettings());
+      setVolumePct(Math.round(notificationSoundService.getVolume() * 100));
     }
   }, [open]);
 
   const handleToggleSound = (val: boolean) => {
     const updated = { ...settings, soundEnabled: val };
     setSettings(updated);
+    useRetailerStore.getState().setSoundboxEnabled(val);
     notificationEngine.updateSettings(updated);
+  };
+
+  const handleVolumeChange = (val: number) => {
+    setVolumePct(val);
+    notificationSoundService.setVolume(val);
   };
 
   const handleToggleVibration = (val: boolean) => {
@@ -106,24 +117,41 @@ export function NotificationSettingsDialog({ open, onClose }: NotificationSettin
         </IconButton>
       </Stack>
 
-      <Paper elevation={0} sx={{ p: 2.5, borderRadius: 3, bgcolor: "#292329", border: "1px solid #E2E8F0", mb: 3 }}>
-        <Typography variant="subtitle2" sx={{ fontWeight: 800, mb: 1.5, color: "#FFFFFF" }}>
+      <Paper elevation={0} sx={{ p: 2.5, borderRadius: 3, bgcolor: "#F8FAFC", border: "1px solid #E2E8F0", mb: 3 }}>
+        <Typography variant="subtitle2" sx={{ fontWeight: 800, mb: 1.5, color: "#0F172A" }}>
           Global Feedback Channels
         </Typography>
 
-        <Stack spacing={1}>
+        <Stack spacing={1.25}>
           <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center" }}>
             <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
-              <VolumeUpIcon sx={{ color: "#4F46E5", fontSize: 20 }} />
-              <Typography variant="body2" sx={{ fontWeight: 700 }}>Audio Sound Effects (Web Audio Synth)</Typography>
+              <VolumeUpIcon sx={{ color: "#A20A3A", fontSize: 20 }} />
+              <Typography variant="body2" sx={{ fontWeight: 700, color: "#0F172A" }}>Notification Sound Alerts</Typography>
             </Stack>
             <Switch checked={settings.soundEnabled} onChange={(e) => handleToggleSound(e.target.checked)} color="primary" />
           </Stack>
 
+          <Box sx={{ px: 0.5 }}>
+            <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center", mb: 0.25 }}>
+              <Typography variant="caption" sx={{ fontWeight: 700, color: "#475569" }}>Notification Volume</Typography>
+              <Typography variant="caption" sx={{ fontWeight: 800, color: "#A20A3A" }}>{volumePct}%</Typography>
+            </Stack>
+            <Slider
+              size="small"
+              value={volumePct}
+              min={0}
+              max={100}
+              disabled={!settings.soundEnabled}
+              onChange={(_, val) => handleVolumeChange(val as number)}
+              aria-label="Notification Volume"
+              sx={{ color: "#A20A3A" }}
+            />
+          </Box>
+
           <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center" }}>
             <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
               <VibrationIcon sx={{ color: "#0284C7", fontSize: 20 }} />
-              <Typography variant="body2" sx={{ fontWeight: 700 }}>Mobile Vibration Haptics (Android & iOS)</Typography>
+              <Typography variant="body2" sx={{ fontWeight: 700, color: "#0F172A" }}>Mobile Vibration Haptics (Android & iOS)</Typography>
             </Stack>
             <Switch checked={settings.vibrationEnabled} onChange={(e) => handleToggleVibration(e.target.checked)} color="primary" />
           </Stack>
@@ -131,14 +159,14 @@ export function NotificationSettingsDialog({ open, onClose }: NotificationSettin
           <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center" }}>
             <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
               <RecordVoiceOverIcon sx={{ color: "#16A34A", fontSize: 20 }} />
-              <Typography variant="body2" sx={{ fontWeight: 700 }}>Voice Speech Announcements</Typography>
+              <Typography variant="body2" sx={{ fontWeight: 700, color: "#0F172A" }}>Voice Speech Announcements</Typography>
             </Stack>
             <Switch checked={settings.voiceEnabled} onChange={(e) => handleToggleVoice(e.target.checked)} color="primary" />
           </Stack>
         </Stack>
       </Paper>
 
-      <Typography variant="subtitle2" sx={{ fontWeight: 800, mb: 1.5, color: "#FFFFFF" }}>
+      <Typography variant="subtitle2" sx={{ fontWeight: 800, mb: 1.5, color: "#0F172A" }}>
         Category Toggles & Live Demo Tests
       </Typography>
 

@@ -8,6 +8,8 @@ import { ContactSupportModalProvider } from "@/context/ContactSupportModalContex
 import { CustomThemeProvider } from "@/context/ThemeContext";
 import { SessionSecurityProvider } from "@/context/SessionSecurityProvider";
 import { CompanyBrandingProvider } from "@/hooks/useCompanyBranding";
+import { GlobalNotificationHost } from "@/components/notifications/GlobalNotificationHost";
+import "@/services/notification-sound-service";
 
 export default function Providers({ children, initialHost = "" }: { children: React.ReactNode; initialHost?: string }) {
   const [queryClient] = useState(
@@ -32,6 +34,7 @@ export default function Providers({ children, initialHost = "" }: { children: Re
               <ContactSupportModalProvider>
                 <SessionSecurityProvider>
                   {children}
+                  <GlobalNotificationHost />
                 </SessionSecurityProvider>
               </ContactSupportModalProvider>
             </WalletSyncProvider>

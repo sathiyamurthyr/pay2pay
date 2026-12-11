@@ -23,9 +23,13 @@ export interface BeneficiaryData {
   accountNumber: string;
   maskedAccountNumber?: string;
   ifsc: string;
+  ifscPrefix?: string;
+  bankCode?: string;
+  bankShortName?: string;
   branchName?: string;
   bankName: string;
   isVerified: boolean;
+  verificationStatus?: string;
   isFavorite: boolean;
   lastUsedAt?: string;
   transferCount?: number;
@@ -148,6 +152,9 @@ export function useBeneficiary(selectedCustomer: CustomerData | null) {
             customerPreloadedList = (selectedCustomer as any).beneficiaries.map((b: any, index: number) => {
               const acc = b.accountNumber || b.account_number || b.account_number_masked || b.masked_account_number || "";
               const masked = b.maskedAccountNumber || b.account_number_masked || b.masked_account_number || (acc.length > 4 ? `XXXX-XXXX-${acc.slice(-4)}` : acc);
+              const vStatus = String(
+                b.verification_status || b.verificationStatus || (b.isVerified === true || b.status === "VERIFIED" ? "VERIFIED" : "PENDING")
+              ).toUpperCase();
               return {
                 id: String(b.id || b.public_id || `BEN-${index + 1}`),
                 beneficiaryCode: b.beneficiaryCode || b.beneficiary_number || b.beneficiary_code || `BEN-00${index + 1}`,
@@ -156,9 +163,13 @@ export function useBeneficiary(selectedCustomer: CustomerData | null) {
                 accountNumber: acc,
                 maskedAccountNumber: masked,
                 ifsc: (b.ifsc || b.ifsc_code || "").trim().toUpperCase(),
+                ifscPrefix: b.ifsc_prefix || b.ifscPrefix || "",
+                bankCode: b.bank_code || b.bankCode || "",
+                bankShortName: b.bank_short_name || b.short_name || b.bankShortName || "",
                 branchName: b.branchName || b.branch_name || "Main Branch",
-                bankName: (b.bankName && b.bankName !== "Bank Account") ? b.bankName : (b.bank_name && b.bank_name !== "Bank Account") ? b.bank_name : "IDBI Bank",
-                isVerified: b.isVerified === true || b.verification_status === "VERIFIED" || b.status === "VERIFIED",
+                bankName: (b.bankName && b.bankName !== "Bank Account") ? b.bankName : (b.bank_name && b.bank_name !== "Bank Account") ? b.bank_name : "Partner Bank",
+                isVerified: vStatus === "VERIFIED",
+                verificationStatus: vStatus,
                 isFavorite: Boolean(b.isFavorite ?? b.is_favourite ?? false),
                 lastUsedAt: b.lastUsedAt || b.last_used_at || "Active",
                 transferCount: b.transferCount ?? b.transfer_count ?? 0,
@@ -178,6 +189,9 @@ export function useBeneficiary(selectedCustomer: CustomerData | null) {
             mapped = resData.map((b: any, index: number) => {
               const acc = b.account_number || b.accountNumber || b.account_number_masked || b.masked_account_number || "";
               const masked = b.account_number_masked || b.masked_account_number || b.maskedAccountNumber || (acc.length > 4 ? `XXXX-XXXX-${acc.slice(-4)}` : acc);
+              const vStatus = String(
+                b.verification_status || b.verificationStatus || (b.is_verified === true || b.status === "VERIFIED" ? "VERIFIED" : "PENDING")
+              ).toUpperCase();
               return {
                 id: String(b.public_id || b.id || `BEN-${index + 1}`),
                 beneficiaryCode: b.beneficiary_number || b.beneficiary_code || `BEN-00${index + 1}`,
@@ -186,9 +200,13 @@ export function useBeneficiary(selectedCustomer: CustomerData | null) {
                 accountNumber: acc,
                 maskedAccountNumber: masked,
                 ifsc: (b.ifsc || b.ifsc_code || "").trim().toUpperCase(),
+                ifscPrefix: b.ifsc_prefix || b.ifscPrefix || "",
+                bankCode: b.bank_code || b.bankCode || "",
+                bankShortName: b.bank_short_name || b.short_name || b.bankShortName || "",
                 branchName: b.branch_name || b.branch || "Main Branch",
                 bankName: (b.bank_name && b.bank_name !== "Bank Account") ? b.bank_name : (b.bankName && b.bankName !== "Bank Account") ? b.bankName : "Partner Bank",
-                isVerified: b.verification_status === "VERIFIED" || b.is_verified === true || b.status === "VERIFIED",
+                isVerified: vStatus === "VERIFIED",
+                verificationStatus: vStatus,
                 isFavorite: Boolean(b.is_favourite ?? b.is_favorite ?? false),
                 lastUsedAt: b.last_used_at || b.registration_date || "Active",
                 transferCount: b.transfer_count ?? 0,

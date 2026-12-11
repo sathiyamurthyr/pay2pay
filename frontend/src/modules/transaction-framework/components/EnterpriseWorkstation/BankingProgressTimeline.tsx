@@ -38,6 +38,7 @@ import DoneIcon from "@mui/icons-material/Done";
 import { CustomerData } from "../../hooks/useCustomer";
 import { BeneficiaryData } from "../../hooks/useBeneficiary";
 import { sanitizeCustomerErrorMessage } from "../../services/FinancialAccountingAdapter";
+import { AnimatedStatusLottie } from "@/components/notifications/AnimatedStatusLottie";
 
 export interface ProgressStep {
   id: string;
@@ -796,22 +797,9 @@ export const BankingExecutionCenter: React.FC<BankingExecutionCenterProps> = ({
                 </Box>
               </Paper>
 
-              {/* LARGE SUCCESS ICON */}
-              <Box
-                sx={{
-                  width: { xs: 68, sm: 76 },
-                  height: { xs: 68, sm: 76 },
-                  borderRadius: "50%",
-                  bgcolor: "#DCFCE7",
-                  border: "2px solid #16A34A",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  mx: "auto",
-                  mb: 2,
-                }}
-              >
-                <CheckCircleIcon sx={{ fontSize: { xs: 46, sm: 52 }, color: "#16A34A" }} />
+              {/* LARGE ANIMATED SUCCESS STATUS */}
+              <Box sx={{ display: "flex", justifyContent: "center", mb: 1.5 }}>
+                <AnimatedStatusLottie type="success" size={84} testId="dmt-receipt-success-lottie" />
               </Box>
 
               {/* HEADING & DESCRIPTION */}
@@ -1170,8 +1158,8 @@ export const BankingExecutionCenter: React.FC<BankingExecutionCenterProps> = ({
           ) : viewState === "PENDING_RECEIPT" ? (
             /* ── TERMINAL PENDING SCREEN VIEW ── */
             <Box sx={{ textAlign: "center", my: "auto", width: "100%" }}>
-              <Box sx={{ width: 60, height: 60, borderRadius: "50%", bgcolor: "#FEF3C7", border: "2px solid #D97706", display: "flex", alignItems: "center", justifyContent: "center", mx: "auto", mb: 2 }}>
-                <WarningAmberIcon sx={{ fontSize: 40, color: "#D97706" }} />
+              <Box sx={{ display: "flex", justifyContent: "center", mb: 1.5 }}>
+                <AnimatedStatusLottie type="warning" size={76} testId="dmt-receipt-pending-lottie" />
               </Box>
 
               <Typography sx={{ fontWeight: 900, fontSize: { xs: "20px", sm: "24px" }, color: "#92400E", mb: 0.5 }}>
@@ -1212,8 +1200,8 @@ export const BankingExecutionCenter: React.FC<BankingExecutionCenterProps> = ({
           ) : viewState === "FAILURE_RECEIPT" ? (
             /* ── TERMINAL FAILURE SCREEN VIEW ── */
             <Box sx={{ textAlign: "center", my: "auto", width: "100%" }}>
-              <Box sx={{ width: 60, height: 60, borderRadius: "50%", bgcolor: "#FEE2E2", border: "2px solid #DC2626", display: "flex", alignItems: "center", justifyContent: "center", mx: "auto", mb: 2 }}>
-                <ErrorIcon sx={{ fontSize: 40, color: "#DC2626" }} />
+              <Box sx={{ display: "flex", justifyContent: "center", mb: 1.5 }}>
+                <AnimatedStatusLottie type="failure" size={76} testId="dmt-receipt-failure-lottie" />
               </Box>
 
               <Typography sx={{ fontWeight: 900, fontSize: { xs: "20px", sm: "24px" }, color: "#991B1B", mb: 0.5 }}>

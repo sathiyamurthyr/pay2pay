@@ -11,6 +11,16 @@ export interface CompanyBrandingData {
   favicon_url?: string;
   primary_colour?: string;
   secondary_colour?: string;
+  accent_colour?: string;
+  header_bg?: string;
+  page_bg?: string;
+  card_bg?: string;
+  text_colour?: string;
+  muted_colour?: string;
+  border_colour?: string;
+  input_bg?: string;
+  input_border?: string;
+  input_text?: string;
   website?: string;
   domains?: string[];
 }

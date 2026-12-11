@@ -119,6 +119,9 @@ export function middleware(request: NextRequest) {
       pathname.startsWith("/api/") ||
       pathname.startsWith("/_next") ||
       pathname.startsWith("/branding") ||
+      pathname.startsWith("/sounds") ||
+      pathname.startsWith("/animations") ||
+      pathname.startsWith("/payment-modes") ||
       pathname === "/favicon.ico"
     ) {
       return NextResponse.next();
@@ -428,6 +431,7 @@ export function middleware(request: NextRequest) {
     pathname.startsWith("/payin/status") ||
     pathname.startsWith("/payin/callback") ||
     pathname.startsWith("/register") ||
+    pathname.startsWith("/verify-customer") ||
     pathname.startsWith("/forgot-password") ||
     pathname.startsWith("/reset-password") ||
     pathname.startsWith("/design-system") ||
@@ -576,6 +580,6 @@ export const config = {
     /*
      * Universal Matcher: Protect ALL routes except Next.js internals, static files, images, icons, and API routes.
      */
-    "/((?!api|_next|branding|images|favicon.*|apple-touch-icon.*|icon.*|site\\.webmanifest|.*\\.(?:png|jpg|jpeg|gif|svg|webp|ico|mp4)$|uploads).*)",
+    "/((?!api|_next|branding|images|sounds|animations|payment-modes|favicon.*|apple-touch-icon.*|icon.*|site\\.webmanifest|.*\\.(?:png|jpg|jpeg|gif|svg|webp|ico|mp4|wav|mp3|ogg|webm)$|uploads).*)",
   ],
 };

@@ -1,12 +1,10 @@
-import React, { useEffect } from "react";
+import React from "react";
 import { Box, Typography, Paper, Stack, Chip } from "@mui/material";
 import ErrorIcon from "@mui/icons-material/Error";
 import WarningAmberIcon from "@mui/icons-material/WarningAmber";
 import CheckCircleIcon from "@mui/icons-material/CheckCircle";
 import InfoIcon from "@mui/icons-material/Info";
 import { ComprehensiveValidationResult, RuleValidationError } from "../../services/RuleEngineAdapter";
-import { bankingSounds } from "../../utils/bankingSounds";
-import { useRetailerStore } from "@/stores/use-retailer-store";
 
 export interface AmountValidationProps {
   validationResult: ComprehensiveValidationResult;
@@ -16,25 +14,6 @@ export interface AmountValidationProps {
 export const AmountValidation: React.FC<AmountValidationProps> = ({
   validationResult,
 }) => {
-  const { soundboxEnabled } = useRetailerStore();
-
-  useEffect(() => {
-    bankingSounds.setMuted(!soundboxEnabled);
-  }, [soundboxEnabled]);
-
-  useEffect(() => {
-    if (validationResult.amount <= 0) return;
-
-    if (validationResult.allowed) {
-      bankingSounds.playSuccess(`success-${validationResult.amount}`);
-    } else if (validationResult.validationErrors.some((e) => e.severity === "CRITICAL")) {
-      bankingSounds.playError(`critical-${validationResult.amount}`);
-    } else if (validationResult.validationErrors.length > 0) {
-      bankingSounds.playError(`error-${validationResult.amount}`);
-    } else if (validationResult.validationWarnings.length > 0) {
-      bankingSounds.playWarning(`warning-${validationResult.amount}`);
-    }
-  }, [validationResult]);
 
   if (validationResult.amount <= 0) {
     return null;

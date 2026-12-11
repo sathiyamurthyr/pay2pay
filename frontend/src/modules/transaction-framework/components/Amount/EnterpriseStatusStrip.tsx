@@ -1,12 +1,11 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useRef } from "react";
 import { Paper, Stack, Typography } from "@mui/material";
 import CheckCircleIcon from "@mui/icons-material/CheckCircle";
 import WarningAmberIcon from "@mui/icons-material/WarningAmber";
 import ErrorIcon from "@mui/icons-material/Error";
 import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
 import { ComprehensiveValidationResult } from "../../services/RuleEngineAdapter";
-import { bankingSounds } from "../../utils/bankingSounds";
-import { useRetailerStore } from "@/stores/use-retailer-store";
+import { notificationUI } from "@/services/notification-ui-service";
 
 export interface EnterpriseStatusStripProps {
   validationResult: ComprehensiveValidationResult;
@@ -17,25 +16,37 @@ export interface EnterpriseStatusStripProps {
 export const EnterpriseStatusStrip: React.FC<EnterpriseStatusStripProps> = ({
   validationResult,
 }) => {
-  const { soundboxEnabled } = useRetailerStore();
+  const prevAlertRef = useRef<boolean>(false);
+
+  const hasInsufficientWallet =
+    validationResult.amount > 0 &&
+    Number(validationResult.totalPayable || 0) > Number(validationResult.walletBalance ?? 0);
+  const hasLimitIssue =
+    validationResult.amount > 0 &&
+    (!validationResult.allowed || validationResult.validationWarnings.length > 0);
+  const isAlertState = hasInsufficientWallet || hasLimitIssue;
 
   useEffect(() => {
-    bankingSounds.setMuted(!soundboxEnabled);
-  }, [soundboxEnabled]);
-
-  useEffect(() => {
-    if (validationResult.amount <= 0) return;
-
-    if (validationResult.allowed) {
-      bankingSounds.playSuccess(`success-${validationResult.amount}`);
-    } else if (validationResult.validationErrors.some((e) => e.severity === "CRITICAL")) {
-      bankingSounds.playError(`critical-${validationResult.amount}`);
-    } else if (validationResult.validationErrors.length > 0) {
-      bankingSounds.playError(`error-${validationResult.amount}`);
-    } else if (validationResult.validationWarnings.length > 0) {
-      bankingSounds.playWarning(`warning-${validationResult.amount}`);
+    if (isAlertState && !prevAlertRef.current) {
+      if (hasInsufficientWallet) {
+        notificationUI.warning({
+          title: "Insufficient Wallet Balance",
+          description: `Available ₹${Number(validationResult.walletBalance || 0).toLocaleString("en-IN")} is less than ₹${Number(validationResult.totalPayable || 0).toLocaleString("en-IN")}. Please top up wallet or reduce transfer amount.`,
+          dedupeKey: "dmt-insufficient-wallet",
+        });
+      } else {
+        notificationUI.warning({
+          title: "Transfer Limit Warning",
+          description:
+            validationResult.validationWarnings[0]?.message ||
+            validationResult.validationErrors[0]?.message ||
+            "Entered amount exceeds configured transfer limit.",
+          dedupeKey: "dmt-limit-warning",
+        });
+      }
     }
-  }, [validationResult]);
+    prevAlertRef.current = isAlertState;
+  }, [isAlertState, hasInsufficientWallet, validationResult]);
 
   // ── Determine status strip state ──────────────────────────────────────────
   // Priority 1: API failed to load limits

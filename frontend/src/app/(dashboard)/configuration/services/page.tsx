@@ -74,6 +74,26 @@ export default function ServicesConfigurationPage() {
   const [loading, setLoading] = useState<boolean>(true);
   const [togglingServiceCode, setTogglingServiceCode] = useState<string | null>(null);
   const [togglingPosModeCode, setTogglingPosModeCode] = useState<string | null>(null);
+  const [verifConfig, setVerifConfig] = useState<{
+    verification_method: "PAN" | "AADHAAR";
+    verification_charge: string;
+    is_enabled: boolean;
+  }>({
+    verification_method: "PAN",
+    verification_charge: "4.00",
+    is_enabled: true,
+  });
+  const [savingVerifConfig, setSavingVerifConfig] = useState(false);
+  const [bankVerifConfig, setBankVerifConfig] = useState<{
+    verification_method: "PENNY_LESS" | "PENNY_DROP";
+    verification_charge: string;
+    is_enabled: boolean;
+  }>({
+    verification_method: "PENNY_LESS",
+    verification_charge: "3.54",
+    is_enabled: true,
+  });
+  const [savingBankVerifConfig, setSavingBankVerifConfig] = useState(false);
   const [alertState, setAlertState] = useState<{ type: "success" | "error" | null; message: string }>({
     type: null,
     message: ""
@@ -88,6 +108,32 @@ export default function ServicesConfigurationPage() {
       if (res.data) {
         setServicesList(res.data.services || []);
         setPosModesList(res.data.pos_modes || []);
+      }
+      try {
+        const vRes = await api.get(`/api/v1/admin/customer-verification-config?company_ref_id=${compRef}`);
+        const vData = vRes.data?.data;
+        if (vData) {
+          setVerifConfig({
+            verification_method: vData.verification_method === "AADHAAR" ? "AADHAAR" : "PAN",
+            verification_charge: Number(vData.verification_charge ?? 4.0).toFixed(2),
+            is_enabled: vData.is_enabled !== false,
+          });
+        }
+      } catch (vErr) {
+        console.warn("Could not load customer verification config:", vErr);
+      }
+      try {
+        const bRes = await api.get(`/api/v1/admin/bank-verification-config?company_ref_id=${compRef}`);
+        const bData = bRes.data?.data;
+        if (bData) {
+          setBankVerifConfig({
+            verification_method: bData.verification_method === "PENNY_DROP" ? "PENNY_DROP" : "PENNY_LESS",
+            verification_charge: Number(bData.verification_charge ?? 3.54).toFixed(2),
+            is_enabled: bData.is_enabled !== false,
+          });
+        }
+      } catch (bErr) {
+        console.warn("Could not load bank verification config:", bErr);
       }
     } catch (err: any) {
       console.error("Failed to load services and POS modes:", err);
@@ -492,6 +538,276 @@ export default function ServicesConfigurationPage() {
               </div>
             );
           })}
+        </div>
+      </div>
+
+      {/* ── Customer Identity Verification Configuration (PAN / Aadhaar) ── */}
+      <div className="ent-card p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-[#A20A3A]/10 text-[#A20A3A] flex items-center justify-center border border-[#A20A3A]/20">
+              <ShieldAlert className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-extrabold text-[#1E293B]">
+                Customer Identity Verification ({selectedCompany.name})
+              </h2>
+              <p className="text-xs text-[#64748B]">
+                Select the company-wide customer KYC method (PAN via Cashfree or Aadhaar eKYC) and verification charge.
+              </p>
+            </div>
+          </div>
+          <span
+            className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-black uppercase tracking-wider ${
+              verifConfig.is_enabled
+                ? "bg-[#DCFCE7] text-[#166534] border border-[#BBF7D0]"
+                : "bg-[#FEF2F2] text-[#991B1B] border border-[#FCA5A5]"
+            }`}
+          >
+            {verifConfig.is_enabled ? "ENABLED" : "DISABLED"}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
+          <div>
+            <label className="block text-xs font-bold text-[#334155] mb-1.5">
+              Verification Method
+            </label>
+            <select
+              value={verifConfig.verification_method}
+              onChange={(e) =>
+                setVerifConfig((prev) => ({
+                  ...prev,
+                  verification_method: e.target.value === "AADHAAR" ? "AADHAAR" : "PAN",
+                }))
+              }
+              className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#A20A3A]/30"
+            >
+              <option value="PAN">PAN Card Verification (Cashfree)</option>
+              <option value="AADHAAR">Aadhaar Card Verification</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-[#334155] mb-1.5">
+              Verification Charge (INR)
+            </label>
+            <input
+              type="number"
+              min="0"
+              step="0.01"
+              value={verifConfig.verification_charge}
+              onChange={(e) =>
+                setVerifConfig((prev) => ({ ...prev, verification_charge: e.target.value }))
+              }
+              className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm font-mono font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#A20A3A]/30"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-[#334155] mb-1.5">
+              Status
+            </label>
+            <select
+              value={verifConfig.is_enabled ? "ENABLED" : "DISABLED"}
+              onChange={(e) =>
+                setVerifConfig((prev) => ({ ...prev, is_enabled: e.target.value === "ENABLED" }))
+              }
+              className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#A20A3A]/30"
+            >
+              <option value="ENABLED">Enabled</option>
+              <option value="DISABLED">Disabled</option>
+            </select>
+          </div>
+
+          <div>
+            <button
+              type="button"
+              disabled={savingVerifConfig}
+              onClick={async () => {
+                setSavingVerifConfig(true);
+                try {
+                  const res = await api.put(
+                    `/api/v1/admin/customer-verification-config?company_ref_id=${selectedCompanyRef}`,
+                    {
+                      verification_method: verifConfig.verification_method,
+                      verification_charge: parseFloat(verifConfig.verification_charge || "4.00"),
+                      is_enabled: verifConfig.is_enabled,
+                      company_ref_id: selectedCompanyRef,
+                    }
+                  );
+                  playSuccessSound();
+                  const saved = res.data?.data;
+                  if (saved) {
+                    setVerifConfig({
+                      verification_method: saved.verification_method === "AADHAAR" ? "AADHAAR" : "PAN",
+                      verification_charge: Number(saved.verification_charge ?? 4.0).toFixed(2),
+                      is_enabled: saved.is_enabled !== false,
+                    });
+                  }
+                  setAlertState({
+                    type: "success",
+                    message:
+                      res.data?.message ||
+                      `Customer identity verification updated for ${selectedCompany.name}.`,
+                  });
+                } catch (err: any) {
+                  playErrorSound();
+                  setAlertState({
+                    type: "error",
+                    message:
+                      err.response?.data?.detail ||
+                      "Failed to save customer identity verification configuration.",
+                  });
+                } finally {
+                  setSavingVerifConfig(false);
+                }
+              }}
+              className="w-full h-10 px-4 rounded-xl bg-[#A20A3A] hover:bg-[#880830] text-white text-xs font-extrabold flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50"
+            >
+              {savingVerifConfig ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Check className="w-3.5 h-3.5" />
+              )}
+              Save Verification Config
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* ── Bank Account Verification Configuration (Penny-less / Penny Drop) ── */}
+      <div className="ent-card p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-[#A20A3A]/10 text-[#A20A3A] flex items-center justify-center border border-[#A20A3A]/20">
+              <ShieldAlert className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-extrabold text-[#1E293B]">
+                Bank Account Verification ({selectedCompany.name})
+              </h2>
+              <p className="text-xs text-[#64748B]">
+                Select the company-wide beneficiary bank verification mode (Cashfree Penny-less V2 or ₹1 Penny Drop) and fee.
+              </p>
+            </div>
+          </div>
+          <span
+            className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-black uppercase tracking-wider ${
+              bankVerifConfig.is_enabled
+                ? "bg-[#DCFCE7] text-[#166534] border border-[#BBF7D0]"
+                : "bg-[#FEF2F2] text-[#991B1B] border border-[#FCA5A5]"
+            }`}
+          >
+            {bankVerifConfig.is_enabled ? "ENABLED" : "DISABLED"}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
+          <div>
+            <label className="block text-xs font-bold text-[#334155] mb-1.5">
+              Bank Verification Method
+            </label>
+            <select
+              value={bankVerifConfig.verification_method}
+              onChange={(e) =>
+                setBankVerifConfig((prev) => ({
+                  ...prev,
+                  verification_method: e.target.value === "PENNY_DROP" ? "PENNY_DROP" : "PENNY_LESS",
+                }))
+              }
+              className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#A20A3A]/30"
+            >
+              <option value="PENNY_LESS">Penny-less Verification (Cashfree Secure ID V2)</option>
+              <option value="PENNY_DROP">Penny Drop Verification (₹1 Test Deposit)</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-[#334155] mb-1.5">
+              Verification Charge (INR)
+            </label>
+            <input
+              type="number"
+              min="0"
+              step="0.01"
+              value={bankVerifConfig.verification_charge}
+              onChange={(e) =>
+                setBankVerifConfig((prev) => ({ ...prev, verification_charge: e.target.value }))
+              }
+              className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm font-mono font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#A20A3A]/30"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-[#334155] mb-1.5">
+              Status
+            </label>
+            <select
+              value={bankVerifConfig.is_enabled ? "ENABLED" : "DISABLED"}
+              onChange={(e) =>
+                setBankVerifConfig((prev) => ({ ...prev, is_enabled: e.target.value === "ENABLED" }))
+              }
+              className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#A20A3A]/30"
+            >
+              <option value="ENABLED">Enabled</option>
+              <option value="DISABLED">Disabled</option>
+            </select>
+          </div>
+
+          <div>
+            <button
+              type="button"
+              disabled={savingBankVerifConfig}
+              onClick={async () => {
+                setSavingBankVerifConfig(true);
+                try {
+                  const res = await api.put(
+                    `/api/v1/admin/bank-verification-config?company_ref_id=${selectedCompanyRef}`,
+                    {
+                      verification_method: bankVerifConfig.verification_method,
+                      verification_charge: parseFloat(bankVerifConfig.verification_charge || "3.54"),
+                      is_enabled: bankVerifConfig.is_enabled,
+                      company_ref_id: selectedCompanyRef,
+                    }
+                  );
+                  playSuccessSound();
+                  const saved = res.data?.data;
+                  if (saved) {
+                    setBankVerifConfig({
+                      verification_method: saved.verification_method === "PENNY_DROP" ? "PENNY_DROP" : "PENNY_LESS",
+                      verification_charge: Number(saved.verification_charge ?? 3.54).toFixed(2),
+                      is_enabled: saved.is_enabled !== false,
+                    });
+                  }
+                  setAlertState({
+                    type: "success",
+                    message:
+                      res.data?.message ||
+                      `Bank verification updated for ${selectedCompany.name}.`,
+                  });
+                } catch (err: any) {
+                  playErrorSound();
+                  setAlertState({
+                    type: "error",
+                    message:
+                      err.response?.data?.detail ||
+                      "Failed to save bank account verification configuration.",
+                  });
+                } finally {
+                  setSavingBankVerifConfig(false);
+                }
+              }}
+              className="w-full h-10 px-4 rounded-xl bg-[#A20A3A] hover:bg-[#880830] text-white text-xs font-extrabold flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50"
+            >
+              {savingBankVerifConfig ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Check className="w-3.5 h-3.5" />
+              )}
+              Save Bank Config
+            </button>
+          </div>
         </div>
       </div>
     </div>

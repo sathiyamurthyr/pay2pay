@@ -361,10 +361,14 @@ export function attachApiPayloadSecurity(axiosInstance: AxiosInstance): AxiosIns
       const isBlob = typeof Blob !== "undefined" && config.data instanceof Blob;
 
       if (hasBody && !isFormData && !isBlob) {
+        if ((config as any)._sathusOriginalData === undefined) {
+          (config as any)._sathusOriginalData = config.data;
+        }
+        const rawBody = (config as any)._sathusOriginalData;
         const { iv, ciphertext, tag } = await encryptBodyWithSession(
           session,
           activeAppId,
-          config.data
+          rawBody
         );
 
         config.data = {
@@ -418,6 +422,29 @@ export function attachApiPayloadSecurity(axiosInstance: AxiosInstance): AxiosIns
           console.error("[ApiPayloadSecurity] Error response decryption failed:", decryptErr);
         }
       }
+
+      // Self-heal stale cached RSA public key after backend container rebuild/key rotation
+      const errDetail = String(error.response?.data?.detail || "");
+      if (
+        error.response?.status === 400 &&
+        (errDetail.includes("Decryption failed") || errDetail.includes("Invalid or expired encrypted payload")) &&
+        error.config &&
+        !(error.config as any)._sathusKeyRetried
+      ) {
+        (error.config as any)._sathusKeyRetried = true;
+        if ((error.config as any)._sathusOriginalData !== undefined) {
+          error.config.data = (error.config as any)._sathusOriginalData;
+        }
+        memoryCachedPublicKey = null;
+        cachedRsaCryptoKey = null;
+        cachedRsaPem = null;
+        try {
+          const appId = getDomainAppId();
+          sessionStorage.removeItem(`p2p_api_sec_pub_key_${appId}`);
+        } catch {}
+        return axiosInstance.request(error.config);
+      }
+
       return Promise.reject(error);
     }
   );

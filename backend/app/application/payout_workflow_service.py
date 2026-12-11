@@ -91,22 +91,13 @@ class PayoutWorkflowService:
             p_obj = res_p.scalars().first()
             p_url = p_obj.photo_url if p_obj else ""
 
-            # Aadhaar verification status from CustomerKycModel or Customer status
+            from app.application.customer_service import resolve_customer_kyc_verification_info
             res_k = await db.execute(select(CustomerKycModel).where(CustomerKycModel.customer_id == c.public_id))
             kyc_obj = res_k.scalars().first()
-            aadhaar_verified = bool(
-                (kyc_obj and kyc_obj.aadhaar_verified) or
-                (c.kyc_status and str(c.kyc_status).upper() in ["VERIFIED", "APPROVED"]) or
-                (c.kyc_level and str(c.kyc_level).upper() in ["FULL_KYC", "AADHAAR_KYC"])
-            )
-            aadhaar_verification_status = "VERIFIED" if aadhaar_verified else "PENDING"
-
-            # Masked Aadhaar from CustomerIdentityModel
-            res_id = await db.execute(select(CustomerIdentityModel).where(
-                and_(CustomerIdentityModel.customer_id == c.public_id, CustomerIdentityModel.identity_type == "AADHAAR")
-            ))
-            id_obj = res_id.scalars().first()
-            aadhaar_masked = id_obj.identity_number_masked if id_obj else ""
+            kyc_info = await resolve_customer_kyc_verification_info(db, c, kyc_obj=kyc_obj)
+            aadhaar_verified = kyc_info["aadhaar_verified"]
+            aadhaar_verification_status = kyc_info["aadhaar_verification_status"]
+            aadhaar_masked = kyc_info["masked_aadhaar"] or ""
 
             # Address from CustomerAddressModel
             res_addr = await db.execute(select(CustomerAddressModel).where(CustomerAddressModel.customer_id == c.public_id))
@@ -128,7 +119,11 @@ class PayoutWorkflowService:
                 "customer_status": c.customer_status,
                 "aadhaar_verification_status": aadhaar_verification_status,
                 "aadhaar_verified": aadhaar_verified,
+                "pan_verified": kyc_info["pan_verified"],
+                "verification_method": kyc_info["verification_method"],
+                "kyc_verification_status": kyc_info["kyc_verification_status"],
                 "aadhaar_masked": aadhaar_masked,
+                "masked_pan": kyc_info["masked_pan"] or "",
                 "full_address": full_address,
                 "photo_url": p_url,
                 "photo_avatar": p_url,

@@ -134,19 +134,52 @@ export const WorkstationStep1: React.FC<WorkstationStep1Props> = ({
 
   const showEmptyState = !isSearching && !customer && (Boolean(error) || hasSearched || localHasSearched);
 
-  const isAadhaarVerified = Boolean(
-    customer && (
-      customer.aadhaar_verified === true ||
-      customer.aadhaarVerificationStatus === "VERIFIED" ||
-      customer.aadhaar_verification_status === "VERIFIED" ||
-      (customer as any).aadhaar_status === "VERIFIED" ||
-      customer.kycStatus === "VERIFIED" ||
-      (customer as any).kyc_status === "VERIFIED" ||
-      (customer as any).kyc_status === "APPROVED" ||
-      customer.kycLevel === "FULL_KYC" ||
-      (customer as any).kyc_level === "FULL_KYC"
-    )
+  const isPanVerified = Boolean(
+    customer &&
+      ((customer as any).pan_verified === true ||
+        (String((customer as any).verification_method || "").toUpperCase() === "PAN" &&
+          String((customer as any).kyc_verification_status || "").toUpperCase() === "VERIFIED"))
   );
+
+  const isAadhaarVerified = Boolean(
+    customer &&
+      (customer.aadhaar_verified === true ||
+        customer.aadhaarVerificationStatus === "VERIFIED" ||
+        customer.aadhaar_verification_status === "VERIFIED" ||
+        (customer as any).aadhaar_status === "VERIFIED" ||
+        (String((customer as any).verification_method || "").toUpperCase() === "AADHAAR" &&
+          String((customer as any).kyc_verification_status || "").toUpperCase() === "VERIFIED"))
+  );
+
+  const rawKycVerifStatus = String((customer as any)?.kyc_verification_status || "").toUpperCase();
+  const rawKycStatus = String(customer?.kycStatus || (customer as any)?.kyc_status || "").toUpperCase();
+  const isKycVerified = Boolean(
+    customer &&
+      (isPanVerified ||
+        isAadhaarVerified ||
+        rawKycVerifStatus === "VERIFIED" ||
+        rawKycStatus === "VERIFIED" ||
+        rawKycStatus === "APPROVED")
+  );
+
+  const kycBadge = (() => {
+    if (isPanVerified) {
+      return { label: "✓ PAN Verified", bgcolor: "#DCFCE7", border: "1px solid #86EFAC", color: "#166534", dot: "#16A34A" };
+    }
+    if (isAadhaarVerified) {
+      return { label: "✓ Aadhaar Verified", bgcolor: "#DCFCE7", border: "1px solid #86EFAC", color: "#166534", dot: "#16A34A" };
+    }
+    if (rawKycVerifStatus === "PENDING" || rawKycStatus === "PENDING" || rawKycStatus === "IN_PROGRESS") {
+      return { label: "KYC Pending", bgcolor: "#FEF3C7", border: "1px solid #FDE68A", color: "#92400E", dot: "#D97706" };
+    }
+    if (rawKycVerifStatus === "FAILED" || rawKycStatus === "FAILED" || rawKycStatus === "REJECTED") {
+      return { label: "KYC Failed", bgcolor: "#FEE2E2", border: "1px solid #FECACA", color: "#991B1B", dot: "#DC2626" };
+    }
+    if (isKycVerified) {
+      return { label: "Verification Method Unavailable", bgcolor: "#F1F5F9", border: "1px solid #CBD5E1", color: "#334155", dot: "#64748B" };
+    }
+    return { label: "Not Verified", bgcolor: "#FEE2E2", border: "1px solid #FECACA", color: "#991B1B", dot: "#DC2626" };
+  })();
 
   return (
     <Box sx={{ maxWidth: 920, mx: "auto", pt: { xs: 1, sm: 2 }, px: { xs: 0.5, sm: 1.5 } }}>
@@ -697,46 +730,31 @@ export const WorkstationStep1: React.FC<WorkstationStep1Props> = ({
                     );
                   })()}
 
-                  {/* AADHAAR VERIFIED / NOT VERIFIED BADGE (DYNAMIC) */}
-                  {isAadhaarVerified ? (
-                    <Chip
-                      icon={
-                        <Box
-                          sx={{
-                            width: 6,
-                            height: 6,
-                            borderRadius: "50%",
-                            bgcolor: "var(--brand-primary, #0F3B7D)",
-                            ml: 0.5,
-                            mr: -0.25,
-                          }}
-                        />
-                      }
-                      label="✓ Aadhaar Verified"
-                      size="small"
-                      sx={{
-                        bgcolor: "var(--brand-surface, #EFF6FF)",
-                        border: "1px solid var(--brand-border, rgba(15, 59, 125, 0.25))",
-                        color: "var(--brand-primary, #0F3B7D)",
-                        fontWeight: 800,
-                        fontSize: "9.5px",
-                        height: 22,
-                      }}
-                    />
-                  ) : (
-                    <Chip
-                      label="Aadhaar Not Verified"
-                      size="small"
-                      sx={{
-                        bgcolor: "#FEE2E2",
-                        border: "1px solid #FECACA",
-                        color: "#991B1B",
-                        fontWeight: 800,
-                        fontSize: "9.5px",
-                        height: 22,
-                      }}
-                    />
-                  )}
+                  {/* DYNAMIC IDENTITY VERIFICATION BADGE (PAN / AADHAAR / PENDING / FAILED / NOT VERIFIED) */}
+                  <Chip
+                    icon={
+                      <Box
+                        sx={{
+                          width: 6,
+                          height: 6,
+                          borderRadius: "50%",
+                          bgcolor: kycBadge.dot,
+                          ml: 0.5,
+                          mr: -0.25,
+                        }}
+                      />
+                    }
+                    label={kycBadge.label}
+                    size="small"
+                    sx={{
+                      bgcolor: kycBadge.bgcolor,
+                      border: kycBadge.border,
+                      color: kycBadge.color,
+                      fontWeight: 800,
+                      fontSize: "9.5px",
+                      height: 22,
+                    }}
+                  />
 
                   {/* MPIN BADGE (DYNAMIC) */}
                   {customer.mpin_enabled ? (
@@ -935,7 +953,7 @@ export const WorkstationStep1: React.FC<WorkstationStep1Props> = ({
                 </Typography>
               </Stack>
               <Typography sx={{ fontWeight: 800, color: "var(--brand-primary, #0F3B7D)", fontSize: { xs: "14px", sm: "15px" } }}>
-                {customer.kycLevel || customer.kyc_level || (isAadhaarVerified ? "FULL_KYC" : "MINIMUM_KYC")}
+                {customer.kycLevel || customer.kyc_level || (isKycVerified ? "FULL_KYC" : "MINIMUM_KYC")}
               </Typography>
             </Box>
           </Box>
@@ -973,11 +991,11 @@ export const WorkstationStep1: React.FC<WorkstationStep1Props> = ({
               Search Another Customer
             </Button>
 
-            {/* PRIMARY ACTION — AADHAAR VERIFICATION GUARD (Requirements 17, 19, 21) */}
-            {!isAadhaarVerified ? (
+            {/* PRIMARY ACTION — KYC VERIFICATION GUARD */}
+            {!isKycVerified ? (
               <Box sx={{ display: "flex", flexDirection: { xs: "column", sm: "row" }, alignItems: "center", gap: 2, width: { xs: "100%", sm: "auto" } }}>
                 <Typography sx={{ color: "#DC2626", fontSize: "13px", fontWeight: 700, textAlign: { xs: "center", sm: "right" } }}>
-                  Aadhaar verification is required before money transfer.
+                  Identity verification is required before money transfer.
                 </Typography>
                 <Button
                   variant="contained"
