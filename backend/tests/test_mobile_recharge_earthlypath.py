@@ -383,10 +383,10 @@ async def test_prepaid_plan_enforcement_success_idempotency_and_commission(mr_db
         )
         assert iso_res.status_code == 404
 
-    # Verify net wallet balance: 2000 - 299 + 5.98 = 1706.98
+    # Verify net wallet balance: 2000 - 299 + 5.98 (comm) - 1.08 (18% comm GST) = 1705.90
     async with Session() as s:
         w = (await s.execute(select(RetailerWalletModel).where(RetailerWalletModel.user_ref_id == 101))).scalars().first()
-        assert float(w.wallet_balance) == pytest.approx(1706.98)
+        assert float(w.wallet_balance) == pytest.approx(1705.90)
 
 
 @pytest.mark.asyncio

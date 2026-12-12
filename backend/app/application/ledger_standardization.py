@@ -12,7 +12,7 @@ import re
 from typing import Any, Dict, Optional, Tuple
 
 
-_PREFIX_RE = re.compile(r"^(?:REV|REFUND|COMM|GST|TDS)-(.+)$", re.IGNORECASE)
+_PREFIX_RE = re.compile(r"^(?:REV-COMM|REV-GST|REV|REFUND|COMM|GST|TDS)-(.+)$", re.IGNORECASE)
 _TID_IN_TEXT_RE = re.compile(
     r"(?:Original\s*TID|Ref|TID)\s*[:#]\s*([A-Za-z0-9_-]{4,})",
     re.IGNORECASE,
@@ -147,7 +147,7 @@ def resolve_original_txn_id(
     t_up = raw_txn.upper()
     r_up = raw_ref.upper()
 
-    if t_up.startswith(("REV-", "REFUND-", "COMM-", "GST-", "TDS-")):
+    if t_up.startswith(("REV-COMM-", "REV-GST-", "REV-", "REFUND-", "COMM-", "GST-", "TDS-")):
         stripped_txn = strip_ledger_prefix(raw_txn)
         if raw_ref and not r_up.startswith(("REV-", "REFUND-", "COMM-", "GST-", "TDS-")):
             orig = raw_ref
@@ -269,7 +269,7 @@ def classify_ledger_component(
         return "TDS"
     if "commission" in n_low or s_up == "COMMISSION":
         return "Commission"
-    if "charge" in n_low or "fee" in n_low:
+    if re.search(r"\b(service\s+charge|payout\s+charge|charges?|service\s+fee|fees?)\b", n_low):
         return "Service Charge"
     if is_reversal or "reversal" in n_low or "refund" in n_low:
         return "Reversal"

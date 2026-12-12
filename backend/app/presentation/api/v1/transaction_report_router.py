@@ -566,7 +566,7 @@ async def get_transaction_report(
         if svc_up == "RECHARGE":
             where_clauses.append(
                 "(UPPER(t.service_name) IN ('RECHARGE', 'MOBILE_PREPAID_RECHARGE', 'MOBILE_POSTPAID_BILL', 'MOBILE_PREPAID', 'MOBILE_POSTPAID') "
-                "OR (UPPER(t.service_name) = 'REFUND' AND (t.txn_id ILIKE '%MR%' OR t.ref_id ILIKE 'MR%' OR t.narration ILIKE '%Mobile%')))"
+                "OR (UPPER(t.service_name) IN ('COMMISSION', 'GST', 'REFUND') AND (t.txn_id ILIKE '%MR%' OR t.txn_id ILIKE '%N4YPR%' OR t.txn_id ILIKE '%N4YPO%' OR t.txn_id ILIKE '%MOCKPR%' OR t.txn_id ILIKE '%MOCKPO%' OR t.ref_id ILIKE 'MR%' OR t.ref_id ILIKE 'N4YPR%' OR t.ref_id ILIKE 'N4YPO%' OR t.narration ILIKE '%Mobile%')))"
             )
         elif svc_up == "PAYOUT_REVERSAL":
             where_clauses.append(
@@ -987,8 +987,8 @@ async def get_transaction_dynamic_details(
         LEFT JOIN public.distributor d ON d.distributor_ref_id = t.distributor_ref_id
         LEFT JOIN public.super_distributor sd ON sd.super_distributor_ref_id = t.super_distributor_ref_id
         LEFT JOIN public.regional_manager rm ON (rm.id = t.regional_manager_ref_id OR rm.public_id = t.rm_id)
-        WHERE t.txn_id IN (:txn_id, :base_txn_id, :rev_txn_id, :comm_txn_id, :gst_txn_id, :tds_txn_id)
-           OR t.ref_id IN (:txn_id, :base_txn_id, :rev_txn_id, :comm_txn_id, :gst_txn_id, :tds_txn_id)
+        WHERE t.txn_id IN (:txn_id, :base_txn_id, :rev_txn_id, :comm_txn_id, :gst_txn_id, :tds_txn_id, :rev_comm_txn_id, :rev_gst_txn_id)
+           OR t.ref_id IN (:txn_id, :base_txn_id, :rev_txn_id, :comm_txn_id, :gst_txn_id, :tds_txn_id, :rev_comm_txn_id, :rev_gst_txn_id)
         ORDER BY t.created_at ASC, t.transactions_ref_id ASC;
     """), {
         "txn_id": clean_input_id,
@@ -997,6 +997,8 @@ async def get_transaction_dynamic_details(
         "comm_txn_id": f"COMM-{base_lookup_id}",
         "gst_txn_id": f"GST-{base_lookup_id}",
         "tds_txn_id": f"TDS-{base_lookup_id}",
+        "rev_comm_txn_id": f"REV-COMM-{base_lookup_id}",
+        "rev_gst_txn_id": f"REV-GST-{base_lookup_id}",
     })
 
     rows = [dict(r._mapping) for r in res.fetchall()]

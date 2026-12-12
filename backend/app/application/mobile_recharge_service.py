@@ -24,7 +24,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
-from sqlalchemy import and_, asc, case, desc, func, or_, select, text
+from sqlalchemy import and_, asc, bindparam, case, desc, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.earthlypath_recharge_client import (
@@ -474,8 +474,8 @@ class MobileRechargeService:
                         operator_code=None,
                         is_service_enabled=True,
                         allow_custom_prepaid_amount=False,
-                        commission_type="PERCENTAGE",
-                        commission_value=0.0,
+                        commission_type="FIXED",
+                        commission_value=1.0,
                         vendor_commission_type="PERCENTAGE",
                         vendor_commission_value=0.30 if is_postpaid_default else 0.0,
                         vendor_gst_applicable=True,
@@ -709,24 +709,35 @@ class MobileRechargeService:
         service_fee = _compute_percent_or_fixed(
             principal_amount, selected.fee_type, selected.fee_value, selected.fixed_fee
         )
-        gst_pct = Decimal(str(selected.gst_percent or 0))
-        gst = (
+        gst_pct = Decimal(str(selected.gst_percent if selected.gst_percent is not None else 18))
+        fee_gst = (
             (service_fee * gst_pct / Decimal("100")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             if service_fee > Decimal("0.00")
             else Decimal("0.00")
         )
-        total_debit = (principal_amount + service_fee + gst).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        commission_gst = (
+            (commission * gst_pct / Decimal("100")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            if commission > Decimal("0.00")
+            else Decimal("0.00")
+        )
+        total_gst = (fee_gst + commission_gst).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        initial_debit = (principal_amount + service_fee + fee_gst).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        net_debit = (initial_debit - commission + commission_gst).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
         return selected, {
             "recharge_amount": principal_amount,
             "service_fee": service_fee,
-            "gst_amount": gst,
+            "fee_gst_amount": fee_gst,
+            "commission_gst_amount": commission_gst,
+            "gst_amount": total_gst,
             "commission_amount": commission,
             "vendor_commission_amount": v_comm,
             "vendor_gst_amount": v_gst,
             "company_commission_amount": c_comm,
             "company_gst_amount": c_gst,
-            "total_debit_amount": total_debit,
+            "initial_debit_amount": initial_debit,
+            "total_debit_amount": net_debit,
+            "net_debit_amount": net_debit,
         }
 
     @classmethod
@@ -962,6 +973,9 @@ class MobileRechargeService:
         service_name: str,
         narration: str,
         commission_amount: float = 0.0,
+        principal_amount: Optional[float] = None,
+        service_fee_amount: Optional[float] = None,
+        gst_amount: Optional[float] = None,
     ) -> WalletAdjustmentResult:
         """
         Executes isolated DEV/MOCK wallet debit/credit on MobileRechargeMockWalletModel.
@@ -975,6 +989,9 @@ class MobileRechargeService:
             retailer_uuid=txn.retailer_uuid,
         )
         amt_d = _d2(amount)
+        p_comp = _d2(txn.recharge_amount if principal_amount is None else principal_amount)
+        f_comp = _d2(txn.service_fee if service_fee_amount is None else service_fee_amount)
+        g_comp = _d2(txn.gst_amount if gst_amount is None else gst_amount)
         before_d = _d2(wallet.balance)
         entry_up = entry_type.strip().upper()
         now_iso = datetime.now(timezone.utc).isoformat()
@@ -986,9 +1003,9 @@ class MobileRechargeService:
                     txn_id=ledger_txn_id,
                     entry_type="DEBIT",
                     amount=float(amt_d),
-                    payout_amount=float(_d2(txn.recharge_amount)),
-                    charge_amount=float(_d2(txn.service_fee)),
-                    gst_amount=float(_d2(txn.gst_amount)),
+                    payout_amount=float(p_comp),
+                    charge_amount=float(f_comp),
+                    gst_amount=float(g_comp),
                     balance_before=float(before_d),
                     balance_after=float(before_d),
                     status="FAILED",
@@ -1019,9 +1036,9 @@ class MobileRechargeService:
                 entry_type=entry_up,
                 service_name=service_name,
                 amount=float(amt_d),
-                principal_amount=float(_d2(txn.recharge_amount)),
-                service_fee=float(_d2(txn.service_fee)),
-                gst_amount=float(_d2(txn.gst_amount)),
+                principal_amount=float(p_comp),
+                service_fee=float(f_comp),
+                gst_amount=float(g_comp),
                 commission_amount=float(_d2(commission_amount)),
                 balance_before=float(before_d),
                 balance_after=float(after_d),
@@ -1035,9 +1052,9 @@ class MobileRechargeService:
             txn_id=ledger_txn_id,
             entry_type=entry_up,
             amount=float(amt_d),
-            payout_amount=float(_d2(txn.recharge_amount)),
-            charge_amount=float(_d2(txn.service_fee)),
-            gst_amount=float(_d2(txn.gst_amount)),
+            payout_amount=float(p_comp),
+            charge_amount=float(f_comp),
+            gst_amount=float(g_comp),
             balance_before=float(before_d),
             balance_after=float(after_d),
             status="SUCCESS",
@@ -1584,9 +1601,9 @@ class MobileRechargeService:
             retailer_uuid=retailer_uuid,
             is_mock=env_cfg.is_mock,
         )
-        if bal_before < amounts["total_debit_amount"]:
+        if bal_before < amounts["initial_debit_amount"]:
             raise ValueError(
-                f"Insufficient wallet balance. Required: ₹{amounts['total_debit_amount']:.2f}, Available: ₹{bal_before:.2f}."
+                f"Insufficient wallet balance. Required: ₹{amounts['initial_debit_amount']:.2f}, Available: ₹{bal_before:.2f}."
             )
 
         order_id = f"{'MOCKPR' if env_cfg.is_mock else 'N4YPR'}{now.strftime('%Y%m%d%H%M%S')}{uuid.uuid4().hex[:6].upper()}"
@@ -1614,13 +1631,13 @@ class MobileRechargeService:
             plan_description=plan_row.description if plan_row else None,
             recharge_amount=float(amounts["recharge_amount"]),
             service_fee=float(amounts["service_fee"]),
-            gst_amount=float(amounts["gst_amount"]),
-            commission_amount=float(amounts["commission_amount"]),
+            gst_amount=float(amounts["fee_gst_amount"]),
+            commission_amount=0.0,
             vendor_commission_amount=float(amounts["vendor_commission_amount"]),
             vendor_gst_amount=float(amounts["vendor_gst_amount"]),
             company_commission_amount=float(amounts["company_commission_amount"]),
             company_gst_amount=float(amounts["company_gst_amount"]),
-            total_debit_amount=float(amounts["total_debit_amount"]),
+            total_debit_amount=float(amounts["initial_debit_amount"]),
             vendor_code="EARTHLYPATH_MOCK" if env_cfg.is_mock else "EARTHLYPATH",
             execution_environment=env_cfg.environment,
             execution_mode=env_cfg.execution_mode,
@@ -1943,9 +1960,9 @@ class MobileRechargeService:
             retailer_uuid=retailer_uuid,
             is_mock=env_cfg.is_mock,
         )
-        if bal_before < amounts["total_debit_amount"]:
+        if bal_before < amounts["initial_debit_amount"]:
             raise ValueError(
-                f"Insufficient wallet balance. Required: ₹{amounts['total_debit_amount']:.2f}, Available: ₹{bal_before:.2f}."
+                f"Insufficient wallet balance. Required: ₹{amounts['initial_debit_amount']:.2f}, Available: ₹{bal_before:.2f}."
             )
 
         order_id = f"{'MOCKPO' if env_cfg.is_mock else 'N4YPO'}{now.strftime('%Y%m%d%H%M%S')}{uuid.uuid4().hex[:6].upper()}"
@@ -1975,13 +1992,13 @@ class MobileRechargeService:
             due_date=bf.due_date,
             recharge_amount=float(amounts["recharge_amount"]),
             service_fee=float(amounts["service_fee"]),
-            gst_amount=float(amounts["gst_amount"]),
-            commission_amount=float(amounts["commission_amount"]),
+            gst_amount=float(amounts["fee_gst_amount"]),
+            commission_amount=0.0,
             vendor_commission_amount=float(amounts["vendor_commission_amount"]),
             vendor_gst_amount=float(amounts["vendor_gst_amount"]),
             company_commission_amount=float(amounts["company_commission_amount"]),
             company_gst_amount=float(amounts["company_gst_amount"]),
-            total_debit_amount=float(amounts["total_debit_amount"]),
+            total_debit_amount=float(amounts["initial_debit_amount"]),
             vendor_code="EARTHLYPATH_MOCK" if env_cfg.is_mock else "EARTHLYPATH",
             execution_environment=env_cfg.environment,
             execution_mode=env_cfg.execution_mode,
@@ -2071,6 +2088,10 @@ class MobileRechargeService:
                 ledger_txn_id=f"MOCK-DR-{txn.order_id}",
                 service_name=service_name,
                 narration=f"[MOCK] {narration}",
+                commission_amount=0.0,
+                principal_amount=float(_d2(txn.recharge_amount)),
+                service_fee_amount=float(_d2(txn.service_fee)),
+                gst_amount=float(_d2(txn.gst_amount)),
             )
         else:
             dto = WalletAdjustmentDTO(
@@ -2135,78 +2156,251 @@ class MobileRechargeService:
         return True
 
     @classmethod
+    async def _has_ledger_entry(
+        cls,
+        db: AsyncSession,
+        *,
+        txn: MobileRechargeTransactionModel,
+        ledger_txn_id: str,
+        entry_type: str,
+    ) -> bool:
+        entry_up = entry_type.strip().upper()
+        if bool(getattr(txn, "is_mock", False)):
+            found = (
+                await db.execute(
+                    select(MobileRechargeMockWalletLedgerModel.mobile_recharge_mock_wallet_ledger_ref_id).where(
+                        MobileRechargeMockWalletLedgerModel.order_id == txn.order_id,
+                        MobileRechargeMockWalletLedgerModel.txn_id == ledger_txn_id,
+                        MobileRechargeMockWalletLedgerModel.entry_type == entry_up,
+                    )
+                )
+            ).first()
+            return found is not None
+
+        try:
+            async with db.begin_nested():
+                found = (
+                    await db.execute(
+                        text(
+                            "SELECT 1 FROM transactions "
+                            "WHERE txn_id = :tid AND entry_type = :et "
+                            "AND (retailer_id = :rid OR retailer_ref_id = :uid OR user_ref_id = :uid) "
+                            "LIMIT 1"
+                        ),
+                        {"tid": ledger_txn_id, "et": entry_up, "rid": str(txn.retailer_uuid), "uid": int(txn.user_ref_id)},
+                    )
+                ).first()
+                return found is not None
+        except Exception:
+            try:
+                async with db.begin_nested():
+                    found = (
+                        await db.execute(
+                            text(
+                                "SELECT 1 FROM transactions "
+                                "WHERE txn_id = :tid AND entry_type = :et AND user_ref_id = :uid LIMIT 1"
+                            ),
+                            {"tid": ledger_txn_id, "et": entry_up, "uid": int(txn.user_ref_id)},
+                        )
+                    ).first()
+                    return found is not None
+            except Exception:
+                return False
+
+    @classmethod
     async def _credit_commission_idempotently(
         cls,
         db: AsyncSession,
         txn: MobileRechargeTransactionModel,
         actor_email: str,
     ) -> None:
-        comm_d = _d2(txn.commission_amount)
-        if comm_d <= Decimal("0.00"):
-            return
-        if txn.commission_credit_status == "CREDITED" and txn.commission_credit_txn_id:
-            return
         if txn.reversal_status == "REVERSED":
             return
 
-        comm_ref_id = f"MOCK-COMM-{txn.order_id}" if txn.is_mock else f"COMM-{txn.order_id}"
-        narration = (
-            f"Commission Credit – Mobile {'Postpaid Bill Payment' if str(txn.service_mode or '').upper() == 'POSTPAID' else 'Prepaid Recharge'}"
-            f" – {txn.operator_name} ({txn.mobile_number or txn.masked_mobile}) – TID: {txn.order_id}"
+        mode_label = (
+            "Postpaid Bill Payment"
+            if str(txn.service_mode or "").upper() == "POSTPAID"
+            else "Prepaid Recharge"
         )
-        if bool(getattr(txn, "is_mock", False)):
-            res = await cls._execute_mock_wallet_adjustment(
-                db,
-                txn=txn,
-                entry_type="CREDIT",
-                amount=float(comm_d),
-                ledger_txn_id=comm_ref_id,
-                service_name="MOCK_COMMISSION",
-                narration=f"[MOCK] {narration}",
-                commission_amount=float(comm_d),
-            )
-        else:
-            dto = WalletAdjustmentDTO(
-                user_ref_id=txn.user_ref_id,
-                user_type_ref_id=txn.user_type_ref_id,
-                retailer_code=txn.retailer_code,
-                user_id=str(txn.retailer_uuid),
-                entry_type="CREDIT",
-                amount=float(comm_d),
-                payout_amount=float(comm_d),
-                charge_amount=0.0,
-                gst_amount=0.0,
-                service_name="COMMISSION",
-                wallet_type="MAIN",
-                user_type="RETAILER",
-                txn_id=txn.order_id,
-                ref_id=comm_ref_id,
-                table_ref_id=str(txn.public_id),
-                company_ref_id=txn.cmp_ref_id,
-                narration=narration,
-                actor_id=str(txn.retailer_uuid),
-                actor_name=actor_email,
-            )
-            res = await WalletBalanceAdjustmentService.execute_wallet_balance_update(db, dto)
-        if res.success:
-            txn.commission_credit_txn_id = comm_ref_id
-            txn.commission_credit_status = "CREDITED"
-            txn.closing_balance = res.balance_after
-            await cls._log_audit(
+        mob_display = txn.mobile_number or txn.masked_mobile
+        principal_d = _d2(txn.recharge_amount)
+
+        fee_d = _d2(txn.service_fee)
+        fee_gst_d = Decimal("0.00")
+        comm_d = _d2(txn.commission_amount)
+        comm_gst_d = Decimal("0.00")
+        try:
+            _, resolved_amts = await cls._resolve_rule_and_amounts(
                 db,
                 cmp_ref_id=txn.cmp_ref_id,
                 user_type_ref_id=txn.user_type_ref_id,
-                user_ref_id=txn.user_ref_id,
-                transaction_ref_id=txn.mobile_recharge_transactions_ref_id,
-                order_id=txn.order_id,
-                event_type="MOCK_COMMISSION_CREDIT" if txn.is_mock else "COMMISSION_CREDIT",
-                actor_email=actor_email,
-                response_payload={
-                    "commission_txn_id": txn.commission_credit_txn_id,
-                    "amount": float(comm_d),
-                    "is_mock": bool(txn.is_mock),
-                },
+                service_mode=txn.service_mode,
+                operator_code=txn.operator_code,
+                principal_amount=principal_d,
             )
+            comm_d = resolved_amts["commission_amount"]
+            comm_gst_d = resolved_amts["commission_gst_amount"]
+            fee_d = resolved_amts["service_fee"]
+            fee_gst_d = resolved_amts["fee_gst_amount"]
+        except Exception:
+            if comm_d > Decimal("0.00"):
+                comm_gst_d = (comm_d * Decimal("18.00") / Decimal("100")).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP
+                )
+
+        # 1. Credit Commission as a separate CREDIT ledger entry
+        if comm_d > Decimal("0.00") and not (
+            txn.commission_credit_status == "CREDITED" and txn.commission_credit_txn_id
+        ):
+            comm_ref_id = f"MOCK-COMM-{txn.order_id}" if txn.is_mock else f"COMM-{txn.order_id}"
+            narration = (
+                f"Commission Credit – Mobile {mode_label}"
+                f" – {txn.operator_name} ({mob_display}) – TID: {txn.order_id}"
+            )
+            if bool(getattr(txn, "is_mock", False)):
+                res = await cls._execute_mock_wallet_adjustment(
+                    db,
+                    txn=txn,
+                    entry_type="CREDIT",
+                    amount=float(comm_d),
+                    ledger_txn_id=comm_ref_id,
+                    service_name="MOCK_COMMISSION",
+                    narration=f"[MOCK] {narration}",
+                    commission_amount=float(comm_d),
+                    principal_amount=0.0,
+                    service_fee_amount=0.0,
+                    gst_amount=0.0,
+                )
+            else:
+                dto = WalletAdjustmentDTO(
+                    user_ref_id=txn.user_ref_id,
+                    user_type_ref_id=txn.user_type_ref_id,
+                    retailer_code=txn.retailer_code,
+                    user_id=str(txn.retailer_uuid),
+                    entry_type="CREDIT",
+                    amount=float(comm_d),
+                    payout_amount=float(comm_d),
+                    charge_amount=0.0,
+                    gst_amount=0.0,
+                    service_name="COMMISSION",
+                    wallet_type="MAIN",
+                    user_type="RETAILER",
+                    txn_id=comm_ref_id,
+                    ref_id=txn.order_id,
+                    table_ref_id=str(txn.public_id),
+                    company_ref_id=txn.cmp_ref_id,
+                    narration=narration,
+                    actor_id=str(txn.retailer_uuid),
+                    actor_name=actor_email,
+                )
+                res = await WalletBalanceAdjustmentService.execute_wallet_balance_update(db, dto)
+            if res.success:
+                txn.commission_credit_txn_id = comm_ref_id
+                txn.commission_credit_status = "CREDITED"
+                txn.commission_amount = float(comm_d)
+                txn.closing_balance = res.balance_after
+                await cls._log_audit(
+                    db,
+                    cmp_ref_id=txn.cmp_ref_id,
+                    user_type_ref_id=txn.user_type_ref_id,
+                    user_ref_id=txn.user_ref_id,
+                    transaction_ref_id=txn.mobile_recharge_transactions_ref_id,
+                    order_id=txn.order_id,
+                    event_type="MOCK_COMMISSION_CREDIT" if txn.is_mock else "COMMISSION_CREDIT",
+                    actor_email=actor_email,
+                    response_payload={
+                        "commission_txn_id": txn.commission_credit_txn_id,
+                        "amount": float(comm_d),
+                        "is_mock": bool(txn.is_mock),
+                    },
+                )
+
+        # 2. Debit GST (18% of Commission) as a separate DEBIT ledger entry
+        actual_comm_d = (
+            _d2(txn.commission_amount)
+            if txn.commission_credit_status == "CREDITED"
+            else Decimal("0.00")
+        )
+        applied_comm_gst_d = Decimal("0.00")
+        if txn.commission_credit_status == "CREDITED" and comm_gst_d > Decimal("0.00"):
+            gst_ref_id = f"MOCK-GST-{txn.order_id}" if txn.is_mock else f"GST-{txn.order_id}"
+            already_gst = await cls._has_ledger_entry(
+                db, txn=txn, ledger_txn_id=gst_ref_id, entry_type="DEBIT"
+            )
+            if already_gst:
+                applied_comm_gst_d = comm_gst_d
+            else:
+                gst_narration = (
+                    f"GST Debit (18% on Commission) – Mobile {mode_label}"
+                    f" – {txn.operator_name} ({mob_display}) – TID: {txn.order_id}"
+                )
+                if bool(getattr(txn, "is_mock", False)):
+                    gst_res = await cls._execute_mock_wallet_adjustment(
+                        db,
+                        txn=txn,
+                        entry_type="DEBIT",
+                        amount=float(comm_gst_d),
+                        ledger_txn_id=gst_ref_id,
+                        service_name="MOCK_GST",
+                        narration=f"[MOCK] {gst_narration}",
+                        commission_amount=0.0,
+                        principal_amount=0.0,
+                        service_fee_amount=0.0,
+                        gst_amount=float(comm_gst_d),
+                    )
+                else:
+                    gst_dto = WalletAdjustmentDTO(
+                        user_ref_id=txn.user_ref_id,
+                        user_type_ref_id=txn.user_type_ref_id,
+                        retailer_code=txn.retailer_code,
+                        user_id=str(txn.retailer_uuid),
+                        entry_type="DEBIT",
+                        amount=float(comm_gst_d),
+                        payout_amount=float(comm_gst_d),
+                        charge_amount=0.0,
+                        gst_amount=0.0,
+                        service_name="GST",
+                        wallet_type="MAIN",
+                        user_type="RETAILER",
+                        txn_id=gst_ref_id,
+                        ref_id=txn.order_id,
+                        table_ref_id=str(txn.public_id),
+                        company_ref_id=txn.cmp_ref_id,
+                        narration=gst_narration,
+                        actor_id=str(txn.retailer_uuid),
+                        actor_name=actor_email,
+                    )
+                    gst_res = await WalletBalanceAdjustmentService.execute_wallet_balance_update(db, gst_dto)
+
+                if gst_res.success:
+                    applied_comm_gst_d = comm_gst_d
+                    txn.closing_balance = gst_res.balance_after
+                    await cls._log_audit(
+                        db,
+                        cmp_ref_id=txn.cmp_ref_id,
+                        user_type_ref_id=txn.user_type_ref_id,
+                        user_ref_id=txn.user_ref_id,
+                        transaction_ref_id=txn.mobile_recharge_transactions_ref_id,
+                        order_id=txn.order_id,
+                        event_type="MOCK_COMMISSION_GST_DEBIT" if txn.is_mock else "COMMISSION_GST_DEBIT",
+                        actor_email=actor_email,
+                        response_payload={
+                            "gst_txn_id": gst_ref_id,
+                            "amount": float(comm_gst_d),
+                            "is_mock": bool(txn.is_mock),
+                        },
+                    )
+                elif gst_res.error_code == "DUPLICATE_TRANSACTION":
+                    applied_comm_gst_d = comm_gst_d
+
+        total_gst_d = (fee_gst_d + applied_comm_gst_d).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        net_wallet_debit_d = (principal_d + fee_d + total_gst_d - actual_comm_d).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        txn.service_fee = float(fee_d)
+        txn.gst_amount = float(total_gst_d)
+        txn.commission_amount = float(actual_comm_d)
+        txn.total_debit_amount = float(net_wallet_debit_d)
 
     @classmethod
     async def _execute_exact_reversal(
@@ -2218,6 +2412,8 @@ class MobileRechargeService:
         simulate_reversal_failure: bool = False,
     ) -> None:
         if txn.wallet_debit_status != "SUCCESS":
+            txn.commission_amount = 0.0
+            txn.gst_amount = 0.0
             txn.status = "FAILED"
             return
         if txn.reversal_status == "REVERSED" and txn.reversal_txn_id:
@@ -2238,9 +2434,15 @@ class MobileRechargeService:
             reversal_status="REVERSED",
             reversal_confirmed=True,
         )["summary"]
+        mode_label = (
+            "Postpaid Bill Payment"
+            if str(txn.service_mode or "").upper() == "POSTPAID"
+            else "Prepaid Recharge"
+        )
+        mob_display = txn.mobile_number or txn.masked_mobile
         narration = (
-            f"Reversal for Mobile {'Postpaid Bill Payment' if str(txn.service_mode or '').upper() == 'POSTPAID' else 'Prepaid Recharge'}"
-            f" – {txn.operator_name} ({txn.mobile_number or txn.masked_mobile}) – Original TID: {txn.order_id}: {ledger_reason_summary[:120]}"
+            f"Reversal for Mobile {mode_label}"
+            f" – {txn.operator_name} ({mob_display}) – Original TID: {txn.order_id}: {ledger_reason_summary[:120]}"
         )
 
         if bool(getattr(txn, "is_mock", False)) and simulate_reversal_failure:
@@ -2260,15 +2462,47 @@ class MobileRechargeService:
             )
             return
 
+        had_credited_comm = bool(
+            txn.commission_credit_status == "CREDITED"
+            and txn.commission_credit_txn_id
+            and _d2(txn.commission_amount) > Decimal("0.00")
+        )
+        credited_comm_d = _d2(txn.commission_amount) if had_credited_comm else Decimal("0.00")
+
+        gst_ref_id = f"MOCK-GST-{txn.order_id}" if txn.is_mock else f"GST-{txn.order_id}"
+        had_comm_gst_debit = False
+        debited_comm_gst_d = Decimal("0.00")
+        if had_credited_comm:
+            had_comm_gst_debit = await cls._has_ledger_entry(
+                db, txn=txn, ledger_txn_id=gst_ref_id, entry_type="DEBIT"
+            )
+            if had_comm_gst_debit:
+                debited_comm_gst_d = (credited_comm_d * Decimal("18.00") / Decimal("100")).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP
+                )
+                if debited_comm_gst_d > _d2(txn.gst_amount):
+                    debited_comm_gst_d = _d2(txn.gst_amount)
+
+        fee_gst_d = max(Decimal("0.00"), _d2(txn.gst_amount) - debited_comm_gst_d).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        initial_debit_d = (
+            _d2(txn.recharge_amount) + _d2(txn.service_fee) + fee_gst_d
+        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
         if bool(getattr(txn, "is_mock", False)):
             res = await cls._execute_mock_wallet_adjustment(
                 db,
                 txn=txn,
                 entry_type="CREDIT",
-                amount=float(_d2(txn.total_debit_amount)),
+                amount=float(initial_debit_d),
                 ledger_txn_id=rev_ref_id,
                 service_name=f"MOCK_{rev_service}_REVERSAL",
                 narration=f"[MOCK] {narration}",
+                commission_amount=0.0,
+                principal_amount=float(_d2(txn.recharge_amount)),
+                service_fee_amount=float(_d2(txn.service_fee)),
+                gst_amount=float(fee_gst_d),
             )
         else:
             dto = WalletAdjustmentDTO(
@@ -2277,10 +2511,10 @@ class MobileRechargeService:
                 retailer_code=txn.retailer_code,
                 user_id=str(txn.retailer_uuid),
                 entry_type="CREDIT",
-                amount=float(_d2(txn.total_debit_amount)),
+                amount=float(initial_debit_d),
                 payout_amount=float(_d2(txn.recharge_amount)),
                 charge_amount=float(_d2(txn.service_fee)),
-                gst_amount=float(_d2(txn.gst_amount)),
+                gst_amount=float(fee_gst_d),
                 service_name=rev_service,
                 wallet_type="MAIN",
                 user_type="RETAILER",
@@ -2294,10 +2528,123 @@ class MobileRechargeService:
             )
             res = await WalletBalanceAdjustmentService.execute_wallet_balance_update(db, dto)
         if res.success:
+            net_reversed_d = initial_debit_d
+            txn.closing_balance = res.balance_after
+
+            # Reverse Commission CR and GST DR accurately if they were previously posted on a SUCCESS txn
+            if had_credited_comm:
+                rev_comm_id = f"MOCK-REV-COMM-{txn.order_id}" if txn.is_mock else f"REV-COMM-{txn.order_id}"
+                already_rev_comm = await cls._has_ledger_entry(
+                    db, txn=txn, ledger_txn_id=rev_comm_id, entry_type="DEBIT"
+                )
+                if not already_rev_comm:
+                    comm_rev_narr = (
+                        f"Commission Reversal – Mobile {mode_label}"
+                        f" – {txn.operator_name} ({mob_display}) – Original TID: {txn.order_id}"
+                    )
+                    if bool(getattr(txn, "is_mock", False)):
+                        rc_res = await cls._execute_mock_wallet_adjustment(
+                            db,
+                            txn=txn,
+                            entry_type="DEBIT",
+                            amount=float(credited_comm_d),
+                            ledger_txn_id=rev_comm_id,
+                            service_name="MOCK_COMM_REVERSAL",
+                            narration=f"[MOCK] {comm_rev_narr}",
+                            commission_amount=float(credited_comm_d),
+                            principal_amount=0.0,
+                            service_fee_amount=0.0,
+                            gst_amount=0.0,
+                        )
+                    else:
+                        rc_res = await WalletBalanceAdjustmentService.execute_wallet_balance_update(
+                            db,
+                            WalletAdjustmentDTO(
+                                user_ref_id=txn.user_ref_id,
+                                user_type_ref_id=txn.user_type_ref_id,
+                                retailer_code=txn.retailer_code,
+                                user_id=str(txn.retailer_uuid),
+                                entry_type="DEBIT",
+                                amount=float(credited_comm_d),
+                                payout_amount=float(credited_comm_d),
+                                charge_amount=0.0,
+                                gst_amount=0.0,
+                                service_name="COMMISSION",
+                                wallet_type="MAIN",
+                                user_type="RETAILER",
+                                txn_id=rev_comm_id,
+                                ref_id=txn.order_id,
+                                table_ref_id=str(txn.public_id),
+                                company_ref_id=txn.cmp_ref_id,
+                                narration=comm_rev_narr,
+                                actor_id=str(txn.retailer_uuid),
+                                actor_name=actor_email,
+                            ),
+                        )
+                    if rc_res.success:
+                        txn.closing_balance = rc_res.balance_after
+                        net_reversed_d -= credited_comm_d
+                txn.commission_credit_status = "REVERSED"
+
+            if had_comm_gst_debit and debited_comm_gst_d > Decimal("0.00"):
+                rev_gst_id = f"MOCK-REV-GST-{txn.order_id}" if txn.is_mock else f"REV-GST-{txn.order_id}"
+                already_rev_gst = await cls._has_ledger_entry(
+                    db, txn=txn, ledger_txn_id=rev_gst_id, entry_type="CREDIT"
+                )
+                if not already_rev_gst:
+                    gst_rev_narr = (
+                        f"GST Credit Reversal – Mobile {mode_label}"
+                        f" – {txn.operator_name} ({mob_display}) – Original TID: {txn.order_id}"
+                    )
+                    if bool(getattr(txn, "is_mock", False)):
+                        rg_res = await cls._execute_mock_wallet_adjustment(
+                            db,
+                            txn=txn,
+                            entry_type="CREDIT",
+                            amount=float(debited_comm_gst_d),
+                            ledger_txn_id=rev_gst_id,
+                            service_name="MOCK_GST_REVERSAL",
+                            narration=f"[MOCK] {gst_rev_narr}",
+                            commission_amount=0.0,
+                            principal_amount=0.0,
+                            service_fee_amount=0.0,
+                            gst_amount=float(debited_comm_gst_d),
+                        )
+                    else:
+                        rg_res = await WalletBalanceAdjustmentService.execute_wallet_balance_update(
+                            db,
+                            WalletAdjustmentDTO(
+                                user_ref_id=txn.user_ref_id,
+                                user_type_ref_id=txn.user_type_ref_id,
+                                retailer_code=txn.retailer_code,
+                                user_id=str(txn.retailer_uuid),
+                                entry_type="CREDIT",
+                                amount=float(debited_comm_gst_d),
+                                payout_amount=float(debited_comm_gst_d),
+                                charge_amount=0.0,
+                                gst_amount=0.0,
+                                service_name="GST",
+                                wallet_type="MAIN",
+                                user_type="RETAILER",
+                                txn_id=rev_gst_id,
+                                ref_id=txn.order_id,
+                                table_ref_id=str(txn.public_id),
+                                company_ref_id=txn.cmp_ref_id,
+                                narration=gst_rev_narr,
+                                actor_id=str(txn.retailer_uuid),
+                                actor_name=actor_email,
+                            ),
+                        )
+                    if rg_res.success:
+                        txn.closing_balance = rg_res.balance_after
+                        net_reversed_d += debited_comm_gst_d
+
+            txn.commission_amount = 0.0
+            txn.gst_amount = float(fee_gst_d) if not had_comm_gst_debit else 0.0
+            txn.total_debit_amount = float(net_reversed_d.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
             txn.reversal_txn_id = rev_ref_id
             txn.reversal_status = "REVERSED"
-            txn.reversal_amount = float(_d2(txn.total_debit_amount))
-            txn.closing_balance = res.balance_after
+            txn.reversal_amount = float(net_reversed_d.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
             txn.status = "REVERSED"
             await cls._log_audit(
                 db,
@@ -2310,12 +2657,14 @@ class MobileRechargeService:
                 actor_email=actor_email,
                 response_payload={
                     "reversal_txn_id": txn.reversal_txn_id,
-                    "reversal_amount": float(_d2(txn.total_debit_amount)),
+                    "reversal_amount": txn.reversal_amount,
                     "is_mock": bool(txn.is_mock),
                 },
                 remarks=reason,
             )
         else:
+            txn.commission_amount = 0.0
+            txn.gst_amount = float(fee_gst_d)
             txn.status = "FAILED"
             txn.reversal_status = "REVERSAL_PENDING"
 
@@ -2974,6 +3323,200 @@ class MobileRechargeService:
         return clauses
 
     @classmethod
+    async def _build_ledger_financial_map(
+        cls,
+        db: AsyncSession,
+        rows: Sequence[Any],
+    ) -> Dict[str, Dict[str, float]]:
+        """
+        Reconcile report financial columns (AMOUNT, COMMISSION, GST & FEE, WALLET DEBIT)
+        from authoritative wallet ledger tables (`mobile_recharge_mock_wallet_ledger`
+        for mock transactions and `transactions` for live transactions).
+        """
+        result: Dict[str, Dict[str, float]] = {}
+        if not rows:
+            return result
+
+        from app.application.ledger_standardization import (
+            classify_ledger_component,
+            resolve_original_txn_id,
+        )
+
+        mock_rows_by_oid: Dict[str, Any] = {}
+        live_rows_by_oid: Dict[str, Any] = {}
+        for r in rows:
+            oid = str(getattr(r, "order_id", "") or "").strip()
+            if not oid:
+                continue
+            if bool(getattr(r, "is_mock", False)):
+                mock_rows_by_oid[oid] = r
+            else:
+                live_rows_by_oid[oid] = r
+
+        if mock_rows_by_oid:
+            ledger_rows = (
+                await db.execute(
+                    select(
+                        MobileRechargeMockWalletLedgerModel.order_id,
+                        MobileRechargeMockWalletLedgerModel.txn_id,
+                        MobileRechargeMockWalletLedgerModel.entry_type,
+                        MobileRechargeMockWalletLedgerModel.service_name,
+                        MobileRechargeMockWalletLedgerModel.amount,
+                        MobileRechargeMockWalletLedgerModel.principal_amount,
+                        MobileRechargeMockWalletLedgerModel.service_fee,
+                        MobileRechargeMockWalletLedgerModel.gst_amount,
+                        MobileRechargeMockWalletLedgerModel.commission_amount,
+                    ).where(MobileRechargeMockWalletLedgerModel.order_id.in_(list(mock_rows_by_oid.keys())))
+                )
+            ).all()
+
+            grouped_mock: Dict[str, List[Any]] = {}
+            for lr in ledger_rows:
+                grouped_mock.setdefault(str(lr.order_id), []).append(lr)
+
+            for oid, lr_list in grouped_mock.items():
+                row_obj = mock_rows_by_oid[oid]
+                principal_d = Decimal("0.00")
+                fee_d = Decimal("0.00")
+                gst_d = Decimal("0.00")
+                comm_d = Decimal("0.00")
+                debit_d = Decimal("0.00")
+                credit_d = Decimal("0.00")
+                for lr in lr_list:
+                    et = str(lr.entry_type or "").strip().upper()
+                    svc = str(lr.service_name or "").strip().upper()
+                    l_tid = str(lr.txn_id or "").strip().upper()
+                    amt_d = _d2(lr.amount)
+                    if et == "DEBIT":
+                        debit_d += amt_d
+                        if svc == "MOCK_COMM_REVERSAL" or l_tid.startswith("MOCK-REV-COMM-"):
+                            comm_d -= _d2(lr.commission_amount) if _d2(lr.commission_amount) > 0 else amt_d
+                        elif svc == "MOCK_GST" or l_tid.startswith("MOCK-GST-"):
+                            gst_d += _d2(lr.gst_amount) if _d2(lr.gst_amount) > 0 else amt_d
+                        else:
+                            if _d2(lr.principal_amount) > 0:
+                                principal_d += _d2(lr.principal_amount)
+                            fee_d += _d2(lr.service_fee)
+                            gst_d += _d2(lr.gst_amount)
+                    elif et == "CREDIT":
+                        credit_d += amt_d
+                        if svc == "MOCK_COMMISSION" or l_tid.startswith("MOCK-COMM-"):
+                            comm_d += _d2(lr.commission_amount) if _d2(lr.commission_amount) > 0 else amt_d
+                        elif svc == "MOCK_GST_REVERSAL" or l_tid.startswith("MOCK-REV-GST-"):
+                            gst_d -= _d2(lr.gst_amount) if _d2(lr.gst_amount) > 0 else amt_d
+                        elif svc.endswith("_REVERSAL") or l_tid.startswith("MOCK-REV-"):
+                            fee_d -= _d2(lr.service_fee)
+                            gst_d -= _d2(lr.gst_amount)
+
+                if principal_d <= Decimal("0.00"):
+                    principal_d = _d2(getattr(row_obj, "recharge_amount", 0))
+                status_up = str(getattr(row_obj, "status", "") or "").upper()
+                net_debit_d = (
+                    _d2(getattr(row_obj, "total_debit_amount", 0))
+                    if status_up == "REVERSED"
+                    else max(Decimal("0.00"), debit_d - credit_d)
+                )
+                result[oid] = {
+                    "recharge_amount": float(principal_d.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
+                    "service_fee": float(max(Decimal("0.00"), fee_d).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
+                    "gst_amount": float(max(Decimal("0.00"), gst_d).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
+                    "commission_amount": float(max(Decimal("0.00"), comm_d).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
+                    "total_debit_amount": float(net_debit_d.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
+                }
+
+        if live_rows_by_oid:
+            lookup_ids: List[str] = []
+            for oid in live_rows_by_oid:
+                lookup_ids.extend(
+                    [oid, f"COMM-{oid}", f"GST-{oid}", f"REV-{oid}", f"REV-COMM-{oid}", f"REV-GST-{oid}"]
+                )
+            live_ledger_rows: List[Any] = []
+            try:
+                async with db.begin_nested():
+                    stmt_live = text(
+                        "SELECT txn_id, ref_id, service_name, entry_type, amount, narration "
+                        "FROM transactions "
+                        "WHERE txn_id IN :lookup_ids OR ref_id IN :lookup_ids"
+                    ).bindparams(bindparam("lookup_ids", expanding=True))
+                    live_ledger_rows = (await db.execute(stmt_live, {"lookup_ids": lookup_ids})).all()
+            except Exception:
+                live_ledger_rows = []
+
+            grouped_live: Dict[str, List[Any]] = {}
+            for lr in live_ledger_rows:
+                raw_tid = str(lr.txn_id or "").strip()
+                raw_ref = str(lr.ref_id or "").strip()
+                target_oid, _, _ = resolve_original_txn_id(raw_tid, raw_ref)
+                if target_oid not in live_rows_by_oid:
+                    if raw_tid in live_rows_by_oid:
+                        target_oid = raw_tid
+                    elif raw_ref in live_rows_by_oid:
+                        target_oid = raw_ref
+                    else:
+                        stripped_ref, _, _ = resolve_original_txn_id(raw_ref, None)
+                        if stripped_ref in live_rows_by_oid:
+                            target_oid = stripped_ref
+                if target_oid in live_rows_by_oid:
+                    grouped_live.setdefault(target_oid, []).append(lr)
+
+            for oid, lr_list in grouped_live.items():
+                row_obj = live_rows_by_oid[oid]
+                principal_d = Decimal("0.00")
+                fee_d = Decimal("0.00")
+                gst_d = Decimal("0.00")
+                comm_d = Decimal("0.00")
+                debit_d = Decimal("0.00")
+                credit_d = Decimal("0.00")
+                for lr in lr_list:
+                    et = str(lr.entry_type or "").strip().upper()
+                    t_up = str(lr.txn_id or "").strip().upper()
+                    s_up = str(lr.service_name or "").strip().upper()
+                    amt_d = _d2(lr.amount)
+                    comp = classify_ledger_component(
+                        lr.narration,
+                        raw_service=lr.service_name,
+                        is_reversal=t_up.startswith(("REV-", "REFUND-")),
+                    )
+                    if et == "DEBIT":
+                        debit_d += amt_d
+                        if s_up == "COMMISSION" or t_up.startswith(("COMM-", "REV-COMM-")) or comp == "Commission":
+                            comm_d -= amt_d
+                        elif s_up in ("GST", "GST_CREDIT") or t_up.startswith("GST-") or comp == "GST":
+                            gst_d += amt_d
+                        elif comp == "Service Charge":
+                            fee_d += amt_d
+                        else:
+                            principal_d += amt_d
+                    elif et == "CREDIT":
+                        credit_d += amt_d
+                        if s_up == "COMMISSION" or t_up.startswith("COMM-") or comp == "Commission":
+                            comm_d += amt_d
+                        elif s_up in ("GST", "GST_CREDIT") or t_up.startswith("REV-GST-") or comp == "GST":
+                            gst_d -= amt_d
+                        elif comp == "Service Charge":
+                            fee_d -= amt_d
+
+                if debit_d <= Decimal("0.00"):
+                    continue
+                if principal_d <= Decimal("0.00"):
+                    principal_d = _d2(getattr(row_obj, "recharge_amount", 0))
+                status_up = str(getattr(row_obj, "status", "") or "").upper()
+                net_debit_d = (
+                    _d2(getattr(row_obj, "total_debit_amount", 0))
+                    if status_up == "REVERSED"
+                    else max(Decimal("0.00"), debit_d - credit_d)
+                )
+                result[oid] = {
+                    "recharge_amount": float(principal_d.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
+                    "service_fee": float(max(Decimal("0.00"), fee_d).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
+                    "gst_amount": float(max(Decimal("0.00"), gst_d).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
+                    "commission_amount": float(max(Decimal("0.00"), comm_d).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
+                    "total_debit_amount": float(net_debit_d.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
+                }
+
+        return result
+
+    @classmethod
     async def get_transactions_report_grid(
         cls,
         db: AsyncSession,
@@ -3177,6 +3720,7 @@ class MobileRechargeService:
             db, {int(r.cmp_ref_id) for r in raw_rows if r.cmp_ref_id is not None}
         )
         ret_by_cmp_uuid, ret_by_cmp_ref = await cls._build_retailer_lookup(db, raw_rows)
+        ledger_fin_map = await cls._build_ledger_financial_map(db, raw_rows)
 
         items: List[Dict[str, Any]] = []
         for idx, r in enumerate(raw_rows):
@@ -3209,6 +3753,7 @@ class MobileRechargeService:
                 ret_by_cmp_ref=ret_by_cmp_ref,
                 company_meta=comp_meta,
             )
+            fin_ov = ledger_fin_map.get(str(r.order_id or "").strip(), {})
             item_dict: Dict[str, Any] = {
                 "s_no": offset + idx + 1,
                 "transaction_ref_id": r.mobile_recharge_transactions_ref_id,
@@ -3227,11 +3772,11 @@ class MobileRechargeService:
                 "mobile_number": r.mobile_number or r.masked_mobile,
                 "masked_mobile": r.mobile_number or r.masked_mobile,
                 "circle_name": r.circle_name,
-                "recharge_amount": float(r.recharge_amount),
-                "service_fee": float(r.service_fee),
-                "gst_amount": float(r.gst_amount),
-                "commission_amount": float(r.commission_amount),
-                "total_debit_amount": float(r.total_debit_amount),
+                "recharge_amount": fin_ov.get("recharge_amount", float(r.recharge_amount)),
+                "service_fee": fin_ov.get("service_fee", float(r.service_fee)),
+                "gst_amount": fin_ov.get("gst_amount", float(r.gst_amount)),
+                "commission_amount": fin_ov.get("commission_amount", float(r.commission_amount)),
+                "total_debit_amount": fin_ov.get("total_debit_amount", float(r.total_debit_amount)),
                 "wallet_debit_txn_id": r.wallet_debit_txn_id,
                 "commission_credit_txn_id": r.commission_credit_txn_id,
                 "commission_credit_status": r.commission_credit_status,
@@ -3445,9 +3990,17 @@ class MobileRechargeService:
             db, {int(r.cmp_ref_id) for r in rows if r.cmp_ref_id is not None}
         )
         exp_ret_uuid, exp_ret_ref = await cls._build_retailer_lookup(db, rows)
+        exp_ledger_fin = await cls._build_ledger_financial_map(db, rows)
         serialized: List[Dict[str, Any]] = []
         for r in rows:
             item = cls.serialize_transaction(r, include_vendor_details=is_admin)
+            fin_ov = exp_ledger_fin.get(str(r.order_id or "").strip(), {})
+            if fin_ov:
+                item["recharge_amount"] = fin_ov["recharge_amount"]
+                item["service_fee"] = fin_ov["service_fee"]
+                item["gst_amount"] = fin_ov["gst_amount"]
+                item["commission_amount"] = fin_ov["commission_amount"]
+                item["total_debit_amount"] = fin_ov["total_debit_amount"]
             cm = comp_lookup.get(int(r.cmp_ref_id), {}) if r.cmp_ref_id is not None else {}
             rname, rcode = cls._resolve_row_retailer_info(
                 r,

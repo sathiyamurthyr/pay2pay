@@ -440,7 +440,7 @@ async def test_dev_mock_zero_outgoing_vendor_http_calls_and_all_scenarios(env_mr
         plan_49 = next(p for p in plans_c1.json()["plans"] if p["amount"] == 49.0)
         plan_666 = next(p for p in plans_c1.json()["plans"] if p["amount"] == 666.0)
 
-        # Scenario 1: Prepaid SUCCESS (299 -> 2% comm = 5.98; mock wallet: 100000 - 299 + 5.98 = 99706.98)
+        # Scenario 1: Prepaid SUCCESS (299 -> 2% comm = 5.98, 18% comm GST = 1.08; net debit = 294.10 -> 99705.90)
         s1 = await client.post(
             "/api/v1/mobile-recharge/prepaid/recharge",
             headers=dev_hdr,
@@ -460,9 +460,11 @@ async def test_dev_mock_zero_outgoing_vendor_http_calls_and_all_scenarios(env_mr
         assert t1["is_mock"] is True
         assert t1["mock_scenario"] == "SUCCESS"
         assert t1["commission_amount"] == pytest.approx(5.98)
-        assert t1["closing_balance"] == pytest.approx(99706.98)
+        assert t1["gst_amount"] == pytest.approx(1.08)
+        assert t1["total_debit_amount"] == pytest.approx(294.10)
+        assert t1["closing_balance"] == pytest.approx(99705.90)
 
-        # Scenario 2: Prepaid FAILURE -> automatic reversal (199 debited & reversed -> back to 99706.98)
+        # Scenario 2: Prepaid FAILURE -> automatic reversal (199 debited & reversed -> back to 99705.90)
         s2 = await client.post(
             "/api/v1/mobile-recharge/prepaid/recharge",
             headers=dev_hdr,
@@ -480,7 +482,7 @@ async def test_dev_mock_zero_outgoing_vendor_http_calls_and_all_scenarios(env_mr
         t2 = s2.json()["transaction"]
         assert t2["status"] == "REVERSED"
         assert t2["reversal_confirmed"] is True
-        assert t2["closing_balance"] == pytest.approx(99706.98)
+        assert t2["closing_balance"] == pytest.approx(99705.90)
 
         # Scenario 3: INSUFFICIENT_BALANCE -> sanitized for retailer/user, preserved for admin, reversed
         s3 = await client.post(
@@ -500,9 +502,9 @@ async def test_dev_mock_zero_outgoing_vendor_http_calls_and_all_scenarios(env_mr
         t3 = s3.json()["transaction"]
         assert t3["status"] == "REVERSED"
         assert "Insufficient Balance" not in str(t3)
-        assert t3["closing_balance"] == pytest.approx(99706.98)
+        assert t3["closing_balance"] == pytest.approx(99705.90)
 
-        # Scenario 4: TIMEOUT -> PENDING (666 debited -> 99040.98)
+        # Scenario 4: TIMEOUT -> PENDING (666 debited -> 99039.90)
         s4 = await client.post(
             "/api/v1/mobile-recharge/prepaid/recharge",
             headers=dev_hdr,
@@ -518,9 +520,9 @@ async def test_dev_mock_zero_outgoing_vendor_http_calls_and_all_scenarios(env_mr
         )
         assert s4.status_code == 200
         assert s4.json()["transaction"]["status"] == "PENDING"
-        assert s4.json()["transaction"]["closing_balance"] == pytest.approx(99040.98)
+        assert s4.json()["transaction"]["closing_balance"] == pytest.approx(99039.90)
 
-        # Scenario 5: PENDING -> sync-status -> SUCCESS (49 debited -> 98991.98, then +0.98 comm -> 98992.96)
+        # Scenario 5: PENDING -> sync-status -> SUCCESS (49 debited -> 98990.90, then +0.98 comm - 0.18 gst -> 98991.70)
         s5 = await client.post(
             "/api/v1/mobile-recharge/prepaid/recharge",
             headers=dev_hdr,
@@ -542,7 +544,10 @@ async def test_dev_mock_zero_outgoing_vendor_http_calls_and_all_scenarios(env_mr
         )
         assert sync5.status_code == 200
         assert sync5.json()["transaction"]["status"] == "SUCCESS"
-        assert sync5.json()["transaction"]["closing_balance"] == pytest.approx(98992.96)
+        assert sync5.json()["transaction"]["commission_amount"] == pytest.approx(0.98)
+        assert sync5.json()["transaction"]["gst_amount"] == pytest.approx(0.18)
+        assert sync5.json()["transaction"]["total_debit_amount"] == pytest.approx(48.20)
+        assert sync5.json()["transaction"]["closing_balance"] == pytest.approx(98991.70)
 
         # Scenario 6 & 7: Postpaid bill fetch + SUCCESS & FAILURE
         bf1 = await client.post(
@@ -816,8 +821,8 @@ async def test_prod_safety_guard_and_live_execution_only_in_explicit_prod(env_mr
         assert rep_res.json()["transaction"]["is_idempotent"] is True
         assert sum(1 for _, ep in vendor_calls if ep == "/DoRecharge") == 2
 
-    # Real wallet was debited twice (299 timeout + 299 success): 2000 - 598 = 1402
-    assert len(real_wallet_calls) == 2
+    # Real wallet: timeout (-299) + success (-299, +1.00 comm, -0.18 comm GST) => 2000 - 598 + 1.00 - 0.18 = 1402.82
+    assert len(real_wallet_calls) == 4
     async with Session() as s:
         w1 = (await s.execute(select(RetailerWalletModel).where(RetailerWalletModel.user_ref_id == 101))).scalars().first()
-        assert float(w1.wallet_balance) == pytest.approx(1402.0)
+        assert float(w1.wallet_balance) == pytest.approx(1402.82)
