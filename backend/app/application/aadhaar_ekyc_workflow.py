@@ -288,7 +288,8 @@ class AadhaarEkycWorkflowService:
         customer_id: Optional[str],
         aadhaar_number: str,
         verification_context: str = CONTEXT_CUSTOMER_VERIFICATION,
-        mobile_number: Optional[str] = None
+        mobile_number: Optional[str] = None,
+        override_total_charge: Optional[float] = None,
     ) -> Dict[str, Any]:
         """
         Generates Aadhaar OTP with optional wallet pre-debit based on verification_context.
@@ -321,9 +322,14 @@ class AadhaarEkycWorkflowService:
         norm_context = (verification_context or CONTEXT_CUSTOMER_VERIFICATION).strip().upper()
         is_paid = norm_context not in (CONTEXT_ONBOARDING, "ONBOARDING_VERIFICATION")
         pricing = await cls.get_dynamic_pricing(db, tenant_id)
-        fee_base = pricing["fee_base"] if is_paid else 0.0
-        gst_total = pricing["gst_total"] if is_paid else 0.0
-        total_debit = pricing["total_debit"] if is_paid else 0.0
+        if is_paid and override_total_charge is not None:
+            fee_base = round(float(override_total_charge), 2)
+            gst_total = 0.0
+            total_debit = fee_base
+        else:
+            fee_base = pricing["fee_base"] if is_paid else 0.0
+            gst_total = pricing["gst_total"] if is_paid else 0.0
+            total_debit = pricing["total_debit"] if is_paid else 0.0
 
         ref_id = f"CF-AADHAAR-{int(time.time() * 1000)}"
         from app.core.transaction_id_generator import generate_transaction_number
@@ -494,20 +500,23 @@ class AadhaarEkycWorkflowService:
         except Exception as ex:
             # 2. AUTO-REFUND ON FAILURE (Instant wallet credit reversal via public.wallet_balance_update for paid verification)
             if is_paid and orig_txn_id and retailer_uuid:
+                refund_total = float(fee_session.get("total_debit", AADHAAR_TOTAL_DEBIT)) if fee_session else AADHAAR_TOTAL_DEBIT
+                refund_base = float(fee_session.get("base_fee", AADHAAR_FEE_BASE)) if fee_session else AADHAAR_FEE_BASE
+                refund_gst = round(refund_total - refund_base, 2) if refund_total >= refund_base else 0.0
                 rev_txn_id = f"REV-{orig_txn_id}"
                 rev_dto = WalletAdjustmentDTO(
                     retailer_id=str(retailer_uuid) if retailer_uuid else None,
                     entry_type="CREDIT",
-                    amount=AADHAAR_TOTAL_DEBIT,
+                    amount=refund_total,
                     payout_amount=0.0,
-                    charge_amount=AADHAAR_FEE_BASE,
-                    gst_amount=AADHAAR_GST_TOTAL,
+                    charge_amount=refund_base,
+                    gst_amount=refund_gst,
                     service_name=SERVICE_NAME,
                     wallet_type="MAIN",
                     user_type="RETAILER",
                     txn_id=rev_txn_id,
                     ref_id=f"REFUND-{ref_id}",
-                    narration=f"CR - Verification Refund: ₹{AADHAAR_FEE_BASE:.2f}, CR - GST Reversal: ₹{AADHAAR_GST_TOTAL:.2f} [Ref: {orig_txn_id}]"
+                    narration=f"CR - Verification Refund: ₹{refund_base:.2f}, CR - GST Reversal: ₹{refund_gst:.2f} [Ref: {orig_txn_id}]"
                 )
                 await WalletBalanceAdjustmentService.execute_wallet_balance_update(db, rev_dto)
 
@@ -516,7 +525,7 @@ class AadhaarEkycWorkflowService:
 
                 raise HTTPException(
                     status_code=400,
-                    detail=f"Aadhaar OTP verification failed: {str(ex)}. Verification fee of ₹{AADHAAR_TOTAL_DEBIT:.2f} (Base ₹{AADHAAR_FEE_BASE:.2f} + GST ₹{AADHAAR_GST_TOTAL:.2f}) has been refunded to your wallet. Ref: {rev_txn_id}"
+                    detail=f"Aadhaar OTP verification failed: {str(ex)}. Verification fee of ₹{refund_total:.2f} has been refunded to your wallet. Ref: {rev_txn_id}"
                 )
             else:
                 if ref_id in _pending_fee_sessions:
@@ -831,6 +840,22 @@ class AadhaarEkycWorkflowService:
         if ref_id in _pending_fee_sessions:
             _pending_fee_sessions[ref_id]["status"] = "VERIFIED_FEE_FINALIZED"
 
+        qr_token_val = None
+        if target_cust:
+            try:
+                from app.application.customer_identity_card_service import CustomerIdentityCardService
+                qr_token_val = await CustomerIdentityCardService.issue_token_for_customer(
+                    db=db,
+                    company_ref_id=1,
+                    tenant_id=target_cust.tenant_id,
+                    customer_id=target_cust.public_id,
+                    mobile_number=target_cust.mobile_number,
+                    verified_name=target_cust.full_name or ekyc_profile.get("full_name", "Verified Customer"),
+                    verification_method="AADHAAR",
+                )
+            except Exception as qr_err:
+                logger.warning(f"Customer QR token notice: {qr_err}")
+
         addr_dict = ekyc_profile.get("address", {}) if isinstance(ekyc_profile.get("address"), dict) else {}
         return {
             "status": "SUCCESS",
@@ -839,6 +864,7 @@ class AadhaarEkycWorkflowService:
             "public_id": c_public_id,
             "id": c_cust_number or c_public_id,
             "customer_number": c_cust_number,
+            "qr_token": qr_token_val,
             "kyc_status": "APPROVED",
             "customer_status": "ACTIVE",
             "ref_id": ref_id,

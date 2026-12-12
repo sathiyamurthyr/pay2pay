@@ -18,22 +18,27 @@ and authorized Super Distributors, Distributors, and Retailers.
 All other companies and roles are strictly rejected with HTTP 403.
 """
 
+import json
+import os
 import re
 import uuid
 import logging
 from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any
-from fastapi import APIRouter, Depends, HTTPException, Query, status, Request
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status, Request
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select, or_, and_, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.application.dependencies import (
-    get_current_token_payload, get_optional_token_payload, get_current_tenant_id
+    get_current_token_payload, get_optional_token_payload, get_current_tenant_id, get_optional_current_user
 )
+from app.application.menu_favorite_service import MenuFavoriteService
 from app.infrastructure.db.unisus_pay_models import (
     UnisusPayQrCodeModel, UnisusPayPaymentRequestModel, UnisusPayConfigModel,
+    UnisusQrReceiptSubmissionModel,
     SATHUS_COMPANY_ID, SATHUS_COMPANY_REF_ID, DEFAULT_TENANT_ID
 )
 from app.infrastructure.db.models import (
@@ -42,6 +47,7 @@ from app.infrastructure.db.models import (
 )
 from app.infrastructure.db.topup_request_model import TopupRequestModel
 from app.application.unisus_pay_service import unisus_pay_service
+from app.application.qr_receipt_ocr_service import qr_receipt_ocr_service, NOT_DETECTED
 
 logger = logging.getLogger("unisus_pay_router")
 
@@ -60,142 +66,60 @@ class UnisusPaymentRequestSubmit(BaseModel):
     note: Optional[str] = Field(None, max_length=500, description="Optional payment remark / note")
 
 
+class UnisusMdrConfigRequest(BaseModel):
+    mdr_percent: float = Field(0.0, ge=0, le=100)
+    fixed_charge: float = Field(0.0, ge=0)
+    gst_percent: float = Field(18.0, ge=0, le=100)
+    is_enabled: bool = True
+
+
 # ==============================================================================
-# SATHUS COMPANY & ROLE SECURITY GUARD
+# NEAR4YOU COMPANY & ROLE SECURITY GUARD (STRICTLY company_ref_id == 1)
 # ==============================================================================
 
 async def verify_sathus_network_member(
     request: Request,
     payload: dict = Depends(get_current_token_payload),
+    current_user: Optional[Any] = Depends(get_optional_current_user),
     db: AsyncSession = Depends(get_db)
 ) -> Dict[str, Any]:
     """
     Authoritative Governance Guard:
-    Ensures that the calling user strictly belongs to SATHUS Company (Company Ref #2)
-    AND holds the role of Super Distributor, Distributor, or Retailer (or Admin).
-    Non-Sathus companies are immediately rejected with 403 Forbidden.
+    Ensures the authenticated caller (Retailer, Distributor, SD, or Admin)
+    strictly belongs to Near4You Company (company_ref_id == 1).
+    All other companies (including other company admins) are rejected with HTTP 403.
     """
-    if not payload:
+    identity = await MenuFavoriteService.resolve_authenticated_identity(
+        db=db, request=request, token_payload=payload, current_user=current_user
+    )
+    if int(identity.company_ref_id) != SATHUS_COMPANY_REF_ID:
+        logger.warning(f"[UnisusPayGuard] Blocked non-Near4You company_ref_id={identity.company_ref_id}")
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication credentials were not provided."
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access Denied: UnisusPay QR Payin is exclusively enabled for Near4You."
         )
 
-    roles = [str(r).upper() for r in (payload.get("roles") or [])]
-    user_type = str(payload.get("user_type") or "").upper()
-    jwt_sub = str(payload.get("sub") or "")
-
-    # Admin bypass for governance & audit
-    is_admin = any(r in ("ADMIN", "SUPER_ADMIN", "PLATFORM_ADMIN", "COMPANY_ADMIN") for r in roles)
-
-    # 1. Inspect Company Identity from JWT claims
-    company_ref_id = payload.get("company_ref_id")
-    company_id_str = payload.get("company_id")
-    company_name = str(payload.get("company_name") or "")
-
-    # Resolve company from DB if needed
-    is_sathus_company = False
-    if company_ref_id is not None and int(company_ref_id) == SATHUS_COMPANY_REF_ID:
-        is_sathus_company = True
-    elif company_id_str and str(company_id_str).lower() == str(SATHUS_COMPANY_ID).lower():
-        is_sathus_company = True
-    elif "SATHUS" in company_name.upper():
-        is_sathus_company = True
-
-    # 2. Check Entity in Database to confirm company & role
-    caller_entity = None
-    caller_role = None
-    caller_user_id = None
-    caller_code = None
-
+    sub_uuid = None
     try:
-        sub_uuid = uuid.UUID(jwt_sub) if jwt_sub else None
+        sub_uuid = uuid.UUID(str(payload.get("sub") or ""))
     except Exception:
-        sub_uuid = None
+        pass
 
-    # Check Retailer
-    if not caller_entity and sub_uuid:
-        r_stmt = select(RetailerModel).where(
-            RetailerModel.public_id == sub_uuid,
-            RetailerModel.is_deleted == False
+    caller_role = "ADMIN" if identity.is_admin else (
+        "DISTRIBUTOR" if identity.user_type_ref_id == 3 else (
+            "SUPER_DISTRIBUTOR" if identity.user_type_ref_id == 4 else "RETAILER"
         )
-        r_res = await db.execute(r_stmt)
-        ret = r_res.scalars().first()
-        if ret:
-            caller_entity = ret
-            caller_role = "RETAILER"
-            caller_user_id = ret.public_id
-            caller_code = ret.retailer_code
-            if getattr(ret, "company_ref_id", None) == SATHUS_COMPANY_REF_ID or getattr(ret, "company_id", None) == SATHUS_COMPANY_ID:
-                is_sathus_company = True
-
-    # Check Distributor
-    if not caller_entity and sub_uuid:
-        d_stmt = select(DistributorModel).where(
-            DistributorModel.public_id == sub_uuid,
-            DistributorModel.is_deleted == False
-        )
-        d_res = await db.execute(d_stmt)
-        dist = d_res.scalars().first()
-        if dist:
-            caller_entity = dist
-            caller_role = "DISTRIBUTOR"
-            caller_user_id = dist.public_id
-            caller_code = dist.distributor_code
-            if getattr(dist, "company_ref_id", None) == SATHUS_COMPANY_REF_ID or getattr(dist, "company_id", None) == SATHUS_COMPANY_ID:
-                is_sathus_company = True
-
-    # Check Super Distributor
-    if not caller_entity and sub_uuid:
-        sd_stmt = select(SuperDistributorModel).where(
-            SuperDistributorModel.public_id == sub_uuid,
-            SuperDistributorModel.is_deleted == False
-        )
-        sd_res = await db.execute(sd_stmt)
-        sd = sd_res.scalars().first()
-        if sd:
-            caller_entity = sd
-            caller_role = "SUPER_DISTRIBUTOR"
-            caller_user_id = sd.public_id
-            caller_code = sd.super_distributor_code
-            if getattr(sd, "company_ref_id", None) == SATHUS_COMPANY_REF_ID or getattr(sd, "company_id", None) == SATHUS_COMPANY_ID:
-                is_sathus_company = True
-
-    # Fallback role inference
-    if not caller_role:
-        if "RETAILER" in roles or user_type == "RETAILER":
-            caller_role = "RETAILER"
-        elif "DISTRIBUTOR" in roles or user_type == "DISTRIBUTOR":
-            caller_role = "DISTRIBUTOR"
-        elif "SUPER_DISTRIBUTOR" in roles or "SD" in roles or user_type == "SUPER_DISTRIBUTOR":
-            caller_role = "SUPER_DISTRIBUTOR"
-        elif is_admin:
-            caller_role = "ADMIN"
-
-    # Enforce Company Boundary: STRICTLY SATHUS ONLY
-    if not is_sathus_company and not is_admin:
-        logger.warning(f"[UnisusPayGuard] Access blocked for non-Sathus company: {company_name} (ref: {company_ref_id})")
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access Denied: Unisus Pay QR collection is exclusively available for Sathus Company."
-        )
-
-    # Enforce Role Boundary: SD, DIST, RET (or ADMIN)
-    allowed_roles = ("SUPER_DISTRIBUTOR", "SD", "DISTRIBUTOR", "DIST", "RETAILER", "RET", "ADMIN")
-    if caller_role not in allowed_roles:
-        logger.warning(f"[UnisusPayGuard] Access blocked for unauthorized role: {caller_role}")
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access Denied: Unisus Pay QR is available only to Super Distributors, Distributors, and Retailers."
-        )
-
+    )
     return {
-        "user_id": caller_user_id or sub_uuid,
+        "user_id": sub_uuid,
+        "user_ref_id": identity.user_ref_id,
+        "retailer_ref_id": identity.retailer_ref_id,
         "user_type": caller_role,
-        "user_code": caller_code,
+        "user_code": identity.retailer_code or identity.actor_email,
+        "actor_email": identity.actor_email,
         "company_id": SATHUS_COMPANY_ID,
         "company_ref_id": SATHUS_COMPANY_REF_ID,
-        "is_admin": is_admin
+        "is_admin": identity.is_admin,
     }
 
 
@@ -327,7 +251,8 @@ async def submit_payment_request(
             user_type=user_type_code,
             user_code=caller["user_code"],
             topup_request_id=topup_req_id,
-            db=db
+            db=db,
+            retailer_ref_id=caller.get("retailer_ref_id"),
         )
     except Exception as e:
         logger.error(f"[UnisusPay] Payment submission to partner API failed: {e}")
@@ -377,25 +302,249 @@ async def get_unisus_balance(
     }
 
 
-@router.post("/sync-qrs", summary="Force Manual QR Code Sync (Admin Only)")
+@router.get("/admin/qr-sync-status", summary="Get Daily QR Generation Quota Status (Admin Only)")
+async def get_unisus_qr_sync_status(
+    caller: dict = Depends(verify_sathus_network_member),
+    db: AsyncSession = Depends(get_db),
+):
+    if not caller.get("is_admin"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Near4You Admin authorization required.")
+    return {
+        "code": 200,
+        "success": True,
+        "sync_status": await unisus_pay_service.get_qr_sync_status(db),
+    }
+
+
+@router.post("/sync-qrs", summary="Force Manual QR Code Sync (Admin Only, Max 3/day)")
 async def sync_unisus_qrs(
     caller: dict = Depends(verify_sathus_network_member),
     db: AsyncSession = Depends(get_db)
 ):
     """
-    Manually triggers /api/apiclient/qr-code to sync all collection QRs.
-    Use in case QR webhook callback was not received.
+    Manually triggers /api/apiclient/qr-code to sync all collection QRs (max 3 calls/day).
+    Stored QRs are then served from local DB to Near4You retailers.
     """
     if not caller.get("is_admin"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin authorization required.")
 
-    qrs = await unisus_pay_service.fetch_and_sync_qr_codes(db=db)
+    try:
+        qrs = await unisus_pay_service.fetch_and_sync_qr_codes(db=db)
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(ve))
+    except RuntimeError as re:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(re))
+
+    sync_status = await unisus_pay_service.get_qr_sync_status(db)
     return {
         "code": 200,
         "success": True,
         "count": len(qrs),
         "data": qrs,
+        "sync_status": sync_status,
         "msg": "QR codes synchronized and updated successfully."
+    }
+
+
+@router.get("/mdr-preview", summary="Preview Near4You QR Payin MDR & Net Settlement")
+async def preview_unisus_mdr(
+    amount: float = Query(..., gt=0),
+    caller: dict = Depends(verify_sathus_network_member),
+    db: AsyncSession = Depends(get_db),
+):
+    calc = await unisus_pay_service.calculate_mdr(db, amount)
+    return {"code": 200, "success": True, **calc}
+
+
+@router.get("/admin/mdr-config", summary="Get Near4You QR Payin MDR Configuration (Admin Only)")
+async def get_unisus_mdr_config(
+    caller: dict = Depends(verify_sathus_network_member),
+    db: AsyncSession = Depends(get_db),
+):
+    if not caller.get("is_admin"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Near4You Admin authorization required.")
+    cfg = await unisus_pay_service.get_mdr_config(db)
+    return {
+        "code": 200,
+        "success": True,
+        "config": {
+            "id": cfg.id,
+            "company_ref_id": cfg.company_ref_id,
+            "mdr_percent": float(cfg.mdr_percent),
+            "fixed_charge": float(cfg.fixed_charge),
+            "gst_percent": float(cfg.gst_percent),
+            "is_enabled": cfg.is_enabled,
+            "updated_by": cfg.updated_by,
+            "updated_date": cfg.updated_date.isoformat() if cfg.updated_date else None,
+        }
+        if cfg
+        else {
+            "company_ref_id": SATHUS_COMPANY_REF_ID,
+            "mdr_percent": 0.0,
+            "fixed_charge": 0.0,
+            "gst_percent": 18.0,
+            "is_enabled": False,
+        },
+    }
+
+
+@router.post("/admin/mdr-config", summary="Save Near4You QR Payin MDR Configuration (Admin Only)")
+async def save_unisus_mdr_config(
+    req: UnisusMdrConfigRequest,
+    caller: dict = Depends(verify_sathus_network_member),
+    db: AsyncSession = Depends(get_db),
+):
+    if not caller.get("is_admin"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Near4You Admin authorization required.")
+    cfg = await unisus_pay_service.save_mdr_config(
+        db=db,
+        mdr_percent=req.mdr_percent,
+        fixed_charge=req.fixed_charge,
+        gst_percent=req.gst_percent,
+        is_enabled=req.is_enabled,
+        actor_email=caller.get("actor_email") or "NEAR4YOU_ADMIN",
+    )
+    return {"code": 200, "success": True, "config": cfg, "msg": "Near4You QR Payin MDR configuration saved."}
+
+
+@router.get("/admin/transactions", summary="Near4You Admin QR Payin Transactions & API Logs")
+async def list_near4you_admin_transactions(
+    status_filter: Optional[str] = Query(None, alias="status"),
+    retailer: Optional[str] = Query(None),
+    reference_no: Optional[str] = Query(None),
+    date_from: Optional[str] = Query(None),
+    date_to: Optional[str] = Query(None),
+    limit: int = Query(100, ge=1, le=500),
+    caller: dict = Depends(verify_sathus_network_member),
+    db: AsyncSession = Depends(get_db),
+):
+    if not caller.get("is_admin"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Near4You Admin authorization required.")
+    await unisus_pay_service.ensure_tables(db)
+    stmt = select(UnisusPayPaymentRequestModel).where(
+        UnisusPayPaymentRequestModel.company_ref_id == SATHUS_COMPANY_REF_ID
+    )
+    if status_filter and status_filter.upper() != "ALL":
+        stmt = stmt.where(UnisusPayPaymentRequestModel.status == status_filter.upper())
+    if retailer:
+        q = f"%{retailer.strip()}%"
+        stmt = stmt.where(UnisusPayPaymentRequestModel.user_code.ilike(q))
+    if reference_no:
+        q = f"%{reference_no.strip()}%"
+        stmt = stmt.where(
+            or_(
+                UnisusPayPaymentRequestModel.reference_no.ilike(q),
+                UnisusPayPaymentRequestModel.topup_request_id.ilike(q),
+                UnisusPayPaymentRequestModel.unisus_payment_request_id.ilike(q),
+            )
+        )
+    if date_from:
+        stmt = stmt.where(UnisusPayPaymentRequestModel.created_date >= datetime.fromisoformat(f"{date_from}T00:00:00+00:00"))
+    if date_to:
+        stmt = stmt.where(UnisusPayPaymentRequestModel.created_date <= datetime.fromisoformat(f"{date_to}T23:59:59+00:00"))
+
+    rows = (await db.execute(stmt.order_by(desc(UnisusPayPaymentRequestModel.created_date)).limit(limit))).scalars().all()
+    ret_map: Dict[str, str] = {}
+    ret_rows = (
+        await db.execute(select(RetailerModel).where(RetailerModel.company_ref_id == SATHUS_COMPANY_REF_ID))
+    ).scalars().all()
+    for r in ret_rows:
+        ret_map[str(r.public_id)] = r.store_name or r.owner_name or r.retailer_code or ""
+
+    return {
+        "code": 200,
+        "success": True,
+        "company": "Near4You (SATHUS TECHNOLOGY PRIVATE LIMITED)",
+        "count": len(rows),
+        "items": [
+            {
+                "id": str(i.public_id),
+                "topup_request_id": i.topup_request_id,
+                "unisus_payment_request_id": i.unisus_payment_request_id,
+                "reference_no": i.reference_no,
+                "qr_id": i.qr_id,
+                "retailer_name": ret_map.get(str(i.user_id), i.user_code or "Retailer"),
+                "retailer_code": i.user_code,
+                "retailer_ref_id": i.retailer_ref_id,
+                "amount": float(i.amount),
+                "mdr_percent": float(getattr(i, "mdr_percent", 0) or 0),
+                "mdr_fixed": float(getattr(i, "mdr_fixed", 0) or 0),
+                "mdr_amount": float(getattr(i, "mdr_amount", 0) or 0),
+                "gst_percent": float(getattr(i, "gst_percent", 0) or 0),
+                "gst_amount": float(getattr(i, "gst_amount", 0) or 0),
+                "total_charges": float(getattr(i, "total_charges", 0) or 0),
+                "net_amount": float(getattr(i, "net_amount", 0) or i.amount),
+                "status": i.status,
+                "admin_remark": i.admin_remark,
+                "raw_response": i.raw_response,
+                "raw_callback": i.raw_callback,
+                "created_date": i.created_date.isoformat() if i.created_date else None,
+                "callback_received_at": i.callback_received_at.isoformat() if i.callback_received_at else None,
+            }
+            for i in rows
+        ],
+    }
+
+
+@router.get("/admin/transactions/{tx_id}/statement", summary="Near4You Admin MDR Statement / Slip")
+async def get_near4you_mdr_statement(
+    tx_id: str,
+    caller: dict = Depends(verify_sathus_network_member),
+    db: AsyncSession = Depends(get_db),
+):
+    if not caller.get("is_admin"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Near4You Admin authorization required.")
+    await unisus_pay_service.ensure_tables(db)
+    try:
+        tx_uuid = uuid.UUID(tx_id)
+        cond = UnisusPayPaymentRequestModel.public_id == tx_uuid
+    except Exception:
+        cond = or_(
+            UnisusPayPaymentRequestModel.topup_request_id == tx_id,
+            UnisusPayPaymentRequestModel.reference_no == tx_id,
+        )
+    row = (
+        await db.execute(
+            select(UnisusPayPaymentRequestModel).where(
+                cond,
+                UnisusPayPaymentRequestModel.company_ref_id == SATHUS_COMPANY_REF_ID,
+            )
+        )
+    ).scalars().first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Transaction not found for Near4You.")
+
+    comp = (
+        await db.execute(select(CompanyModel).where(CompanyModel.company_ref_id == SATHUS_COMPANY_REF_ID))
+    ).scalars().first()
+    ret = (
+        await db.execute(select(RetailerModel).where(RetailerModel.public_id == row.user_id))
+    ).scalars().first() if row.user_id else None
+
+    return {
+        "code": 200,
+        "success": True,
+        "statement": {
+            "company_name": comp.company_name if comp else "SATHUS TECHNOLOGY PRIVATE LIMITED",
+            "display_name": comp.display_name if comp else "Near4You",
+            "company_gst": getattr(comp, "gst_number", None),
+            "retailer_name": (ret.store_name or ret.owner_name) if ret else (row.user_code or "Retailer"),
+            "retailer_code": row.user_code,
+            "retailer_ref_id": row.retailer_ref_id,
+            "transaction_reference": row.topup_request_id,
+            "utr_reference": row.reference_no,
+            "partner_request_id": row.unisus_payment_request_id,
+            "gross_amount": float(row.amount),
+            "mdr_percent": float(getattr(row, "mdr_percent", 0) or 0),
+            "mdr_fixed": float(getattr(row, "mdr_fixed", 0) or 0),
+            "mdr_amount": float(getattr(row, "mdr_amount", 0) or 0),
+            "gst_percent": float(getattr(row, "gst_percent", 0) or 0),
+            "gst_amount": float(getattr(row, "gst_amount", 0) or 0),
+            "total_charges": float(getattr(row, "total_charges", 0) or 0),
+            "net_settlement_amount": float(getattr(row, "net_amount", 0) or row.amount),
+            "status": row.status,
+            "transaction_date": row.created_date.isoformat() if row.created_date else None,
+        },
     }
 
 
@@ -407,8 +556,9 @@ async def list_unisus_payment_requests(
     db: AsyncSession = Depends(get_db)
 ):
     """Lists submitted Unisus Pay payment requests."""
+    await unisus_pay_service.ensure_tables(db)
     stmt = select(UnisusPayPaymentRequestModel).where(
-        UnisusPayPaymentRequestModel.company_id == SATHUS_COMPANY_ID
+        UnisusPayPaymentRequestModel.company_ref_id == SATHUS_COMPANY_REF_ID
     )
 
     if not caller.get("is_admin"):
@@ -433,6 +583,10 @@ async def list_unisus_payment_requests(
                 "reference_no": i.reference_no,
                 "qr_id": i.qr_id,
                 "amount": float(i.amount),
+                "mdr_percent": float(getattr(i, "mdr_percent", 0) or 0),
+                "mdr_amount": float(getattr(i, "mdr_amount", 0) or 0),
+                "gst_amount": float(getattr(i, "gst_amount", 0) or 0),
+                "net_amount": float(getattr(i, "net_amount", 0) or i.amount),
                 "status": i.status,
                 "user_type": i.user_type,
                 "user_code": i.user_code,
@@ -442,4 +596,400 @@ async def list_unisus_payment_requests(
             }
             for i in items
         ]
+    }
+
+
+# ==============================================================================
+# 8. NEAR4YOU QR PAYMENT RECEIPT UPLOAD + OCR EXTRACTION & VERIFICATION
+# ==============================================================================
+
+class ReceiptVerifyRequest(BaseModel):
+    action: str = Field(..., pattern="^(VERIFIED|REJECTED)$")
+    admin_remarks: Optional[str] = Field(None, max_length=1000)
+    link_unisus_reference_no: Optional[str] = Field(None, max_length=100)
+
+
+def _serialize_receipt_submission(row: UnisusQrReceiptSubmissionModel, retailer_name: Optional[str] = None) -> Dict[str, Any]:
+    return {
+        "id": row.id,
+        "public_id": str(row.public_id),
+        "submission_ref": row.submission_ref,
+        "company_ref_id": row.company_ref_id,
+        "retailer_id": str(row.retailer_id),
+        "retailer_ref_id": row.retailer_ref_id,
+        "retailer_code": row.retailer_code,
+        "retailer_name": retailer_name or row.retailer_code or "Retailer",
+        "receipt_filename": row.receipt_filename,
+        "receipt_mime_type": row.receipt_mime_type,
+        "receipt_size_bytes": row.receipt_size_bytes,
+        "ocr_extracted_data": row.ocr_extracted_data,
+        "ocr_confidence_scores": row.ocr_confidence_scores,
+        "retailer_confirmed_data": row.retailer_confirmed_data,
+        "api_verified_data": row.api_verified_data,
+        "confirmed_transaction_id": row.confirmed_transaction_id,
+        "confirmed_utr_number": row.confirmed_utr_number,
+        "confirmed_amount": float(row.confirmed_amount) if row.confirmed_amount is not None else None,
+        "confirmed_upi_id": row.confirmed_upi_id,
+        "confirmed_payment_date": row.confirmed_payment_date,
+        "confirmed_payment_time": row.confirmed_payment_time,
+        "verification_status": row.verification_status,
+        "admin_remarks": row.admin_remarks,
+        "verified_by": row.verified_by,
+        "verified_at": row.verified_at.isoformat() if row.verified_at else None,
+        "created_date": row.created_date.isoformat() if row.created_date else None,
+        "updated_date": row.updated_date.isoformat() if row.updated_date else None,
+    }
+
+
+@router.post("/receipts/ocr-extract", summary="Upload Receipt and Run OCR Extraction (Near4You Only)")
+async def ocr_extract_receipt(
+    file: UploadFile = File(...),
+    caller: dict = Depends(verify_sathus_network_member),
+):
+    raw_bytes = await file.read()
+    try:
+        ext, mime = qr_receipt_ocr_service.validate_upload(
+            filename=file.filename or "receipt",
+            content_type=file.content_type,
+            raw_bytes=raw_bytes,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(ve))
+
+    extracted = qr_receipt_ocr_service.extract_receipt_data(raw_bytes=raw_bytes, ext=ext)
+    return {
+        "code": 200,
+        "success": True,
+        "filename": file.filename or f"receipt{ext}",
+        "mime_type": mime,
+        "size_bytes": len(raw_bytes),
+        **extracted,
+    }
+
+
+@router.post("/receipts/submit", summary="Submit Confirmed Receipt with Separate OCR & Confirmed Records (Near4You Only)")
+async def submit_receipt_with_ocr(
+    file: UploadFile = File(...),
+    ocr_data_json: str = Form(...),
+    confidence_scores_json: str = Form(...),
+    confirmed_data_json: str = Form(...),
+    caller: dict = Depends(verify_sathus_network_member),
+    db: AsyncSession = Depends(get_db),
+):
+    await unisus_pay_service.ensure_tables(db)
+    raw_bytes = await file.read()
+    try:
+        ext, mime = qr_receipt_ocr_service.validate_upload(
+            filename=file.filename or "receipt",
+            content_type=file.content_type,
+            raw_bytes=raw_bytes,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(ve))
+
+    try:
+        ocr_data = json.loads(ocr_data_json) if ocr_data_json else {}
+        confidence_scores = json.loads(confidence_scores_json) if confidence_scores_json else {}
+        confirmed_data = json.loads(confirmed_data_json) if confirmed_data_json else {}
+    except Exception:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid JSON payload in receipt submission.")
+
+    def _clean_field(val: Any) -> Optional[str]:
+        s = str(val or "").strip()
+        if not s or s.lower() == NOT_DETECTED.lower():
+            return None
+        return s
+
+    utr = _clean_field(confirmed_data.get("utr_number"))
+    tx_id = _clean_field(confirmed_data.get("transaction_id"))
+    amt_str = _clean_field(confirmed_data.get("amount"))
+    if not utr and not tx_id:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Either UTR Number or Transaction ID must be provided and confirmed.",
+        )
+
+    confirmed_amount: Optional[float] = None
+    if amt_str:
+        try:
+            confirmed_amount = float(amt_str.replace(",", "").replace("₹", "").strip())
+            if confirmed_amount <= 0:
+                raise ValueError()
+        except ValueError:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Confirmed amount must be a positive number.")
+    else:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Confirmed payment amount is required.")
+
+    # Duplicate check across non-rejected receipt submissions (UTR or Transaction ID)
+    dup_filters = []
+    if utr:
+        dup_filters.append(UnisusQrReceiptSubmissionModel.confirmed_utr_number == utr)
+    if tx_id:
+        dup_filters.append(UnisusQrReceiptSubmissionModel.confirmed_transaction_id == tx_id)
+
+    if dup_filters:
+        existing_dup = (
+            await db.execute(
+                select(UnisusQrReceiptSubmissionModel).where(
+                    UnisusQrReceiptSubmissionModel.company_ref_id == SATHUS_COMPANY_REF_ID,
+                    UnisusQrReceiptSubmissionModel.verification_status.in_(("PENDING_VERIFICATION", "VERIFIED")),
+                    or_(*dup_filters),
+                )
+            )
+        ).scalars().first()
+        if existing_dup:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Duplicate transaction detected (matches existing submission {existing_dup.submission_ref}).",
+            )
+
+    storage_path = qr_receipt_ocr_service.save_receipt_file(raw_bytes=raw_bytes, ext=ext)
+    submission_ref = f"N4Y-RCP-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{uuid.uuid4().hex[:8].upper()}"
+
+    row = UnisusQrReceiptSubmissionModel(
+        submission_ref=submission_ref,
+        tenant_id=DEFAULT_TENANT_ID,
+        company_id=SATHUS_COMPANY_ID,
+        company_ref_id=SATHUS_COMPANY_REF_ID,
+        retailer_id=caller["user_id"],
+        retailer_ref_id=caller.get("retailer_ref_id"),
+        retailer_code=caller.get("user_code"),
+        receipt_filename=file.filename or f"receipt{ext}",
+        receipt_mime_type=mime,
+        receipt_size_bytes=len(raw_bytes),
+        receipt_storage_path=storage_path,
+        ocr_extracted_data=ocr_data,
+        ocr_confidence_scores=confidence_scores,
+        retailer_confirmed_data=confirmed_data,
+        api_verified_data=None,
+        confirmed_transaction_id=tx_id,
+        confirmed_utr_number=utr,
+        confirmed_amount=confirmed_amount,
+        confirmed_upi_id=_clean_field(confirmed_data.get("upi_id")),
+        confirmed_payment_date=_clean_field(confirmed_data.get("payment_date")),
+        confirmed_payment_time=_clean_field(confirmed_data.get("payment_time")),
+        verification_status="PENDING_VERIFICATION",
+    )
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+
+    return {
+        "code": 200,
+        "success": True,
+        "submission": _serialize_receipt_submission(row),
+        "msg": "Receipt submitted for verification. Status: Pending Verification.",
+    }
+
+
+@router.get("/receipts", summary="List Own QR Receipt Submissions (Near4You Retailer)")
+async def list_retailer_receipts(
+    status_filter: Optional[str] = Query(None, alias="status"),
+    caller: dict = Depends(verify_sathus_network_member),
+    db: AsyncSession = Depends(get_db),
+):
+    await unisus_pay_service.ensure_tables(db)
+    stmt = select(UnisusQrReceiptSubmissionModel).where(
+        UnisusQrReceiptSubmissionModel.company_ref_id == SATHUS_COMPANY_REF_ID,
+        UnisusQrReceiptSubmissionModel.retailer_id == caller["user_id"],
+    )
+    if status_filter and status_filter.upper() != "ALL":
+        stmt = stmt.where(UnisusQrReceiptSubmissionModel.verification_status == status_filter.upper())
+
+    rows = (await db.execute(stmt.order_by(desc(UnisusQrReceiptSubmissionModel.created_date)).limit(100))).scalars().all()
+    return {
+        "code": 200,
+        "success": True,
+        "count": len(rows),
+        "items": [_serialize_receipt_submission(r) for r in rows],
+    }
+
+
+@router.get("/receipts/{submission_ref}/file", summary="Securely Stream Uploaded Receipt File (Near4You Authorized Only)")
+async def get_receipt_file(
+    submission_ref: str,
+    caller: dict = Depends(verify_sathus_network_member),
+    db: AsyncSession = Depends(get_db),
+):
+    await unisus_pay_service.ensure_tables(db)
+    row = (
+        await db.execute(
+            select(UnisusQrReceiptSubmissionModel).where(
+                UnisusQrReceiptSubmissionModel.submission_ref == submission_ref,
+                UnisusQrReceiptSubmissionModel.company_ref_id == SATHUS_COMPANY_REF_ID,
+            )
+        )
+    ).scalars().first()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Receipt submission not found.")
+
+    if not caller.get("is_admin") and str(row.retailer_id) != str(caller["user_id"]):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to access this receipt file.")
+
+    if not os.path.isfile(row.receipt_storage_path):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Stored receipt file not found on server.")
+
+    return FileResponse(
+        path=row.receipt_storage_path,
+        media_type=row.receipt_mime_type,
+        filename=row.receipt_filename,
+        content_disposition_type="inline",
+    )
+
+
+@router.get("/receipts/{submission_ref}/preview", summary="Get Base64 Data URL Preview for Receipt (Near4You Authorized Only)")
+async def get_receipt_preview(
+    submission_ref: str,
+    caller: dict = Depends(verify_sathus_network_member),
+    db: AsyncSession = Depends(get_db),
+):
+    import base64
+
+    await unisus_pay_service.ensure_tables(db)
+    row = (
+        await db.execute(
+            select(UnisusQrReceiptSubmissionModel).where(
+                UnisusQrReceiptSubmissionModel.submission_ref == submission_ref,
+                UnisusQrReceiptSubmissionModel.company_ref_id == SATHUS_COMPANY_REF_ID,
+            )
+        )
+    ).scalars().first()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Receipt submission not found.")
+
+    if not caller.get("is_admin") and str(row.retailer_id) != str(caller["user_id"]):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to access this receipt file.")
+
+    if not os.path.isfile(row.receipt_storage_path):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Stored receipt file not found on server.")
+
+    with open(row.receipt_storage_path, "rb") as fh:
+        b64 = base64.b64encode(fh.read()).decode("ascii")
+
+    return {
+        "code": 200,
+        "success": True,
+        "filename": row.receipt_filename,
+        "mime_type": row.receipt_mime_type,
+        "data_url": f"data:{row.receipt_mime_type};base64,{b64}",
+    }
+
+
+@router.get("/admin/receipts", summary="List & Filter Near4You Retailer Receipt Submissions (Near4You Admin Only)")
+async def admin_list_receipts(
+    search: Optional[str] = Query(None),
+    status_filter: Optional[str] = Query(None, alias="status"),
+    date_from: Optional[str] = Query(None),
+    date_to: Optional[str] = Query(None),
+    min_amount: Optional[float] = Query(None),
+    max_amount: Optional[float] = Query(None),
+    limit: int = Query(100, ge=1, le=500),
+    caller: dict = Depends(verify_sathus_network_member),
+    db: AsyncSession = Depends(get_db),
+):
+    if not caller.get("is_admin"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Near4You Admin authorization required.")
+    await unisus_pay_service.ensure_tables(db)
+
+    stmt = select(UnisusQrReceiptSubmissionModel).where(
+        UnisusQrReceiptSubmissionModel.company_ref_id == SATHUS_COMPANY_REF_ID
+    )
+    if status_filter and status_filter.upper() != "ALL":
+        stmt = stmt.where(UnisusQrReceiptSubmissionModel.verification_status == status_filter.upper())
+    if search and search.strip():
+        q = f"%{search.strip()}%"
+        stmt = stmt.where(
+            or_(
+                UnisusQrReceiptSubmissionModel.confirmed_utr_number.ilike(q),
+                UnisusQrReceiptSubmissionModel.confirmed_transaction_id.ilike(q),
+                UnisusQrReceiptSubmissionModel.submission_ref.ilike(q),
+                UnisusQrReceiptSubmissionModel.retailer_code.ilike(q),
+            )
+        )
+    if date_from:
+        stmt = stmt.where(UnisusQrReceiptSubmissionModel.created_date >= datetime.fromisoformat(f"{date_from}T00:00:00+00:00"))
+    if date_to:
+        stmt = stmt.where(UnisusQrReceiptSubmissionModel.created_date <= datetime.fromisoformat(f"{date_to}T23:59:59+00:00"))
+    if min_amount is not None:
+        stmt = stmt.where(UnisusQrReceiptSubmissionModel.confirmed_amount >= min_amount)
+    if max_amount is not None:
+        stmt = stmt.where(UnisusQrReceiptSubmissionModel.confirmed_amount <= max_amount)
+
+    rows = (await db.execute(stmt.order_by(desc(UnisusQrReceiptSubmissionModel.created_date)).limit(limit))).scalars().all()
+    ret_map: Dict[str, str] = {}
+    ret_rows = (
+        await db.execute(select(RetailerModel).where(RetailerModel.company_ref_id == SATHUS_COMPANY_REF_ID))
+    ).scalars().all()
+    for r in ret_rows:
+        ret_map[str(r.public_id)] = r.store_name or r.owner_name or r.retailer_code or ""
+
+    return {
+        "code": 200,
+        "success": True,
+        "count": len(rows),
+        "items": [_serialize_receipt_submission(row, ret_map.get(str(row.retailer_id))) for row in rows],
+    }
+
+
+@router.post("/admin/receipts/{submission_ref}/verify", summary="Verify or Reject Retailer Receipt Submission (Near4You Admin Only)")
+async def admin_verify_receipt(
+    submission_ref: str,
+    req: ReceiptVerifyRequest,
+    caller: dict = Depends(verify_sathus_network_member),
+    db: AsyncSession = Depends(get_db),
+):
+    if not caller.get("is_admin"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Near4You Admin authorization required.")
+    await unisus_pay_service.ensure_tables(db)
+
+    row = (
+        await db.execute(
+            select(UnisusQrReceiptSubmissionModel).where(
+                UnisusQrReceiptSubmissionModel.submission_ref == submission_ref,
+                UnisusQrReceiptSubmissionModel.company_ref_id == SATHUS_COMPANY_REF_ID,
+            )
+        )
+    ).scalars().first()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Receipt submission not found.")
+
+    if req.action == "REJECTED" and not (req.admin_remarks and req.admin_remarks.strip()):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Rejection remarks are required.")
+
+    api_verified_payload: Optional[Dict[str, Any]] = row.api_verified_data
+    ref_lookup = (req.link_unisus_reference_no or row.confirmed_utr_number or row.confirmed_transaction_id or "").strip()
+    if ref_lookup:
+        matched_pr = (
+            await db.execute(
+                select(UnisusPayPaymentRequestModel).where(
+                    UnisusPayPaymentRequestModel.company_ref_id == SATHUS_COMPANY_REF_ID,
+                    UnisusPayPaymentRequestModel.reference_no == ref_lookup,
+                )
+            )
+        ).scalars().first()
+        if matched_pr:
+            api_verified_payload = {
+                "source": "UNISUSPAY_PAYMENT_REQUEST",
+                "reference_no": matched_pr.reference_no,
+                "unisus_payment_request_id": matched_pr.unisus_payment_request_id,
+                "partner_status": matched_pr.status,
+                "amount": float(matched_pr.amount),
+                "net_amount": float(matched_pr.net_amount),
+                "callback_received_at": matched_pr.callback_received_at.isoformat() if matched_pr.callback_received_at else None,
+            }
+
+    row.verification_status = req.action
+    row.admin_remarks = req.admin_remarks.strip() if req.admin_remarks else None
+    row.verified_by = caller.get("actor_email") or "Near4You Admin"
+    row.verified_at = datetime.now(timezone.utc)
+    if api_verified_payload is not None:
+        row.api_verified_data = api_verified_payload
+
+    await db.commit()
+    await db.refresh(row)
+    return {
+        "code": 200,
+        "success": True,
+        "submission": _serialize_receipt_submission(row),
+        "msg": f"Receipt submission marked as {req.action}.",
     }

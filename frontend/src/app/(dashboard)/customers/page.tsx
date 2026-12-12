@@ -339,7 +339,8 @@ function CustomersContent() {
           initial={{ opacity: 0, y: -10 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.25 }}
-          className="w-full h-[110px] rounded-[24px] bg-gradient-to-r from-[#243B7D] to-[#2E3E8C] text-white px-5 sm:px-7 flex items-center justify-between shadow-lg relative overflow-hidden shrink-0 border border-blue-900/50"
+          className="w-full min-h-[110px] rounded-2xl text-white px-5 sm:px-7 py-4 flex items-center justify-between shadow-sm relative overflow-hidden shrink-0 border border-[var(--company-border)]"
+          style={{ background: "var(--brand-gradient)" }}
         >
           {/* Subtle Background Accent Pattern */}
           <div className="absolute -right-8 -bottom-8 w-44 h-44 rounded-full bg-white/5 pointer-events-none blur-xl" />
@@ -386,7 +387,7 @@ function CustomersContent() {
                 onChange={(e) => setSearchTerm(e.target.value)}
                 placeholder="Search by Customer Name, Mobile Number, Customer ID, Aadhaar Number..."
                 aria-label="Search customer directory"
-                className="w-full h-full pl-12 pr-10 rounded-2xl bg-white dark:bg-[#FAF8F9] border border-slate-200 dark:border-[#E8E2E5] text-sm font-semibold text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 shadow-xs focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20 focus:outline-none transition-all"
+                className="w-full h-full pl-12 pr-10 rounded-2xl bg-[var(--input-background)] border border-[var(--input-border)] text-sm font-semibold text-[var(--input-text)] placeholder:text-[var(--input-placeholder)] shadow-xs focus:border-[var(--input-focus-border)] focus:ring-2 focus:ring-[var(--company-primary)]/20 focus:outline-none transition-all"
               />
               {searchTerm && (
                 <button
@@ -404,9 +405,9 @@ function CustomersContent() {
               onClick={() => setShowQrModal(true)}
               aria-label="Scan Customer QR or Aadhaar"
               title="Scan QR Code"
-              className="h-[52px] px-4 rounded-2xl bg-white dark:bg-[#FAF8F9] border border-slate-200 dark:border-[#E8E2E5] text-slate-700 dark:text-[#292329] hover:bg-slate-100 dark:hover:bg-[#F5F2F4] shadow-xs flex items-center justify-center gap-2 font-bold text-xs shrink-0 transition-colors focus:ring-2 focus:ring-blue-600 focus:outline-none min-h-[44px]"
+              className="h-[52px] px-4 rounded-2xl bg-[var(--surface-background)] border border-[var(--company-border)] text-[var(--company-text)] hover:bg-[var(--app-background)] shadow-xs flex items-center justify-center gap-2 font-bold text-xs shrink-0 transition-colors focus:ring-2 focus:ring-[var(--company-primary)]/30 focus:outline-none min-h-[44px]"
             >
-              <QrCode className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+              <QrCode className="w-5 h-5 text-[var(--company-primary)]" />
               <span className="hidden sm:inline">QR Scan</span>
             </button>
           </div>

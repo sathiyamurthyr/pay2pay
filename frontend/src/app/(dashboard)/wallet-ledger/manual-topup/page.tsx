@@ -289,7 +289,10 @@ function ManualTopupContent() {
     if (typeof window !== "undefined") {
       const storedLedger = localStorage.getItem("pay2pay_topup_ledger");
       if (storedLedger) {
-        try { setTopupLedger(JSON.parse(storedLedger)); } catch (e) {}
+        try {
+          const parsedL = JSON.parse(storedLedger);
+          if (Array.isArray(parsedL)) setTopupLedger(parsedL);
+        } catch (e) {}
       }
       const storedPerType = localStorage.getItem("pay2pay_frozen_wallets_per_type");
       const storedGlobal = localStorage.getItem("pay2pay_frozen_wallets");
@@ -297,17 +300,21 @@ function ManualTopupContent() {
       if (storedGlobal) {
         try {
           const parsedG = JSON.parse(storedGlobal);
-          Object.keys(parsedG).forEach((code) => {
-            if (parsedG[code]?.isFrozen) {
-              combined[code] = { ALL: { frozen: true, reason: parsedG[code].reason } };
-            }
-          });
+          if (parsedG && typeof parsedG === "object") {
+            Object.keys(parsedG).forEach((code) => {
+              if (parsedG[code]?.isFrozen) {
+                combined[code] = { ALL: { frozen: true, reason: parsedG[code].reason } };
+              }
+            });
+          }
         } catch (e) {}
       }
       if (storedPerType) {
         try {
           const parsedP = JSON.parse(storedPerType);
-          combined = { ...combined, ...parsedP };
+          if (parsedP && typeof parsedP === "object") {
+            combined = { ...combined, ...parsedP };
+          }
         } catch (e) {}
       }
       setFrozenWalletsMap(combined);
@@ -350,6 +357,13 @@ function ManualTopupContent() {
     }
     return { isFrozen: false, reason: "", scope: "" };
   }, [selectedEntity, walletType, frozenWalletsMap]);
+
+  const numericAmount = typeof amount === "number" && Number.isFinite(amount) ? amount : Number(amount) || 0;
+  const openingBal = Number(selectedEntity?.currentBal || 0);
+  const estimatedBalance =
+    txnType === "CREDIT"
+      ? Math.round((openingBal + numericAmount) * 100) / 100
+      : Math.max(0, Math.round((openingBal - numericAmount) * 100) / 100);
 
   // Handle Form Submission with Live Database Persistence
   const handleTopupSubmit = async (e: React.FormEvent) => {
@@ -1131,7 +1145,7 @@ Thank you for using ${brand} Portal!`;
                 <div className="flex justify-between items-center py-2 border-b border-[#F1F5F9]">
                   <span className="font-semibold text-[#64748B]">Current Available Balance:</span>
                   <span className="font-mono font-extrabold text-[#0F172A] text-sm">
-                    ₹{selectedEntity.currentBal.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                    ₹{(selectedEntity.currentBal || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                   </span>
                 </div>
 

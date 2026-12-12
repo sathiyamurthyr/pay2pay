@@ -49,6 +49,7 @@ import MarkEmailReadIcon from "@mui/icons-material/MarkEmailRead";
 import { useRetailerStore } from "@/stores/use-retailer-store";
 import { soundSystem } from "@/lib/audio-engine";
 import { useCompanyBranding } from "@/hooks/useCompanyBranding";
+import { notificationSoundService } from "@/services/notification-sound-service";
 
 export interface NotificationItem {
   id: string;
@@ -82,7 +83,7 @@ export default function NotificationsPage() {
 
   // Soundbox State
   const [selectedLang, setSelectedLang] = useState<"hi" | "en" | "ta" | "te">("hi");
-  const [volume, setVolume] = useState<number>(85);
+  const [volume, setVolume] = useState<number>(() => Math.round(notificationSoundService.getVolume() * 100));
   const [speechRate, setSpeechRate] = useState<number>(1.0);
   const [isPlayingTest, setIsPlayingTest] = useState<string | null>(null);
 
@@ -1093,7 +1094,11 @@ export default function NotificationsPage() {
                 </Box>
                 <Slider
                   value={volume}
-                  onChange={(_, val) => setVolume(val as number)}
+                  onChange={(_, val) => {
+                    const num = val as number;
+                    setVolume(num);
+                    notificationSoundService.setVolume(num);
+                  }}
                   min={10}
                   max={100}
                   sx={{

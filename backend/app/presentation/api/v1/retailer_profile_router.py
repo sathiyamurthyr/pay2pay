@@ -2351,6 +2351,7 @@ async def change_mpin(
         cdata = dict(draft.draft_data or {})
         cdata.pop("mpin", None)
         cdata["mpin_hash"] = new_argon_hash
+        cdata["mpin_length"] = len(req.new_pin.strip())
         cdata["last_pin_changed_at"] = datetime.now(timezone.utc).isoformat()
         draft.draft_data = cdata
         flag_modified(draft, "draft_data")

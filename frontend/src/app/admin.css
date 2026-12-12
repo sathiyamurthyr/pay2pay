@@ -6,43 +6,42 @@
 
 /* ── 1. Enterprise Admin Design Tokens (October 2026 Baseline) ── */
 .admin-portal-theme,
-[data-portal="admin"],
-body:has([data-portal="admin"]) {
-  /* Brand Primary: Indigo-Violet (Premium Fintech Admin) */
-  --ent-primary: #6C63FF;
-  --ent-primary-hover: #5B52E5;
-  --ent-primary-light: #EDE9FE;
-  --ent-primary-text: #4338CA;
+[data-portal="admin"] {
+  /* Inherit active company theme tokens */
+  --ent-primary: var(--company-primary, #334155);
+  --ent-primary-hover: var(--company-secondary, #475569);
+  --ent-primary-light: var(--company-background, #F8FAFC);
+  --ent-primary-text: var(--company-primary, #334155);
 
   /* Sidebar */
-  --ent-sidebar-bg: #1E1B4B;
-  --ent-sidebar-bg2: #16134A;
-  --ent-sidebar-text: #C7D2FE;
-  --ent-sidebar-text-muted: #818CF8;
-  --ent-sidebar-active-bg: rgba(108, 99, 255, 0.18);
-  --ent-sidebar-active: #A5B4FC;
+  --ent-sidebar-bg: #0F172A;
+  --ent-sidebar-bg2: #0B101D;
+  --ent-sidebar-text: #F8FAFC;
+  --ent-sidebar-text-muted: #94A3B8;
+  --ent-sidebar-active-bg: var(--company-primary, #334155);
+  --ent-sidebar-active: var(--company-button-text, #FFFFFF);
   --ent-sidebar-border: rgba(255, 255, 255, 0.08);
-  --ent-sidebar-category: #6D6EA8;
+  --ent-sidebar-category: #94A3B8;
   --ent-sidebar-hover: rgba(255, 255, 255, 0.06);
 
   /* Page & Surface */
-  --background-primary: #F8FAFC;
-  --background-secondary: #F1F5F9;
-  --surface: #FFFFFF;
-  --surface-elevated: #FFFFFF;
-  --border: #E2E8F0;
+  --background-primary: var(--company-background, #F8FAFC);
+  --background-secondary: var(--company-background, #F1F5F9);
+  --surface: var(--company-surface, #FFFFFF);
+  --surface-elevated: var(--company-surface, #FFFFFF);
+  --border: var(--company-border, #E2E8F0);
   --border-strong: #CBD5E1;
-  --text-primary: #0F172A;
+  --text-primary: var(--company-text, #0F172A);
   --text-secondary: #334155;
   --text-muted: #64748B;
-  --accent: #2563EB;
-  --accent-hover: #1D4ED8;
+  --accent: var(--company-accent, var(--company-primary, #334155));
+  --accent-hover: var(--company-secondary, #475569);
 
-  --ent-bg: #F1F5F9;
-  --ent-surface: #FFFFFF;
-  --ent-surface-alt: #F8FAFC;
-  --ent-border: #E2E8F0;
-  --ent-divider: #F1F5F9;
+  --ent-bg: var(--company-background, #F8FAFC);
+  --ent-surface: var(--company-surface, #FFFFFF);
+  --ent-surface-alt: var(--company-background, #F8FAFC);
+  --ent-border: var(--company-border, #E2E8F0);
+  --ent-divider: var(--company-border, #F1F5F9);
   --radius: 0.5rem;
 
   /* Typography */

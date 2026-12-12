@@ -462,9 +462,53 @@ export function CustomerDetailsDrawer({
 
               {/* Status Badges Row */}
               <div className="flex items-center gap-2 flex-wrap pt-1 border-t border-white/10 text-xs font-bold">
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
-                  <CheckCircle2 className="w-3.5 h-3.5" /> ✓ Aadhaar Verified
-                </span>
+                {(() => {
+                  const vm = String((customer as any)?.verification_method || "").toUpperCase();
+                  const kvs = String((customer as any)?.kyc_verification_status || "").toUpperCase();
+                  const ks = String((customer as any)?.kyc_status || "").toUpperCase();
+                  const isPan = Boolean((customer as any)?.pan_verified) || (vm === "PAN" && kvs === "VERIFIED");
+                  const isAadhaar = Boolean((customer as any)?.aadhaar_verified) || (vm === "AADHAAR" && kvs === "VERIFIED");
+                  if (isPan) {
+                    return (
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
+                        <CheckCircle2 className="w-3.5 h-3.5" /> ✓ PAN Verified
+                      </span>
+                    );
+                  }
+                  if (isAadhaar) {
+                    return (
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
+                        <CheckCircle2 className="w-3.5 h-3.5" /> ✓ Aadhaar Verified
+                      </span>
+                    );
+                  }
+                  if (kvs === "PENDING" || ks === "PENDING") {
+                    return (
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-extrabold bg-amber-500/20 text-amber-300 border border-amber-400/30">
+                        KYC Pending
+                      </span>
+                    );
+                  }
+                  if (kvs === "FAILED" || ks === "FAILED" || ks === "REJECTED") {
+                    return (
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-extrabold bg-rose-500/20 text-rose-300 border border-rose-400/30">
+                        KYC Failed
+                      </span>
+                    );
+                  }
+                  if (kvs === "VERIFIED" || ks === "VERIFIED" || ks === "APPROVED") {
+                    return (
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-extrabold bg-slate-500/20 text-slate-200 border border-slate-400/30">
+                        Verification Method Unavailable
+                      </span>
+                    );
+                  }
+                  return (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-extrabold bg-rose-500/20 text-rose-300 border border-rose-400/30">
+                      Not Verified
+                    </span>
+                  );
+                })()}
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-extrabold bg-blue-500/20 text-blue-300 border border-blue-400/30">
                   <Phone className="w-3.5 h-3.5" /> ✓ Mobile Verified
                 </span>

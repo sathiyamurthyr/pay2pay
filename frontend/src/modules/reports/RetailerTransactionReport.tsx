@@ -84,10 +84,15 @@ export interface TransactionReportItem {
   id?: string;
   s_no?: number;
   txn_id: string;
+  original_txn_id?: string;
+  ledger_txn_id?: string;
   ref_id?: string;
   client_ref_id?: string;
   service: string;
   raw_service?: string;
+  service_display?: string;
+  is_reversal?: boolean;
+  component?: string;
   type?: string;
   wallet?: string;
   entry?: string;
@@ -137,21 +142,111 @@ const SERVICE_BADGES: Record<string, { label: string; bg: string; text: string; 
   Payout: { label: "Payout", bg: "#EFF6FF", text: "#1D4ED8", border: "#BFDBFE" },
   "Payout Reversal": { label: "Payout Reversal", bg: "#F5F3FF", text: "#6D28D9", border: "#DDD6FE" },
   PAYOUT_REVERSAL: { label: "Payout Reversal", bg: "#F5F3FF", text: "#6D28D9", border: "#DDD6FE" },
-  DMT: { label: "DMT", bg: "#ECFDF5", text: "#047857", border: "#A7F3D0" },
+  DMT: { label: "DMT Transfer", bg: "#ECFDF5", text: "#047857", border: "#A7F3D0" },
+  "DMT Transfer": { label: "DMT Transfer", bg: "#ECFDF5", text: "#047857", border: "#A7F3D0" },
+  "DMT Reversal": { label: "DMT Reversal", bg: "#F5F3FF", text: "#6D28D9", border: "#DDD6FE" },
   AEPS: { label: "AEPS", bg: "#FFFBEB", text: "#B45309", border: "#FDE68A" },
   UPI: { label: "UPI", bg: "#F5F3FF", text: "#6D28D9", border: "#DDD6FE" },
-  BBPS: { label: "BBPS", bg: "#FDF2F8", text: "#BE185D", border: "#FBCFE8" },
-  RECHARGE: { label: "Recharge", bg: "#ECFEFF", text: "#0E7490", border: "#A5F3FC" },
+  BBPS: { label: "BBPS Bill Payment", bg: "#FDF2F8", text: "#BE185D", border: "#FBCFE8" },
+  "BBPS Bill Payment": { label: "BBPS Bill Payment", bg: "#FDF2F8", text: "#BE185D", border: "#FBCFE8" },
+  "BBPS Bill Reversal": { label: "BBPS Bill Reversal", bg: "#F5F3FF", text: "#6D28D9", border: "#DDD6FE" },
+  RECHARGE: { label: "Mobile Recharge", bg: "#ECFEFF", text: "#0E7490", border: "#A5F3FC" },
+  "Mobile Recharge": { label: "Mobile Recharge", bg: "#ECFEFF", text: "#0E7490", border: "#A5F3FC" },
+  "Mobile Recharge Reversal": { label: "Mobile Recharge Reversal", bg: "#F5F3FF", text: "#6D28D9", border: "#DDD6FE" },
+  MOBILE_PREPAID_RECHARGE: { label: "Mobile Prepaid Recharge", bg: "#ECFEFF", text: "#0E7490", border: "#A5F3FC" },
+  "Mobile Prepaid Recharge": { label: "Mobile Prepaid Recharge", bg: "#ECFEFF", text: "#0E7490", border: "#A5F3FC" },
+  "Mobile Prepaid Reversal": { label: "Mobile Prepaid Reversal", bg: "#F5F3FF", text: "#6D28D9", border: "#DDD6FE" },
+  MOBILE_POSTPAID_BILL: { label: "Mobile Postpaid Payment", bg: "#ECFEFF", text: "#0E7490", border: "#A5F3FC" },
+  "Mobile Postpaid Payment": { label: "Mobile Postpaid Payment", bg: "#ECFEFF", text: "#0E7490", border: "#A5F3FC" },
+  "Mobile Postpaid Reversal": { label: "Mobile Postpaid Reversal", bg: "#F5F3FF", text: "#6D28D9", border: "#DDD6FE" },
   CARD_TO_CASH: { label: "Card-to-Cash", bg: "#FFF7ED", text: "#C2410C", border: "#FED7AA" },
+  "Card-to-Cash": { label: "Card-to-Cash", bg: "#FFF7ED", text: "#C2410C", border: "#FED7AA" },
   SETTLEMENT: { label: "Settlement", bg: "#EEF2FF", text: "#4338CA", border: "#C7D2FE" },
-  TOPUP: { label: "Topup", bg: "#F0FDF4", text: "#15803D", border: "#BBF7D0" },
-  Topup: { label: "Topup", bg: "#F0FDF4", text: "#15803D", border: "#BBF7D0" },
-  MANUAL_ADJUSTMENT: { label: "Adjustment", bg: "#FAF5FF", text: "#7E22CE", border: "#E9D5FF" },
-  MANUAL_TOPUP: { label: "Topup", bg: "#F0FDF4", text: "#15803D", border: "#BBF7D0" },
-  MANUAL_DEBIT: { label: "Debit", bg: "#FEF2F2", text: "#B91C1C", border: "#FECACA" },
-  BENE_VERIFY: { label: "Bene Verify", bg: "#F0F9FF", text: "#0369A1", border: "#BAE6FD" },
-  BENEFICIARY_VERIFICATION: { label: "Bene Verify", bg: "#F0F9FF", text: "#0369A1", border: "#BAE6FD" },
-  BENE_VERIFICATION: { label: "Bene Verify", bg: "#F0F9FF", text: "#0369A1", border: "#BAE6FD" },
+  Settlement: { label: "Settlement", bg: "#EEF2FF", text: "#4338CA", border: "#C7D2FE" },
+  PAYIN_TOPUP: { label: "PayIn Top-Up", bg: "#F0FDF4", text: "#15803D", border: "#BBF7D0" },
+  "PayIn Top-Up": { label: "PayIn Top-Up", bg: "#F0FDF4", text: "#15803D", border: "#BBF7D0" },
+  TOPUP: { label: "Wallet Top-Up", bg: "#F0FDF4", text: "#15803D", border: "#BBF7D0" },
+  Topup: { label: "Wallet Top-Up", bg: "#F0FDF4", text: "#15803D", border: "#BBF7D0" },
+  "Wallet Top-Up": { label: "Wallet Top-Up", bg: "#F0FDF4", text: "#15803D", border: "#BBF7D0" },
+  MANUAL_TOPUP: { label: "Wallet Top-Up", bg: "#F0FDF4", text: "#15803D", border: "#BBF7D0" },
+  WALLET_CREDIT: { label: "Wallet Credit", bg: "#F0FDF4", text: "#15803D", border: "#BBF7D0" },
+  "Wallet Credit": { label: "Wallet Credit", bg: "#F0FDF4", text: "#15803D", border: "#BBF7D0" },
+  WALLET_DEBIT: { label: "Wallet Debit", bg: "#FEF2F2", text: "#B91C1C", border: "#FECACA" },
+  "Wallet Debit": { label: "Wallet Debit", bg: "#FEF2F2", text: "#B91C1C", border: "#FECACA" },
+  MANUAL_DEBIT: { label: "Wallet Debit", bg: "#FEF2F2", text: "#B91C1C", border: "#FECACA" },
+  MANUAL_ADJUSTMENT: { label: "Wallet Adjustment", bg: "#FAF5FF", text: "#7E22CE", border: "#E9D5FF" },
+  COMMISSION: { label: "Commission Credit", bg: "#ECFDF5", text: "#047857", border: "#A7F3D0" },
+  "Commission Credit": { label: "Commission Credit", bg: "#ECFDF5", text: "#047857", border: "#A7F3D0" },
+  GST_CREDIT: { label: "GST Credit", bg: "#ECFDF5", text: "#047857", border: "#A7F3D0" },
+  "GST Credit": { label: "GST Credit", bg: "#ECFDF5", text: "#047857", border: "#A7F3D0" },
+  "GST Charge": { label: "GST Charge", bg: "#FFF7ED", text: "#C2410C", border: "#FED7AA" },
+  TDS_CREDIT: { label: "TDS Credit", bg: "#ECFDF5", text: "#047857", border: "#A7F3D0" },
+  "TDS Credit": { label: "TDS Credit", bg: "#ECFDF5", text: "#047857", border: "#A7F3D0" },
+  "TDS Deduction": { label: "TDS Deduction", bg: "#FFF7ED", text: "#C2410C", border: "#FED7AA" },
+  BENE_VERIFY: { label: "Beneficiary Verification", bg: "#F0F9FF", text: "#0369A1", border: "#BAE6FD" },
+  BENEFICIARY_VERIFICATION: { label: "Beneficiary Verification", bg: "#F0F9FF", text: "#0369A1", border: "#BAE6FD" },
+  BENE_VERIFICATION: { label: "Beneficiary Verification", bg: "#F0F9FF", text: "#0369A1", border: "#BAE6FD" },
+  "Beneficiary Verification": { label: "Beneficiary Verification", bg: "#F0F9FF", text: "#0369A1", border: "#BAE6FD" },
+  "Beneficiary Verification Reversal": { label: "Beneficiary Verification Reversal", bg: "#F5F3FF", text: "#6D28D9", border: "#DDD6FE" },
+  PAN_VERIFICATION: { label: "PAN Verification", bg: "#F0F9FF", text: "#0369A1", border: "#BAE6FD" },
+  "PAN Verification": { label: "PAN Verification", bg: "#F0F9FF", text: "#0369A1", border: "#BAE6FD" },
+  "PAN Verification Reversal": { label: "PAN Verification Reversal", bg: "#F5F3FF", text: "#6D28D9", border: "#DDD6FE" },
+  AADHAAR_VERIFICATION: { label: "Aadhaar Verification", bg: "#F0F9FF", text: "#0369A1", border: "#BAE6FD" },
+  "Aadhaar Verification": { label: "Aadhaar Verification", bg: "#F0F9FF", text: "#0369A1", border: "#BAE6FD" },
+  "Aadhaar Verification Reversal": { label: "Aadhaar Verification Reversal", bg: "#F5F3FF", text: "#6D28D9", border: "#DDD6FE" },
+  REFUND: { label: "Transaction Reversal", bg: "#F5F3FF", text: "#6D28D9", border: "#DDD6FE" },
+  "Transaction Reversal": { label: "Transaction Reversal", bg: "#F5F3FF", text: "#6D28D9", border: "#DDD6FE" },
+};
+
+export const resolveServiceBadge = (
+  row: Partial<TransactionReportItem>,
+  isCr?: boolean
+): { label: string; bg: string; text: string; border: string } => {
+  const svcRaw = (row.service_display || row.service || "").trim();
+  const rawCode = (row.raw_service || svcRaw).trim().toUpperCase().replace(/\s+/g, "_");
+  const descLow = (row.description || row.narration || "").toLowerCase();
+  const stUp = (row.status || "").toUpperCase();
+  const isRev =
+    Boolean(row.is_reversal) ||
+    stUp === "REVERSED" ||
+    descLow.includes("reversal") ||
+    descLow.includes("refund") ||
+    (rawCode === "PAYOUT" && Boolean(isCr));
+
+  if (descLow.includes("gst") && isCr && !isRev) {
+    return SERVICE_BADGES["GST Credit"];
+  }
+  if (descLow.includes("tds") && isCr && !isRev) {
+    return SERVICE_BADGES["TDS Credit"];
+  }
+
+  if (rawCode === "MANUAL_ADJUSTMENT") {
+    return isCr ? SERVICE_BADGES["Wallet Credit"] : SERVICE_BADGES["Wallet Debit"];
+  }
+  if (rawCode === "REFUND") {
+    if (descLow.includes("postpaid")) return SERVICE_BADGES["Mobile Postpaid Reversal"];
+    if (descLow.includes("prepaid") || descLow.includes("recharge") || (row.txn_id || "").startsWith("MR")) {
+      return SERVICE_BADGES["Mobile Prepaid Reversal"];
+    }
+    if (descLow.includes("payout")) return SERVICE_BADGES["Payout Reversal"];
+    if (descLow.includes("bbps")) return SERVICE_BADGES["BBPS Bill Reversal"];
+    return SERVICE_BADGES["Transaction Reversal"];
+  }
+  if (isRev) {
+    if (rawCode.includes("POSTPAID")) return SERVICE_BADGES["Mobile Postpaid Reversal"];
+    if (rawCode.includes("PREPAID")) return SERVICE_BADGES["Mobile Prepaid Reversal"];
+    if (rawCode.includes("RECHARGE")) return SERVICE_BADGES["Mobile Recharge Reversal"];
+    if (rawCode.includes("BBPS")) return SERVICE_BADGES["BBPS Bill Reversal"];
+    if (rawCode.includes("DMT")) return SERVICE_BADGES["DMT Reversal"];
+    if (rawCode.includes("BENE")) return SERVICE_BADGES["Beneficiary Verification Reversal"];
+    if (rawCode.includes("PAN")) return SERVICE_BADGES["PAN Verification Reversal"];
+    if (rawCode.includes("AADHAAR")) return SERVICE_BADGES["Aadhaar Verification Reversal"];
+    if (rawCode.includes("PAYOUT")) return SERVICE_BADGES["Payout Reversal"];
+  }
+  if (SERVICE_BADGES[svcRaw]) return SERVICE_BADGES[svcRaw];
+  if (SERVICE_BADGES[rawCode]) return SERVICE_BADGES[rawCode];
+  const fallbackLabel = svcRaw ? svcRaw.replace(/_/g, " ") : "Wallet Transaction";
+  return { label: fallbackLabel, bg: "#EFF6FF", text: "#1D4ED8", border: "#BFDBFE" };
 };
 
 export const getStatusChipProps = (statusStr?: string) => {
@@ -1861,15 +1956,10 @@ export const RetailerTransactionReport: React.FC = () => {
                     const entry = (row.entry || row.entry_type || row.cr_dr || row.type || "").toUpperCase();
                     const isCr = entry === "CR" || entry === "CREDIT" || (row.cr_amt || row.cr || 0) > 0 || (closingBal > openingBal && amt > 0);
                     const dt = formatDateTime(row.date_time || row.transaction_datetime || row.created_at);
-                    const svc = row.service || "General";
-                    const isReversal = (row.status || "").toUpperCase() === "REVERSED" ||
-                      (row.description || "").toLowerCase().includes("reversal") ||
-                      (row.narration || "").toLowerCase().includes("reversal") ||
-                      (svc.toUpperCase() === "PAYOUT" && isCr);
-                    const svcBadge = isReversal
-                      ? { label: "Payout Reversal", bg: "#F5F3FF", text: "#6D28D9", border: "#DDD6FE" }
-                      : (SERVICE_BADGES[svc] || { label: svc, bg: "#EFF6FF", text: "#1D4ED8", border: "#BFDBFE" });
+                    const svcBadge = resolveServiceBadge(row, isCr);
                     const statusChip = getStatusChipProps(row.status);
+                    const displayTxnId = row.original_txn_id || row.txn_id;
+                    const isRevRow = Boolean(row.is_reversal) || (row.ref_id || "").toUpperCase().startsWith("REV-");
 
                     return (
                       <TableRow
@@ -1897,14 +1987,14 @@ export const RetailerTransactionReport: React.FC = () => {
                                 whiteSpace: "nowrap",
                               }}
                             >
-                              {row.txn_id}
+                              {displayTxnId}
                             </Typography>
                             <Tooltip title="Copy TXN ID">
                               <IconButton
                                 size="small"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  copyToClipboard(row.txn_id, "TXN ID");
+                                  copyToClipboard(displayTxnId, "TXN ID");
                                 }}
                                 sx={{ p: 0.2, color: "#64748B", "&:hover": { color: brandPrimary } }}
                               >
@@ -1912,22 +2002,48 @@ export const RetailerTransactionReport: React.FC = () => {
                               </IconButton>
                             </Tooltip>
                           </Stack>
-                          {row.ref_id && row.ref_id !== "--" && (
-                            <Typography
-                              variant="caption"
-                              sx={{
-                                fontSize: "10.5px",
-                                color: "#64748B",
-                                display: "block",
-                                maxWidth: 180,
-                                overflow: "hidden",
-                                textOverflow: "ellipsis",
-                                whiteSpace: "nowrap",
-                              }}
-                            >
-                              REF: {row.ref_id}
-                            </Typography>
-                          )}
+                          <Stack direction="row" spacing={0.6} alignItems="center" flexWrap="wrap" sx={{ mt: 0.25 }}>
+                            {row.ref_id && row.ref_id !== "--" && row.ref_id !== displayTxnId && (
+                              <Typography
+                                variant="caption"
+                                sx={{
+                                  fontSize: "10.5px",
+                                  color: "#64748B",
+                                  fontFamily: "monospace",
+                                }}
+                              >
+                                REF: {row.ref_id}
+                              </Typography>
+                            )}
+                            {isRevRow && (
+                              <Chip
+                                label="REVERSAL"
+                                size="small"
+                                sx={{
+                                  height: "16px",
+                                  fontSize: "9px",
+                                  fontWeight: 800,
+                                  bgcolor: "#F5F3FF",
+                                  color: "#6D28D9",
+                                  border: "1px solid #DDD6FE",
+                                }}
+                              />
+                            )}
+                            {row.component && row.component !== "Principal" && row.component !== "Reversal" && (
+                              <Chip
+                                label={row.component}
+                                size="small"
+                                sx={{
+                                  height: "16px",
+                                  fontSize: "9px",
+                                  fontWeight: 700,
+                                  bgcolor: "#F1F5F9",
+                                  color: "#334155",
+                                  border: "1px solid #CBD5E1",
+                                }}
+                              />
+                            )}
+                          </Stack>
                         </TableCell>
 
                         {/* 2. Service */}
@@ -2010,11 +2126,13 @@ export const RetailerTransactionReport: React.FC = () => {
                           </Box>
                         </TableCell>
 
-                        {/* 8. Description */}
-                        <TableCell sx={{ px: 2, maxWidth: 260, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                          <Typography sx={{ fontSize: "12px", color: "#334155" }}>
-                            {getTransactionComments(row)}
-                          </Typography>
+                        {/* 8. Description (Full wrapped text, never truncated) */}
+                        <TableCell sx={{ px: 2, minWidth: 240, maxWidth: 340, whiteSpace: "normal", wordBreak: "break-word" }}>
+                          <Tooltip title={getTransactionComments(row)} arrow placement="top-start">
+                            <Typography sx={{ fontSize: "12px", color: "#1E293B", fontWeight: 500, lineHeight: 1.4 }}>
+                              {getTransactionComments(row)}
+                            </Typography>
+                          </Tooltip>
                         </TableCell>
 
                         {/* 9. Actions */}
@@ -2152,16 +2270,33 @@ export const RetailerTransactionReport: React.FC = () => {
           const baseAmount = Number(fin?.amount ?? svc?.base_amount ?? amt);
           const chargesAmount = Number(fin?.charge ?? svc?.charges ?? 0);
           const gstAmount = Number(fin?.gst ?? svc?.gst ?? 0);
+          const gstCreditAmount = Number(fin?.gst_credit ?? 0);
+          const tdsAmount = Number(fin?.tds ?? 0);
+          const tdsCreditAmount = Number(fin?.tds_credit ?? 0);
+          const commissionAmount = Number(fin?.commission ?? 0);
+          const ledgerEntries: Array<{
+            txn_id?: string;
+            component?: string;
+            service?: string;
+            entry_type?: string;
+            cr_dr?: string;
+            amount?: number;
+            balance_before?: number;
+            balance_after?: number;
+            narration?: string;
+          }> = Array.isArray(txnDetails?.ledger_entries) ? txnDetails.ledger_entries : [];
+          const origTxnId = txnDetails?.transaction?.original_txn_id || txnDetails?.transaction?.txn_id || selectedTxn.original_txn_id || selectedTxn.txn_id;
+          const providerRef = txnDetails?.transaction?.provider_ref || svc?.provider_ref || svc?.operator_ref || proc?.utr || proc?.rrn || selectedTxn.ref_id;
+          const revRef = txnDetails?.transaction?.reversal_reference || svc?.reversal_txn_id || (selectedTxn.is_reversal ? selectedTxn.ref_id : null);
           const walletMovement = Number(fin?.wallet_credit ?? (isCr ? (selectedTxn.cr_amt || selectedTxn.cr || amt) : (fin?.total_debit ?? amt)));
 
           const dt = formatDateTime(txnDetails?.transaction?.created_at || selectedTxn.date_time || selectedTxn.transaction_datetime || selectedTxn.created_at);
-          const svcName = selectedTxn.service || txnDetails?.transaction?.service || "General";
-          const isPayIn = svcName.toUpperCase().includes("PAYIN") || svc?.payment_mode != null || svc?.card_network != null;
-          const isPayout = svcName.toUpperCase().includes("PAYOUT");
-          const isDMT = svcName.toUpperCase().includes("DMT");
-          const isAEPS = svcName.toUpperCase().includes("AEPS");
+          const isPayIn = (selectedTxn.service || "").toUpperCase().includes("PAYIN") || svc?.payment_mode != null || svc?.card_network != null;
+          const isPayout = (selectedTxn.service || "").toUpperCase().includes("PAYOUT");
+          const isDMT = (selectedTxn.service || "").toUpperCase().includes("DMT");
+          const isAEPS = (selectedTxn.service || "").toUpperCase().includes("AEPS");
 
-          const svcBadge = SERVICE_BADGES[svcName] || { label: svcName, bg: "#EFF6FF", text: "#1D4ED8", border: "#BFDBFE" };
+          const svcBadge = resolveServiceBadge(selectedTxn, isCr);
           const statusChip = getStatusChipProps(txnDetails?.transaction?.status || selectedTxn.status);
           const failureReason = svc?.failure_reason || (statusChip.label !== "SUCCESS" ? txnDetails?.comments : null);
           const receiptUrl = svc?.receipt_url || (svc?.receipt_short_code ? `https://receipt.smspay.store/r/${svc.receipt_short_code}` : null);
@@ -2374,6 +2509,38 @@ export const RetailerTransactionReport: React.FC = () => {
                           <Typography sx={{ fontSize: "12.5px", color: "#475569", fontWeight: 500 }}>Applicable GST (18%)</Typography>
                           <Typography sx={{ fontSize: "13px", fontWeight: 700, color: "#DC2626" }}>
                             -₹{gstAmount.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                          </Typography>
+                        </Box>
+                      )}
+                      {gstCreditAmount > 0 && (
+                        <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                          <Typography sx={{ fontSize: "12.5px", color: "#475569", fontWeight: 500 }}>GST Credit Adjustment</Typography>
+                          <Typography sx={{ fontSize: "13px", fontWeight: 700, color: "#16A34A" }}>
+                            +₹{gstCreditAmount.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                          </Typography>
+                        </Box>
+                      )}
+                      {tdsAmount > 0 && (
+                        <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                          <Typography sx={{ fontSize: "12.5px", color: "#475569", fontWeight: 500 }}>TDS Deduction</Typography>
+                          <Typography sx={{ fontSize: "13px", fontWeight: 700, color: "#DC2626" }}>
+                            -₹{tdsAmount.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                          </Typography>
+                        </Box>
+                      )}
+                      {tdsCreditAmount > 0 && (
+                        <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                          <Typography sx={{ fontSize: "12.5px", color: "#475569", fontWeight: 500 }}>TDS Credit Adjustment</Typography>
+                          <Typography sx={{ fontSize: "13px", fontWeight: 700, color: "#16A34A" }}>
+                            +₹{tdsCreditAmount.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                          </Typography>
+                        </Box>
+                      )}
+                      {commissionAmount > 0 && (
+                        <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                          <Typography sx={{ fontSize: "12.5px", color: "#16A34A", fontWeight: 600 }}>Commission Earned</Typography>
+                          <Typography sx={{ fontSize: "13px", fontWeight: 700, color: "#16A34A" }}>
+                            +₹{commissionAmount.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                           </Typography>
                         </Box>
                       )}
@@ -2650,37 +2817,165 @@ export const RetailerTransactionReport: React.FC = () => {
                   </Paper>
                 )}
 
+                {/* 7A. Mobile Recharge / Operator Details Card */}
+                {(svc?.operator_name || svc?.masked_mobile || svc?.consumer_no) && (
+                  <Paper
+                    elevation={0}
+                    sx={{
+                      p: 2,
+                      borderRadius: "12px",
+                      bgcolor: "#FFFFFF",
+                      border: "1px solid #E2E8F0",
+                      boxShadow: "0 1px 3px rgba(0, 0, 0, 0.04)",
+                      mb: 2.5,
+                    }}
+                  >
+                    <Typography sx={{ fontSize: "11px", fontWeight: 800, color: "#475569", textTransform: "uppercase", letterSpacing: "0.8px", mb: 1.5 }}>
+                      Operator &amp; Recharge Details
+                    </Typography>
+                    <Stack spacing={1.2}>
+                      {svc.operator_name && (
+                        <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                          <Typography sx={{ fontSize: "12px", color: "#475569", fontWeight: 500 }}>Operator</Typography>
+                          <Typography sx={{ fontSize: "12.5px", fontWeight: 700, color: "#0F172A" }}>
+                            {svc.operator_name}{svc.circle_name ? ` (${svc.circle_name})` : ""}
+                          </Typography>
+                        </Box>
+                      )}
+                      {(svc.masked_mobile || svc.consumer_no) && (
+                        <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                          <Typography sx={{ fontSize: "12px", color: "#475569", fontWeight: 500 }}>
+                            {svc.consumer_no ? "Consumer / Mobile" : "Mobile Number"}
+                          </Typography>
+                          <Typography sx={{ fontSize: "12.5px", fontWeight: 700, fontFamily: "monospace", color: "#0F172A" }}>
+                            {svc.consumer_no || svc.masked_mobile}
+                          </Typography>
+                        </Box>
+                      )}
+                      {svc.operator_ref && (
+                        <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                          <Typography sx={{ fontSize: "12px", color: "#475569", fontWeight: 500 }}>Operator Reference</Typography>
+                          <Typography sx={{ fontSize: "12px", fontWeight: 700, fontFamily: "monospace", color: "#0F172A" }}>
+                            {svc.operator_ref}
+                          </Typography>
+                        </Box>
+                      )}
+                      {svc.plan_validity && (
+                        <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                          <Typography sx={{ fontSize: "12px", color: "#475569", fontWeight: 500 }}>Plan Validity</Typography>
+                          <Typography sx={{ fontSize: "12px", fontWeight: 600, color: "#334155" }}>{svc.plan_validity}</Typography>
+                        </Box>
+                      )}
+                    </Stack>
+                  </Paper>
+                )}
+
+                {/* 7B. Related Accounting Ledger Entries */}
+                {ledgerEntries.length > 0 && (
+                  <Paper
+                    elevation={0}
+                    sx={{
+                      p: 2,
+                      borderRadius: "12px",
+                      bgcolor: "#FFFFFF",
+                      border: "1px solid #E2E8F0",
+                      boxShadow: "0 1px 3px rgba(0, 0, 0, 0.04)",
+                      mb: 2.5,
+                    }}
+                  >
+                    <Typography sx={{ fontSize: "11px", fontWeight: 800, color: "#475569", textTransform: "uppercase", letterSpacing: "0.8px", mb: 1.5 }}>
+                      Related Accounting Entries ({ledgerEntries.length})
+                    </Typography>
+                    <Stack spacing={1}>
+                      {ledgerEntries.map((le, lIdx) => {
+                        const leCr = (le.entry_type || le.cr_dr || "").toUpperCase() === "CREDIT" || (le.cr_dr || "").toUpperCase() === "CR";
+                        return (
+                          <Box
+                            key={`${le.txn_id || origTxnId}-${lIdx}`}
+                            sx={{
+                              p: 1.2,
+                              borderRadius: "10px",
+                              bgcolor: "#F8FAFC",
+                              border: "1px solid #E2E8F0",
+                            }}
+                          >
+                            <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 1, mb: 0.4 }}>
+                              <Stack direction="row" spacing={0.6} alignItems="center">
+                                <Chip
+                                  label={leCr ? "CR" : "DR"}
+                                  size="small"
+                                  sx={{
+                                    height: "18px",
+                                    fontSize: "10px",
+                                    fontWeight: 800,
+                                    bgcolor: leCr ? "#ECFDF5" : "#FEF2F2",
+                                    color: leCr ? "#15803D" : "#B91C1C",
+                                  }}
+                                />
+                                <Typography sx={{ fontSize: "11.5px", fontWeight: 700, color: "#0F172A" }}>
+                                  {le.component || le.service || "Ledger Entry"}
+                                </Typography>
+                              </Stack>
+                              <Typography sx={{ fontSize: "12.5px", fontWeight: 800, fontFamily: "monospace", color: leCr ? "#15803D" : "#B91C1C" }}>
+                                {leCr ? "+" : "-"}₹{Number(le.amount || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                              </Typography>
+                            </Box>
+                            <Typography sx={{ fontSize: "11.5px", color: "#334155", lineHeight: 1.35, mb: 0.4 }}>
+                              {le.narration}
+                            </Typography>
+                            <Typography sx={{ fontSize: "10.5px", fontFamily: "monospace", color: "#64748B" }}>
+                              Bal: ₹{Number(le.balance_before ?? 0).toFixed(2)} → ₹{Number(le.balance_after ?? 0).toFixed(2)}
+                            </Typography>
+                          </Box>
+                        );
+                      })}
+                    </Stack>
+                  </Paper>
+                )}
+
                 {/* 8. Audit & Structured Metadata Fields */}
                 <Typography sx={{ fontSize: "11px", fontWeight: 800, color: "#475569", textTransform: "uppercase", letterSpacing: "0.8px", mb: 1.2 }}>
                   Audit & Ledger Details
                 </Typography>
 
                 <Stack spacing={1.2} sx={{ mb: 2.5 }}>
-                  {/* Txn ID */}
+                  {/* Original Txn ID */}
                   <Box sx={{ p: 1.4, borderRadius: "10px", bgcolor: "#FFFFFF", border: "1px solid #E2E8F0", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
                     <Box>
-                      <Typography variant="caption" sx={{ color: "#475569", fontSize: "11px", fontWeight: 500 }}>Transaction ID (TID)</Typography>
+                      <Typography variant="caption" sx={{ color: "#475569", fontSize: "11px", fontWeight: 500 }}>Original Transaction ID (TID)</Typography>
                       <Typography sx={{ fontWeight: 800, fontSize: "12.5px", fontFamily: "monospace", color: brandPrimary }}>
-                        {selectedTxn.txn_id}
+                        {origTxnId}
                       </Typography>
                     </Box>
-                    <IconButton size="small" onClick={() => copyToClipboard(selectedTxn.txn_id, "Transaction ID")} sx={{ color: "#475569", p: 0.4, "&:hover": { color: brandPrimary } }}>
+                    <IconButton size="small" onClick={() => copyToClipboard(origTxnId, "Transaction ID")} sx={{ color: "#475569", p: 0.4, "&:hover": { color: brandPrimary } }}>
                       <ContentCopyIcon sx={{ fontSize: 15 }} />
                     </IconButton>
                   </Box>
 
-                  {/* Ref ID */}
-                  {selectedTxn.ref_id && (
+                  {/* Provider / Reference ID */}
+                  {providerRef && providerRef !== "--" && (
                     <Box sx={{ p: 1.4, borderRadius: "10px", bgcolor: "#FFFFFF", border: "1px solid #E2E8F0", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
                       <Box>
-                        <Typography variant="caption" sx={{ color: "#475569", fontSize: "11px", fontWeight: 500 }}>Client Reference ID</Typography>
-                        <Typography sx={{ fontWeight: 700, fontSize: "12.5px", color: "#0F172A" }}>
-                          {selectedTxn.ref_id}
+                        <Typography variant="caption" sx={{ color: "#475569", fontSize: "11px", fontWeight: 500 }}>Provider / Client Reference</Typography>
+                        <Typography sx={{ fontWeight: 700, fontSize: "12.5px", fontFamily: "monospace", color: "#0F172A" }}>
+                          {providerRef}
                         </Typography>
                       </Box>
-                      <IconButton size="small" onClick={() => copyToClipboard(selectedTxn.ref_id || "", "Reference ID")} sx={{ color: "#475569", p: 0.4, "&:hover": { color: brandPrimary } }}>
+                      <IconButton size="small" onClick={() => copyToClipboard(String(providerRef), "Reference ID")} sx={{ color: "#475569", p: 0.4, "&:hover": { color: brandPrimary } }}>
                         <ContentCopyIcon sx={{ fontSize: 15 }} />
                       </IconButton>
+                    </Box>
+                  )}
+
+                  {/* Reversal Reference */}
+                  {revRef && (
+                    <Box sx={{ p: 1.4, borderRadius: "10px", bgcolor: "#F5F3FF", border: "1px solid #DDD6FE", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                      <Box>
+                        <Typography variant="caption" sx={{ color: "#6D28D9", fontSize: "11px", fontWeight: 700 }}>Reversal Reference (Linked to Original TID)</Typography>
+                        <Typography sx={{ fontWeight: 800, fontSize: "12.5px", fontFamily: "monospace", color: "#4C1D95" }}>
+                          {revRef}
+                        </Typography>
+                      </Box>
                     </Box>
                   )}
 

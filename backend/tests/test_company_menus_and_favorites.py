@@ -263,3 +263,104 @@ async def test_favorites_company_isolation(sqlite_db):
             headers={"host": "pay2pay.in", "Authorization": f"Bearer {p2p_tok}"},
         )
         assert "/retailer/wallet" not in [f["menu_href"] for f in list_p2p.json()["favorites"]]
+
+
+def test_admin_menu_seed_no_duplicate_hrefs_and_routes_exist():
+    from pathlib import Path
+    from app.application.menu_favorite_service import ADMIN_MENU_SEED
+
+    codes = [m["menu_code"] for m in ADMIN_MENU_SEED]
+    hrefs = [m["menu_href"] for m in ADMIN_MENU_SEED]
+
+    assert len(codes) == len(set(codes)), "Duplicate menu_code detected in ADMIN_MENU_SEED"
+    assert len(hrefs) == len(set(hrefs)), f"Duplicate menu_href detected in ADMIN_MENU_SEED: {[h for h in hrefs if hrefs.count(h) > 1]}"
+    assert "/retailer/reports" not in hrefs, "Retailer report route must not appear in Admin menu seed"
+
+    repo_root = Path(__file__).resolve().parents[2]
+    dashboard_dir = repo_root / "frontend" / "src" / "app" / "(dashboard)"
+    if dashboard_dir.exists():
+        missing = []
+        for href in hrefs:
+            rel = href.lstrip("/")
+            if not (dashboard_dir / rel / "page.tsx").exists():
+                missing.append(href)
+        assert not missing, f"Admin menu hrefs without Next.js page.tsx: {missing}"
+
+
+@pytest.mark.asyncio
+async def test_admin_permitted_menus_company_and_rbac_isolation(sqlite_db):
+    from app.application.menu_favorite_service import RETIRED_ADMIN_MENU_CODES
+
+    async with sqlite_db() as db:
+        db.add_all([
+            AdminUserModel(
+                id=101,
+                public_id=uuid.UUID("aaaaaaaa-1111-1111-1111-111111111101"),
+                tenant_id=uuid.UUID("93538c98-0b19-493c-a247-4cdb02a46c68"),
+                tenant_ref_id=1,
+                company_ref_id=1,
+                email="n4yadmin@near4you.store",
+                username="n4yadmin",
+                hashed_password="x",
+                full_name="Near4You Admin",
+                user_type="ADMIN",
+                is_active=True,
+                is_deleted=False,
+            ),
+            AdminUserModel(
+                id=102,
+                public_id=uuid.UUID("bbbbbbbb-2222-2222-2222-222222222202"),
+                tenant_id=uuid.UUID("547aa7bb-a790-4fe2-bd5b-27214ed176c8"),
+                tenant_ref_id=39,
+                company_ref_id=2,
+                email="smspayadmin@smspay.store",
+                username="smspayadmin",
+                hashed_password="x",
+                full_name="SMSPAY Admin",
+                user_type="ADMIN",
+                is_active=True,
+                is_deleted=False,
+            ),
+        ])
+        await db.commit()
+
+    n4y_tok = create_access_token(
+        subject="aaaaaaaa-1111-1111-1111-111111111101",
+        tenant_id="93538c98-0b19-493c-a247-4cdb02a46c68",
+        roles=["ADMIN"],
+        company_ref_id=1,
+        user_type_ref_id=1,
+    )
+    smspay_tok = create_access_token(
+        subject="bbbbbbbb-2222-2222-2222-222222222202",
+        tenant_id="547aa7bb-a790-4fe2-bd5b-27214ed176c8",
+        roles=["ADMIN"],
+        company_ref_id=2,
+        user_type_ref_id=1,
+    )
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res_n4y = await ac.get(
+            "/api/v1/admin/favorites/permitted-menus",
+            headers={"host": "near4you.store", "Authorization": f"Bearer {n4y_tok}"},
+        )
+        assert res_n4y.status_code == 200
+        n4y_menus = res_n4y.json()["menus"]
+        n4y_hrefs = [m["menu_href"] for m in n4y_menus]
+        n4y_codes = {m["menu_code"] for m in n4y_menus}
+        assert len(n4y_hrefs) == len(set(n4y_hrefs))
+        assert not n4y_codes.intersection(RETIRED_ADMIN_MENU_CODES)
+        assert "/admin/cc-bill-pay/transactions" in n4y_hrefs
+        assert "/admin/qr-payin/transactions" in n4y_hrefs
+        assert "/admin/mobile-recharge/operators" in n4y_hrefs
+
+        res_sms = await ac.get(
+            "/api/v1/admin/favorites/permitted-menus",
+            headers={"host": "smspay.store", "Authorization": f"Bearer {smspay_tok}"},
+        )
+        assert res_sms.status_code == 200
+        sms_hrefs = [m["menu_href"] for m in res_sms.json()["menus"]]
+        assert len(sms_hrefs) == len(set(sms_hrefs))
+        assert "/admin/cc-bill-pay/transactions" not in sms_hrefs
+        assert "/admin/qr-payin/transactions" not in sms_hrefs
+        assert "/admin/mobile-recharge/operators" in sms_hrefs

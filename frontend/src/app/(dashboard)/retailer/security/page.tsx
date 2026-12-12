@@ -48,9 +48,9 @@ export default function RetailerSecurityPage() {
   };
 
   return (
-    <div className="max-w-4xl mx-auto p-4 sm:p-6 ent-animate-in space-y-6">
+    <div className="max-w-4xl mx-auto px-3 py-3 sm:px-4 sm:py-4 ent-animate-in space-y-3">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
         <div className="flex items-center gap-3">
           <div
             className="w-10 h-10 rounded-xl flex items-center justify-center shadow-xs"
@@ -70,14 +70,14 @@ export default function RetailerSecurityPage() {
         </div>
 
         {/* Tab Switcher */}
-        <div className="flex items-center gap-1 p-1 rounded-xl bg-neutral-900 border border-neutral-800 self-start sm:self-auto">
+        <div className="flex items-center gap-1 p-1 rounded-xl bg-[var(--company-background,#F8FAFC)] border border-[var(--company-border,#E2E8F0)] self-start sm:self-auto">
           <button
             type="button"
             onClick={() => setActiveTab("vault")}
             className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${
               activeTab === "vault"
-                ? "bg-amber-500 text-neutral-950 shadow-sm"
-                : "text-neutral-400 hover:text-white"
+                ? "bg-[var(--company-button)] text-[var(--company-button-text)] shadow-sm"
+                : "text-slate-600 hover:text-[var(--company-text,#0F172A)]"
             }`}
           >
             <Database className="w-3.5 h-3.5" />
@@ -88,8 +88,8 @@ export default function RetailerSecurityPage() {
             onClick={() => setActiveTab("pin")}
             className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${
               activeTab === "pin"
-                ? "bg-amber-500 text-neutral-950 shadow-sm"
-                : "text-neutral-400 hover:text-white"
+                ? "bg-[var(--company-button)] text-[var(--company-button-text)] shadow-sm"
+                : "text-slate-600 hover:text-[var(--company-text,#0F172A)]"
             }`}
           >
             <KeyRound className="w-3.5 h-3.5" />

@@ -49,6 +49,7 @@ app.mount("/uploads", StaticFiles(directory="uploads"), name="uploads")
 
 @app.on_event("startup")
 async def startup_db():
+    app.state.is_shutting_down = False
     # Reload trigger for bank master 1000 limit
     print("ALL REGISTERED ROUTES:", [r.path for r in app.routes if hasattr(r, 'path')])
     try:
@@ -77,6 +78,16 @@ async def startup_db():
     asyncio.create_task(background_urbanrupee_status_poller(300))
 
 
+@app.on_event("shutdown")
+async def shutdown_graceful():
+    app.state.is_shutting_down = True
+    await asyncio.sleep(0.25)
+    try:
+        await engine.dispose()
+    except Exception:
+        pass
+
+
 # Enterprise CORS Configuration
 app.add_middleware(
     CORSMiddleware,
@@ -92,6 +103,9 @@ app.add_middleware(ApiPayloadSecurityMiddleware)
 
 from app.core.enterprise_api_logging_middleware import EnterpriseApiLoggingMiddleware
 app.add_middleware(EnterpriseApiLoggingMiddleware)
+
+from app.core.observability import ScalabilityAndRateLimitMiddleware, observability_router
+app.add_middleware(ScalabilityAndRateLimitMiddleware)
 
 
 @app.middleware("http")
@@ -151,13 +165,15 @@ async def global_exception_handler(request: Request, exc: Exception):
 
 app.include_router(auth.router, prefix=settings.API_V1_STR)
 app.include_router(tenants.router, prefix=settings.API_V1_STR)
-from app.presentation.api.v1 import company_branding_router, company_profile_router
+from app.presentation.api.v1 import company_branding_router, company_profile_router, transaction_security_router
 app.include_router(company_branding_router.router, prefix=settings.API_V1_STR)
 app.include_router(company_branding_router.router, prefix="/api")
 app.include_router(company_branding_router.router, prefix="")
 app.include_router(company_profile_router.router, prefix=settings.API_V1_STR)
 app.include_router(company_profile_router.router, prefix="/api")
 app.include_router(company_profile_router.router, prefix="")
+app.include_router(transaction_security_router.router, prefix=settings.API_V1_STR)
+app.include_router(transaction_security_router.router, prefix="/api")
 app.include_router(companies.router, prefix=settings.API_V1_STR)
 app.include_router(users.router, prefix=settings.API_V1_STR)
 app.include_router(roles.router, prefix=settings.API_V1_STR)
@@ -377,6 +393,27 @@ app.include_router(unisus_pay_router.router, prefix=f"{settings.API_V1_STR}/api/
 app.include_router(unisus_pay_router.router, prefix="/api")
 app.include_router(unisus_pay_router.router, prefix="")
 
+from app.presentation.api.v1 import bbps_cc_router
+app.include_router(bbps_cc_router.router, prefix=settings.API_V1_STR)
+app.include_router(bbps_cc_router.router, prefix="/v1")
+app.include_router(bbps_cc_router.router, prefix=f"{settings.API_V1_STR}/api/v1")
+app.include_router(bbps_cc_router.router, prefix="/api")
+app.include_router(bbps_cc_router.router, prefix="")
+
+from app.presentation.api.v1 import commercial_charges_router
+app.include_router(commercial_charges_router.router, prefix=settings.API_V1_STR)
+app.include_router(commercial_charges_router.router, prefix="/v1")
+app.include_router(commercial_charges_router.router, prefix=f"{settings.API_V1_STR}/api/v1")
+app.include_router(commercial_charges_router.router, prefix="/api")
+app.include_router(commercial_charges_router.router, prefix="")
+
+from app.presentation.api.v1 import agreement_router
+app.include_router(agreement_router.router, prefix=settings.API_V1_STR)
+app.include_router(agreement_router.router, prefix="/v1")
+app.include_router(agreement_router.router, prefix=f"{settings.API_V1_STR}/api/v1")
+app.include_router(agreement_router.router, prefix="/api")
+app.include_router(agreement_router.router, prefix="")
+
 from app.presentation.api.v1 import admin_transaction_operations_router
 app.include_router(admin_transaction_operations_router.router, prefix=settings.API_V1_STR)
 app.include_router(admin_transaction_operations_router.router, prefix="/v1")
@@ -581,10 +618,47 @@ app.include_router(unisus_pay_router.router, prefix=f"{settings.API_V1_STR}/api/
 app.include_router(unisus_pay_router.router, prefix="/api")
 app.include_router(unisus_pay_router.router, prefix="")
 
+from app.presentation.api.v1 import bbps_cc_router
+app.include_router(bbps_cc_router.router, prefix=settings.API_V1_STR)
+app.include_router(bbps_cc_router.router, prefix="/v1")
+app.include_router(bbps_cc_router.router, prefix=f"{settings.API_V1_STR}/api/v1")
+app.include_router(bbps_cc_router.router, prefix="/api")
+app.include_router(bbps_cc_router.router, prefix="")
+
+from app.presentation.api.v1 import commercial_charges_router
+app.include_router(commercial_charges_router.router, prefix=settings.API_V1_STR)
+app.include_router(commercial_charges_router.router, prefix="/v1")
+app.include_router(commercial_charges_router.router, prefix=f"{settings.API_V1_STR}/api/v1")
+app.include_router(commercial_charges_router.router, prefix="/api")
+app.include_router(commercial_charges_router.router, prefix="")
+
+from app.presentation.api.v1 import agreement_router
+app.include_router(agreement_router.router, prefix=settings.API_V1_STR)
+app.include_router(agreement_router.router, prefix="/v1")
+app.include_router(agreement_router.router, prefix=f"{settings.API_V1_STR}/api/v1")
+app.include_router(agreement_router.router, prefix="/api")
+app.include_router(agreement_router.router, prefix="")
+
 from app.presentation.api.v1 import demo_portal_router
 app.include_router(demo_portal_router.router, prefix=settings.API_V1_STR)
 app.include_router(demo_portal_router.router, prefix="/api")
 app.include_router(demo_portal_router.router, prefix="")
+
+from app.presentation.api.v1 import bank_deposit_router
+app.include_router(bank_deposit_router.router, prefix=settings.API_V1_STR)
+app.include_router(bank_deposit_router.router, prefix="/v1")
+app.include_router(bank_deposit_router.router, prefix=f"{settings.API_V1_STR}/api/v1")
+app.include_router(bank_deposit_router.router, prefix="/api")
+app.include_router(bank_deposit_router.router, prefix="")
+
+import app.infrastructure.db.mobile_recharge_models as _mobile_recharge_models
+from app.presentation.api.v1 import mobile_recharge_router
+app.include_router(mobile_recharge_router.router, prefix=settings.API_V1_STR)
+app.include_router(mobile_recharge_router.router, prefix="/v1")
+app.include_router(mobile_recharge_router.router, prefix=f"{settings.API_V1_STR}/api/v1")
+app.include_router(mobile_recharge_router.router, prefix="/api")
+app.include_router(mobile_recharge_router.router, prefix="")
+app.include_router(observability_router)
 
 @app.get("/health", tags=["Health"])
 @app.get(f"{settings.API_V1_STR}/health", tags=["Health"])

@@ -265,52 +265,8 @@ export function useCompanyBranding() {
 
 function applyBrandingTokens(data: CompanyBrandingData) {
   if (typeof document === "undefined") return;
-  const root = document.documentElement;
-  const isPay2Pay = data.company_code === "PAY2PAY";
-  const isSmsPay = data.company_code === "SMSPAY";
-  const isNear4You = data.company_code === "NEAR4YOU";
-
-  if (data.primary_colour) {
-    root.style.setProperty("--brand-primary", data.primary_colour);
-    root.style.setProperty("--brand-surface", `${data.primary_colour}12`);
-    root.style.setProperty("--brand-border", `${data.primary_colour}40`);
-    root.style.setProperty("--accent", data.primary_colour);
-    root.style.setProperty("--info", data.primary_colour);
-    root.style.setProperty("--ent-primary", data.primary_colour);
-    root.style.setProperty("--ent-primary-text", data.primary_colour);
-    root.style.setProperty("--ent-primary-light", `${data.primary_colour}14`);
-    root.style.setProperty("--ent-sidebar-active", data.primary_colour);
-    root.style.setProperty("--ent-sidebar-active-bg", `${data.primary_colour}14`);
-    root.style.setProperty("--ent-sidebar-category", data.primary_colour);
-    root.style.setProperty("--ent-info", data.primary_colour);
-    root.style.setProperty("--ent-info-text", data.primary_colour);
-    root.style.setProperty("--ent-purple-text", data.primary_colour);
-    root.style.setProperty("--p2p-primary-color", data.primary_colour);
-    root.style.setProperty("--grid-primary", data.primary_colour);
-    root.style.setProperty("--grid-search-focus-border", data.primary_colour);
-    root.style.setProperty("--grid-search-focus-shadow", `${data.primary_colour}28`);
-  }
-  if (data.secondary_colour) {
-    root.style.setProperty("--brand-secondary", data.secondary_colour);
-    root.style.setProperty("--accent-hover", data.secondary_colour);
-    root.style.setProperty("--accent-gold", data.secondary_colour);
-    root.style.setProperty("--accent-orange", data.secondary_colour);
-    root.style.setProperty("--ent-primary-hover", data.secondary_colour);
-    root.style.setProperty("--grid-primary-hover", data.secondary_colour);
-  }
-  if (data.primary_colour && data.secondary_colour) {
-    const richGrad = `linear-gradient(135deg, ${data.primary_colour} 0%, ${data.secondary_colour} 100%)`;
-    root.style.setProperty("--brand-gradient", richGrad);
-    root.style.setProperty("--gradient-rich", richGrad);
-    root.style.setProperty("--gradient-rich-h", `linear-gradient(to right, ${data.primary_colour} 0%, ${data.secondary_colour} 100%)`);
-  }
-
-  root.style.setProperty("--text-primary", isNear4You ? "#292329" : "#0F172A");
-  root.style.setProperty("--text-secondary", isNear4You ? "#625B60" : "#334155");
-  root.style.setProperty("--border", isNear4You ? "#E8E2E5" : "#E2E8F0");
-  root.setAttribute("data-company", data.company_code);
-
   try {
+    // Delegate token application to CustomThemeProvider (single source of truth)
     window.dispatchEvent(new CustomEvent("p2p_branding_updated", { detail: data }));
   } catch {}
 

@@ -21,7 +21,7 @@ export interface TransactionWorkspaceProps {
 export const TransactionWorkspace: React.FC<TransactionWorkspaceProps> = ({ service }) => {
   const { selectedCustomer, isSearching, hasSearched, searchCustomer, resetCustomer } = useCustomer();
   const { config, amount, setAmount, charges, totalPayable, pricingResult } = useTransaction(service, selectedCustomer);
-  const { beneficiaries, selectedBeneficiary, setSelectedBeneficiary, isLoading: isLoadingBeneficiaries } = useBeneficiary(selectedCustomer);
+  const { beneficiaries, selectedBeneficiary, setSelectedBeneficiary, toggleFavoriteBeneficiary, isLoading: isLoadingBeneficiaries } = useBeneficiary(selectedCustomer);
 
   return (
     <Box sx={{ width: "100%", minWidth: 0, pt: 0 }}>
@@ -36,6 +36,7 @@ export const TransactionWorkspace: React.FC<TransactionWorkspaceProps> = ({ serv
         selectedBeneficiary={selectedBeneficiary}
         onSelectCustomer={(c) => searchCustomer(c.mobile)}
         onSelectBeneficiary={setSelectedBeneficiary}
+        onToggleBeneficiaryFavorite={toggleFavoriteBeneficiary}
         onSearchCustomer={searchCustomer}
         onResetCustomer={resetCustomer}
         isSearching={isSearching}

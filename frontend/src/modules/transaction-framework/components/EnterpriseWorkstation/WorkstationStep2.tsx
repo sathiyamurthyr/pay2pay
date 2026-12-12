@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { useRetailerStore } from "@/stores/use-retailer-store";
 import { useTransactionMemoryStore } from "@/stores/use-transaction-memory-store";
@@ -14,6 +14,9 @@ import {
   Avatar,
   Divider,
   MenuItem,
+  Menu,
+  ListItemIcon,
+  ListItemText,
   Select,
   Tooltip,
   IconButton,
@@ -29,6 +32,7 @@ import {
   LinearProgress,
 } from "@mui/material";
 import { retailerApi } from "@/services/retailer-api";
+import { notificationUI } from "@/services/notification-ui-service";
 
 import SearchIcon from "@mui/icons-material/Search";
 import StarIcon from "@mui/icons-material/Star";
@@ -41,8 +45,21 @@ import AccountBalanceIcon from "@mui/icons-material/AccountBalance";
 import VisibilityIcon from "@mui/icons-material/Visibility";
 import VisibilityOffIcon from "@mui/icons-material/VisibilityOff";
 import DeleteIcon from "@mui/icons-material/Delete";
+import VerifiedUserIcon from "@mui/icons-material/VerifiedUser";
+import WarningAmberIcon from "@mui/icons-material/WarningAmber";
+import GppBadIcon from "@mui/icons-material/GppBad";
+import CancelIcon from "@mui/icons-material/Cancel";
+import HourglassTopIcon from "@mui/icons-material/HourglassTop";
+import FilterListIcon from "@mui/icons-material/FilterList";
+import SwapVertIcon from "@mui/icons-material/SwapVert";
 import KeyboardArrowDownIcon from "@mui/icons-material/KeyboardArrowDown";
 import KeyboardArrowUpIcon from "@mui/icons-material/KeyboardArrowUp";
+import CloseIcon from "@mui/icons-material/Close";
+import PersonIcon from "@mui/icons-material/Person";
+import CreditCardIcon from "@mui/icons-material/CreditCard";
+import CodeIcon from "@mui/icons-material/Code";
+import GroupIcon from "@mui/icons-material/Group";
+import AccountBalanceWalletIcon from "@mui/icons-material/AccountBalanceWallet";
 import CheckIcon from "@mui/icons-material/Check";
 import RadioButtonUncheckedIcon from "@mui/icons-material/RadioButtonUnchecked";
 import NavigateBeforeIcon from "@mui/icons-material/NavigateBefore";
@@ -51,6 +68,7 @@ import FirstPageIcon from "@mui/icons-material/FirstPage";
 import LastPageIcon from "@mui/icons-material/LastPage";
 import UnfoldMoreIcon from "@mui/icons-material/UnfoldMore";
 import FormatListNumberedIcon from "@mui/icons-material/FormatListNumbered";
+import { DEFAULT_BANK_LOGO, resolveBankLogoPath } from "@/lib/bank-logos";
 
 import { CustomerData } from "../../hooks/useCustomer";
 import { BeneficiaryData, deduplicateBeneficiaries } from "../../hooks/useBeneficiary";
@@ -64,6 +82,8 @@ import {
   TransactionModeRecord,
 } from "../../services/RuleEngineAdapter";
 import { CustomerSummaryHeader } from "@/components/customers/customer-summary-header";
+import { CustomerDetailsDrawer } from "@/components/customers/customer-details-drawer";
+import { TooltipIconButton, TooltipStatusIcon } from "@/components/ui/icon-tooltip-button";
 import apiClient from "@/lib/api";
 
 export interface WorkstationStep2Props {
@@ -71,6 +91,7 @@ export interface WorkstationStep2Props {
   beneficiaries: BeneficiaryData[];
   selectedBeneficiary: BeneficiaryData | null;
   onSelectBeneficiary: (b: BeneficiaryData) => void;
+  onToggleBeneficiaryFavorite?: (beneficiaryId: string) => Promise<any>;
   amount: number;
   onAmountChange: (val: number) => void;
   pricingResult: PricingEvaluationResult;
@@ -82,11 +103,280 @@ export interface WorkstationStep2Props {
   isLoading?: boolean;
 }
 
+function formatMaskedLast4(accountNumber?: string, maskedAccountNumber?: string): string {
+  const source = String(maskedAccountNumber || accountNumber || "").replace(/\s+/g, "");
+  if (!source) return "••••";
+  const last4 = source.slice(-4);
+  return `•••• ${last4}`;
+}
+
+function resolveBeneficiaryVerificationStatus(b: BeneficiaryData): "VERIFIED" | "FAILED" | "PENDING" {
+  const raw = String(b.verificationStatus || "").trim().toUpperCase();
+  if (raw === "FAILED" || raw === "REJECTED") return "FAILED";
+  if (raw === "PENDING" || raw === "PROCESSING") return "PENDING";
+  if (raw === "VERIFIED") return "VERIFIED";
+  return b.isVerified === false ? "PENDING" : "VERIFIED";
+}
+
+const BeneficiaryBankLogo: React.FC<{
+  beneficiary: BeneficiaryData;
+  size?: number;
+  testId?: string;
+}> = ({ beneficiary, size = 44, testId }) => {
+  const [imgError, setImgError] = useState(false);
+  const logoSrc = resolveBankLogoPath({
+    ifsc_prefix: beneficiary.ifscPrefix,
+    ifsc_code: beneficiary.ifsc,
+    bank_code: beneficiary.bankCode,
+    short_name: beneficiary.bankShortName,
+  });
+
+  useEffect(() => {
+    setImgError(false);
+  }, [logoSrc]);
+
+  return (
+    <Box
+      sx={{
+        width: size,
+        height: size,
+        borderRadius: size >= 40 ? "10px" : "7px",
+        bgcolor: "#FFFFFF",
+        border: "1px solid #E2E8F0",
+        p: size >= 40 ? "5px" : "3px",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        flexShrink: 0,
+        overflow: "hidden",
+        boxShadow: "0 1px 3px rgba(15, 23, 42, 0.05)",
+      }}
+    >
+      {imgError ? (
+        <AccountBalanceIcon
+          data-testid={testId}
+          sx={{ fontSize: Math.round(size * 0.52), color: "#64748B" }}
+        />
+      ) : (
+        <Box
+          component="img"
+          data-testid={testId}
+          src={logoSrc || DEFAULT_BANK_LOGO}
+          alt={beneficiary.bankName || "Bank"}
+          onError={() => setImgError(true)}
+          sx={{
+            width: "100%",
+            height: "100%",
+            objectFit: "contain",
+            display: "block",
+          }}
+        />
+      )}
+    </Box>
+  );
+};
+
+const VerificationStatusIcon: React.FC<{ beneficiary: BeneficiaryData }> = ({ beneficiary }) => {
+  const state = resolveBeneficiaryVerificationStatus(beneficiary);
+  const meta =
+    state === "VERIFIED"
+      ? {
+        title: "Verified beneficiary",
+        tooltip: "Bank Account Verified",
+        bgcolor: "#DCFCE7",
+        border: "#86EFAC",
+        icon: <VerifiedUserIcon sx={{ fontSize: 16, color: "#16A34A" }} />,
+      }
+      : state === "FAILED"
+        ? {
+          title: "Verification failed",
+          tooltip: "Verification Failed — Review Bank Details",
+          bgcolor: "#FEE2E2",
+          border: "#FECACA",
+          icon: <GppBadIcon sx={{ fontSize: 16, color: "#DC2626" }} />,
+        }
+        : {
+          title: "Verification pending",
+          tooltip: "Verification Pending",
+          bgcolor: "#FEF3C7",
+          border: "#FDE68A",
+          icon: <WarningAmberIcon sx={{ fontSize: 15, color: "#B45309" }} />,
+        };
+
+  return (
+    <TooltipStatusIcon
+      tooltip={meta.tooltip}
+      ariaLabel={meta.title}
+      sx={{
+        width: 28,
+        height: 28,
+        bgcolor: meta.bgcolor,
+        border: `1px solid ${meta.border}`,
+      }}
+    >
+      {meta.icon}
+    </TooltipStatusIcon>
+  );
+};
+
+const ExpandedBeneficiaryPanel: React.FC<{
+  beneficiary: BeneficiaryData;
+  onRemove: (b: BeneficiaryData, e: React.MouseEvent) => void;
+}> = ({ beneficiary, onRemove }) => {
+  const statusState = resolveBeneficiaryVerificationStatus(beneficiary);
+  const maskedLast4 = formatMaskedLast4(beneficiary.accountNumber, beneficiary.maskedAccountNumber);
+  const statusLabel =
+    statusState === "VERIFIED" ? "Verified" : statusState === "FAILED" ? "Failed" : "Pending";
+
+  return (
+    <Box sx={{ p: { xs: 1.5, sm: 2 }, bgcolor: "#FAF8F9", borderTop: "1px dashed #CBD5E1" }}>
+      <Box
+        sx={{
+          display: "grid",
+          gridTemplateColumns: { xs: "1fr", sm: "repeat(2, 1fr)", lg: "repeat(4, 1fr)" },
+          gap: 1.25,
+          mb: 1.5,
+        }}
+      >
+        {/* Official beneficiary name */}
+        <Box sx={{ p: 1.25, borderRadius: "8px", bgcolor: "#FFFFFF", border: "1px solid #E2E8F0" }}>
+          <Stack direction="row" spacing={0.75} sx={{ alignItems: "center", mb: 0.4 }}>
+            <PersonIcon sx={{ fontSize: 14, color: "#A20A3A" }} />
+            <Typography sx={{ color: "#64748B", fontSize: "10px", fontWeight: 700, textTransform: "uppercase" }}>
+              Official Name
+            </Typography>
+          </Stack>
+          <Typography sx={{ color: "#0F172A", fontWeight: 800, fontSize: "12.5px" }} noWrap>
+            {beneficiary.name}
+          </Typography>
+        </Box>
+
+        {/* Bank logo and bank name */}
+        <Box sx={{ p: 1.25, borderRadius: "8px", bgcolor: "#FFFFFF", border: "1px solid #E2E8F0" }}>
+          <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+            <BeneficiaryBankLogo beneficiary={beneficiary} size={28} />
+            <Box sx={{ minWidth: 0 }}>
+              <Typography sx={{ color: "#64748B", fontSize: "10px", fontWeight: 700, textTransform: "uppercase" }}>
+                Bank
+              </Typography>
+              <Typography sx={{ color: "#0F172A", fontWeight: 800, fontSize: "12.5px" }} noWrap>
+                {beneficiary.bankName}
+              </Typography>
+            </Box>
+          </Stack>
+        </Box>
+
+        {/* Masked account number */}
+        <Box sx={{ p: 1.25, borderRadius: "8px", bgcolor: "#FFFFFF", border: "1px solid #E2E8F0" }}>
+          <Stack direction="row" spacing={0.75} sx={{ alignItems: "center", mb: 0.4 }}>
+            <CreditCardIcon sx={{ fontSize: 14, color: "#A20A3A" }} />
+            <Typography sx={{ color: "#64748B", fontSize: "10px", fontWeight: 700, textTransform: "uppercase" }}>
+              Account Number
+            </Typography>
+          </Stack>
+          <Typography sx={{ color: "#0F172A", fontFamily: "monospace", fontWeight: 800, fontSize: "12.5px" }}>
+            {maskedLast4}
+          </Typography>
+        </Box>
+
+        {/* IFSC code */}
+        <Box sx={{ p: 1.25, borderRadius: "8px", bgcolor: "#FFFFFF", border: "1px solid #E2E8F0" }}>
+          <Stack direction="row" spacing={0.75} sx={{ alignItems: "center", mb: 0.4 }}>
+            <CodeIcon sx={{ fontSize: 14, color: "#A20A3A" }} />
+            <Typography sx={{ color: "#64748B", fontSize: "10px", fontWeight: 700, textTransform: "uppercase" }}>
+              IFSC Code
+            </Typography>
+          </Stack>
+          <Typography sx={{ color: "#0F172A", fontFamily: "monospace", fontWeight: 800, fontSize: "12.5px" }}>
+            {beneficiary.ifsc || "—"}
+          </Typography>
+        </Box>
+
+        {/* Relationship */}
+        <Box sx={{ p: 1.25, borderRadius: "8px", bgcolor: "#FFFFFF", border: "1px solid #E2E8F0" }}>
+          <Stack direction="row" spacing={0.75} sx={{ alignItems: "center", mb: 0.4 }}>
+            <GroupIcon sx={{ fontSize: 14, color: "#A20A3A" }} />
+            <Typography sx={{ color: "#64748B", fontSize: "10px", fontWeight: 700, textTransform: "uppercase" }}>
+              Relationship
+            </Typography>
+          </Stack>
+          <Typography sx={{ color: "#0F172A", fontWeight: 800, fontSize: "12.5px" }}>
+            {beneficiary.relationship || "Family"}
+          </Typography>
+        </Box>
+
+        {/* Transfer limit */}
+        <Box sx={{ p: 1.25, borderRadius: "8px", bgcolor: "#FFFFFF", border: "1px solid #E2E8F0" }}>
+          <Stack direction="row" spacing={0.75} sx={{ alignItems: "center", mb: 0.4 }}>
+            <AccountBalanceWalletIcon sx={{ fontSize: 14, color: "#A20A3A" }} />
+            <Typography sx={{ color: "#64748B", fontSize: "10px", fontWeight: 700, textTransform: "uppercase" }}>
+              Transfer Limit
+            </Typography>
+          </Stack>
+          <Typography sx={{ color: "#0F172A", fontWeight: 800, fontSize: "12.5px" }}>
+            ₹{(beneficiary.monthlyLimit ?? 200000).toLocaleString("en-IN")}{" "}
+            <span style={{ color: "#15803D", fontSize: "11px" }}>
+              (₹{(beneficiary.monthlyRemaining ?? 200000).toLocaleString("en-IN")} left)
+            </span>
+          </Typography>
+        </Box>
+
+        {/* Verification status */}
+        <Box sx={{ p: 1.25, borderRadius: "8px", bgcolor: "#FFFFFF", border: "1px solid #E2E8F0" }}>
+          <Stack direction="row" spacing={0.75} sx={{ alignItems: "center", mb: 0.4 }}>
+            {statusState === "VERIFIED" ? (
+              <VerifiedUserIcon sx={{ fontSize: 14, color: "#16A34A" }} />
+            ) : statusState === "FAILED" ? (
+              <CancelIcon sx={{ fontSize: 14, color: "#DC2626" }} />
+            ) : (
+              <HourglassTopIcon sx={{ fontSize: 14, color: "#B45309" }} />
+            )}
+            <Typography sx={{ color: "#64748B", fontSize: "10px", fontWeight: 700, textTransform: "uppercase" }}>
+              Verification Status
+            </Typography>
+          </Stack>
+          <Typography
+            sx={{
+              fontWeight: 800,
+              fontSize: "12.5px",
+              color: statusState === "VERIFIED" ? "#166534" : statusState === "FAILED" ? "#B91C1C" : "#92400E",
+            }}
+          >
+            {statusLabel}
+          </Typography>
+        </Box>
+      </Box>
+
+      <Divider sx={{ borderColor: "#E2E8F0", mb: 1.25 }} />
+      <Stack direction="row" sx={{ justifyContent: "flex-end", alignItems: "center" }}>
+        <Button
+          size="small"
+          variant="outlined"
+          color="error"
+          startIcon={<DeleteIcon sx={{ fontSize: 14 }} />}
+          onClick={(e) => onRemove(beneficiary, e)}
+          sx={{
+            height: 28,
+            px: 1.5,
+            borderRadius: "6px",
+            fontWeight: 800,
+            fontSize: "11px",
+            textTransform: "none",
+          }}
+        >
+          Remove Beneficiary
+        </Button>
+      </Stack>
+    </Box>
+  );
+};
+
 export const WorkstationStep2: React.FC<WorkstationStep2Props> = ({
   customer,
   beneficiaries,
   selectedBeneficiary,
   onSelectBeneficiary,
+  onToggleBeneficiaryFavorite,
   amount,
   onAmountChange,
   pricingResult: initialPricingResult,
@@ -100,12 +390,14 @@ export const WorkstationStep2: React.FC<WorkstationStep2Props> = ({
   const router = useRouter();
   const [searchTerm, setSearchTerm] = useState("");
   const [filterType, setFilterType] = useState<"all" | "favorite">("all");
+  const [statusFilter, setStatusFilter] = useState<"ALL" | "VERIFIED" | "PENDING" | "FAILED">("ALL");
   const [sortBy, setSortBy] = useState<"recent" | "used" | "alphabetical">("recent");
+  const [statusMenuAnchor, setStatusMenuAnchor] = useState<null | HTMLElement>(null);
+  const [sortMenuAnchor, setSortMenuAnchor] = useState<null | HTMLElement>(null);
+  const [customerDrawerOpen, setCustomerDrawerOpen] = useState(false);
 
-  // Track which row/card is expanded for inline details
-  const [expandedBeneficiaryId, setExpandedBeneficiaryId] = useState<string | null>(
-    selectedBeneficiary?.id || null
-  );
+  // Track which row/card is expanded for inline details (always collapsed on initial load)
+  const [expandedBeneficiaryId, setExpandedBeneficiaryId] = useState<string | null>(null);
 
   const toggleExpandRow = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -171,18 +463,15 @@ export const WorkstationStep2: React.FC<WorkstationStep2Props> = ({
     };
   }, [selectedBeneficiary?.id]);
 
-  // Navigate to dedicated Add Beneficiary page
-  const handleNavigateToAddBeneficiary = () => {
-    if (typeof window !== "undefined") {
-      sessionStorage.setItem("draftCustomerId", customer?.id || "");
-      sessionStorage.setItem("draftCustomerMobile", customer?.mobile || "");
-      sessionStorage.setItem("draftCustomerName", customer?.name || "");
-    }
+  // Navigate to dedicated Add Beneficiary page via server-side authenticated session
+  const handleNavigateToAddBeneficiary = async () => {
     useTransactionMemoryStore.getState().setSelectedCustomer(customer);
     useTransactionMemoryStore.getState().setReferrerUrl("/retailer/dmt");
-    router.push(
-      `/retailer/beneficiaries/add?customerId=${customer?.id || ""}&customerMobile=${customer?.mobile || ""}`
-    );
+    await retailerApi.createBeneficiarySession({
+      customer_id: customer?.public_id || customer?.id,
+      referrer: "/retailer/dmt",
+    });
+    router.push("/retailer/beneficiaries/add");
   };
 
   // Navigate to dedicated Remove Beneficiary page
@@ -191,7 +480,7 @@ export const WorkstationStep2: React.FC<WorkstationStep2Props> = ({
     if (typeof window !== "undefined") {
       sessionStorage.setItem("selected_bene_for_remove", JSON.stringify(b));
     }
-    router.push(`/retailer/beneficiaries/remove?id=${b.id}&customerId=${customer?.id || ""}`);
+    router.push(`/retailer/beneficiaries/remove?id=${b.id}`);
   };
 
   // Handle transaction mode changes
@@ -267,6 +556,7 @@ export const WorkstationStep2: React.FC<WorkstationStep2Props> = ({
   const hasInsufficientWallet = amount > 0 && totalDebit > (pricingResult?.walletBalance ?? 0);
 
   const [localBeneficiaries, setLocalBeneficiaries] = useState<BeneficiaryData[]>(beneficiaries);
+  const togglingFavIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     setLocalBeneficiaries(beneficiaries);
   }, [beneficiaries]);
@@ -276,16 +566,42 @@ export const WorkstationStep2: React.FC<WorkstationStep2Props> = ({
       e.stopPropagation();
       e.preventDefault();
     }
+    if (!bId || togglingFavIdsRef.current.has(bId)) return;
+
+    const currentItem = localBeneficiaries.find((b) => b.id === bId || b.beneficiaryCode === bId);
+    const previousFav = Boolean(currentItem?.isFavorite);
+    togglingFavIdsRef.current.add(bId);
+
     setLocalBeneficiaries((prev) =>
-      prev.map((b) => (b.id === bId ? { ...b, isFavorite: !b.isFavorite } : b))
+      prev.map((b) => (b.id === bId || b.beneficiaryCode === bId ? { ...b, isFavorite: !previousFav } : b))
     );
     try {
-      await retailerApi.toggleBeneficiaryFavorite(bId);
-    } catch (err) {
+      const res = onToggleBeneficiaryFavorite
+        ? await onToggleBeneficiaryFavorite(bId)
+        : await retailerApi.toggleBeneficiaryFavorite(bId);
+
+      if (res?.status === "ERROR" || res?.success === false) {
+        throw new Error(res?.message || "Failed to update beneficiary favorite state");
+      }
+
+      const rawFav = res?.data?.is_favourite ?? res?.data?.is_favorite;
+      const finalFav = typeof rawFav === "boolean" ? rawFav : !previousFav;
+      setLocalBeneficiaries((prev) =>
+        prev.map((b) => (b.id === bId || b.beneficiaryCode === bId ? { ...b, isFavorite: finalFav } : b))
+      );
+    } catch (err: any) {
       console.error("Failed to toggle beneficiary favorite in DB:", err);
       setLocalBeneficiaries((prev) =>
-        prev.map((b) => (b.id === bId ? { ...b, isFavorite: !b.isFavorite } : b))
+        prev.map((b) => (b.id === bId || b.beneficiaryCode === bId ? { ...b, isFavorite: previousFav } : b))
       );
+      notificationUI.failure({
+        title: "Favourite Update Failed",
+        description: err?.response?.data?.detail || err?.message || "Unable to update favourite status. Please try again.",
+        mode: "toast",
+        dedupeKey: `fav-err-${bId}`,
+      });
+    } finally {
+      togglingFavIdsRef.current.delete(bId);
     }
   };
 
@@ -293,17 +609,22 @@ export const WorkstationStep2: React.FC<WorkstationStep2Props> = ({
 
   // Filter and Sort Beneficiaries
   const filteredBeneficiaries = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
     return cleanBeneficiaries.filter((b) => {
       const matchesSearch =
-        (b.name || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
-        (b.accountNumber || "").includes(searchTerm) ||
-        (b.bankName || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
-        (b.ifsc || "").toLowerCase().includes(searchTerm.toLowerCase());
+        !q ||
+        (b.name || "").toLowerCase().includes(q) ||
+        (b.accountNumber || "").toLowerCase().includes(q) ||
+        (b.maskedAccountNumber || "").toLowerCase().includes(q) ||
+        (b.bankName || "").toLowerCase().includes(q) ||
+        (b.ifsc || "").toLowerCase().includes(q);
 
-      const matchesFilter = filterType === "favorite" ? b.isFavorite : true;
-      return matchesSearch && matchesFilter;
+      const matchesFavorite = filterType === "favorite" ? b.isFavorite : true;
+      const bStatus = resolveBeneficiaryVerificationStatus(b);
+      const matchesStatus = statusFilter === "ALL" ? true : bStatus === statusFilter;
+      return matchesSearch && matchesFavorite && matchesStatus;
     });
-  }, [cleanBeneficiaries, searchTerm, filterType]);
+  }, [cleanBeneficiaries, searchTerm, filterType, statusFilter]);
 
   const sortedBeneficiaries = useMemo(() => {
     return [...filteredBeneficiaries].sort((a, b) => {
@@ -325,7 +646,7 @@ export const WorkstationStep2: React.FC<WorkstationStep2Props> = ({
   // Reset page to 1 whenever search, filter, or sort changes
   useEffect(() => {
     setPage(1);
-  }, [searchTerm, filterType, sortBy]);
+  }, [searchTerm, filterType, statusFilter, sortBy]);
 
   const totalBeneficiariesCount = sortedBeneficiaries.length;
   const effectivePageSize = typeof rowsPerPage === "number" ? rowsPerPage : 10;
@@ -352,8 +673,8 @@ export const WorkstationStep2: React.FC<WorkstationStep2Props> = ({
     totalBeneficiariesCount === 0
       ? 0
       : viewMode === "scroll" || rowsPerPage === "all"
-      ? 1
-      : (page - 1) * effectivePageSize + 1;
+        ? 1
+        : (page - 1) * effectivePageSize + 1;
   const endRecordIndex =
     viewMode === "scroll" || rowsPerPage === "all"
       ? totalBeneficiariesCount
@@ -409,28 +730,32 @@ export const WorkstationStep2: React.FC<WorkstationStep2Props> = ({
             left: 0,
             right: 0,
             height: "3px",
-            background: "var(--brand-gradient, linear-gradient(135deg, #0F3B7D 0%, #D4AF37 100%))",
+            background: "var(--brand-gradient, linear-gradient(135deg, #A20A3A 0%, #FF9933 100%))",
           }}
         />
 
-        {/* Customer Header Component */}
+        {/* Icon-Only Customer Header Component */}
         <CustomerSummaryHeader
           customer={customer}
+          beneficiaries={localBeneficiaries}
           onChangeCustomer={() => {
             if (onBack) onBack();
           }}
           onViewCustomerProfile={() => {
+            setCustomerDrawerOpen(true);
+          }}
+          onEditCustomer={() => {
             if (onBack) onBack();
           }}
         />
 
-        {/* ── CONSOLE HEADER: TITLE, VIEW TOGGLE & + ADD BENEFICIARY BUTTON ── */}
+        {/* ── CONSOLE HEADER: TITLE, ICON VIEW TOGGLE & + ADD BENEFICIARY BUTTON ── */}
         <Stack
           direction="row"
           sx={{
             justifyContent: "space-between",
             alignItems: "center",
-            mb: 1.5,
+            mb: 1.25,
             flexWrap: { xs: "wrap", sm: "nowrap" },
             gap: 1,
             width: "100%",
@@ -442,125 +767,112 @@ export const WorkstationStep2: React.FC<WorkstationStep2Props> = ({
                 fontWeight: 900,
                 fontSize: { xs: "15px", sm: "17px" },
                 letterSpacing: "-0.2px",
-                color: "var(--brand-primary, #0F3B7D)",
+                color: "var(--brand-primary, #A20A3A)",
                 whiteSpace: "nowrap",
               }}
             >
               Beneficiary Selection
             </Typography>
             <Chip
-              label={`${filteredBeneficiaries.length}${
-                filteredBeneficiaries.length !== cleanBeneficiaries.length ? ` / ${cleanBeneficiaries.length}` : ""
-              }`}
+              label={`${filteredBeneficiaries.length}${filteredBeneficiaries.length !== cleanBeneficiaries.length ? ` / ${cleanBeneficiaries.length}` : ""
+                }`}
               size="small"
               sx={{
                 height: 22,
                 px: 0.5,
                 fontSize: "11px",
                 fontWeight: 800,
-                bgcolor: "var(--brand-surface, #EFF6FF)",
-                color: "var(--brand-primary, #0F3B7D)",
-                border: "1px solid var(--brand-border, rgba(15, 59, 125, 0.25))",
+                bgcolor: "var(--brand-surface, #FAF8F9)",
+                color: "var(--brand-primary, #A20A3A)",
+                border: "1px solid var(--brand-border, rgba(162, 10, 58, 0.25))",
               }}
             />
           </Stack>
 
-          <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexShrink: 0 }}>
-            {/* View Mode Toggle: Paginated vs Scroll */}
+          <Stack direction="row" spacing={0.75} sx={{ alignItems: "center", flexShrink: 0 }}>
+            {/* Compact Icon View Mode Toggle: Paginated vs Scroll */}
             <Box
               sx={{
                 display: "inline-flex",
                 alignItems: "center",
-                bgcolor: "var(--background-secondary, #F8FAFC)",
-                border: "1px solid var(--border, #E2E8F0)",
+                bgcolor: "var(--background-secondary, #FAF8F9)",
+                border: "1px solid var(--brand-border, rgba(162, 10, 58, 0.2))",
                 borderRadius: "8px",
-                p: 0.3,
-                gap: 0.3,
+                p: 0.25,
+                gap: 0.25,
               }}
             >
-              <Button
-                size="small"
+              <TooltipIconButton
+                tooltip="Paginated View"
+                ariaLabel="Paginated View"
+                testId="view-mode-paginated"
                 onClick={() => {
                   setViewMode("paginated");
                   if (rowsPerPage === "all") setRowsPerPage(5);
                   setPage(1);
                 }}
-                startIcon={<FormatListNumberedIcon sx={{ fontSize: 13 }} />}
                 sx={{
+                  width: 28,
                   height: 28,
-                  px: 1,
                   borderRadius: "6px",
-                  fontSize: "11px",
-                  fontWeight: 800,
-                  textTransform: "none",
-                  bgcolor: viewMode === "paginated" ? "var(--brand-surface, #EFF6FF)" : "transparent",
-                  color: viewMode === "paginated" ? "var(--brand-primary, #0F3B7D)" : "var(--text-muted, #64748B)",
-                  border: viewMode === "paginated" ? "1px solid var(--brand-border, rgba(15, 59, 125, 0.25))" : "1px solid transparent",
-                  "&:hover": {
-                    bgcolor: "var(--brand-surface, #EFF6FF)",
-                  },
+                  bgcolor: viewMode === "paginated" ? "#FFFFFF" : "transparent",
+                  color: viewMode === "paginated" ? "var(--brand-primary, #A20A3A)" : "#64748B",
+                  border: viewMode === "paginated" ? "1px solid var(--brand-border, rgba(162, 10, 58, 0.28))" : "1px solid transparent",
+                  "&:hover": { bgcolor: "#FFFFFF", color: "var(--brand-primary, #A20A3A)" },
                 }}
               >
-                Pages
-              </Button>
+                <FormatListNumberedIcon sx={{ fontSize: 15 }} />
+              </TooltipIconButton>
 
-              <Button
-                size="small"
+              <TooltipIconButton
+                tooltip="Scroll All View"
+                ariaLabel="Scroll All View"
+                testId="view-mode-scroll"
                 onClick={() => {
                   setViewMode("scroll");
                   setRowsPerPage("all");
                 }}
-                startIcon={<UnfoldMoreIcon sx={{ fontSize: 13 }} />}
                 sx={{
+                  width: 28,
                   height: 28,
-                  px: 1,
                   borderRadius: "6px",
-                  fontSize: "11px",
-                  fontWeight: 800,
-                  textTransform: "none",
-                  bgcolor: viewMode === "scroll" ? "var(--brand-surface, #EFF6FF)" : "transparent",
-                  color: viewMode === "scroll" ? "var(--brand-primary, #0F3B7D)" : "var(--text-muted, #64748B)",
-                  border: viewMode === "scroll" ? "1px solid var(--brand-border, rgba(15, 59, 125, 0.25))" : "1px solid transparent",
-                  "&:hover": {
-                    bgcolor: "var(--brand-surface, #EFF6FF)",
-                  },
+                  bgcolor: viewMode === "scroll" ? "#FFFFFF" : "transparent",
+                  color: viewMode === "scroll" ? "var(--brand-primary, #A20A3A)" : "#64748B",
+                  border: viewMode === "scroll" ? "1px solid var(--brand-border, rgba(162, 10, 58, 0.28))" : "1px solid transparent",
+                  "&:hover": { bgcolor: "#FFFFFF", color: "var(--brand-primary, #A20A3A)" },
                 }}
               >
-                Scroll
-              </Button>
+                <UnfoldMoreIcon sx={{ fontSize: 16 }} />
+              </TooltipIconButton>
             </Box>
 
-            <Button
-              size="small"
-              variant="contained"
-              startIcon={<PersonAddIcon sx={{ fontSize: 15, color: "#FFFFFF" }} />}
+            <TooltipIconButton
+              tooltip="Add Beneficiary"
+              ariaLabel="Add Beneficiary"
+              testId="add-beneficiary-btn"
               onClick={handleNavigateToAddBeneficiary}
               sx={{
+                width: 34,
                 height: 34,
-                px: 2,
                 borderRadius: "10px",
-                fontWeight: 900,
-                fontSize: "12px",
-                background: "var(--brand-gradient, linear-gradient(135deg, #0F3B7D 0%, #D4AF37 100%))",
+                background: "var(--brand-gradient, linear-gradient(135deg, #A20A3A 0%, #FF9933 100%))",
                 color: "#FFFFFF",
-                textTransform: "none",
-                whiteSpace: "nowrap",
-                boxShadow: "0 4px 12px rgba(15, 23, 42, 0.14)",
+                boxShadow: "0 4px 12px rgba(162, 10, 58, 0.18)",
                 transition: "all 0.2s ease-in-out",
                 "&:hover": {
                   filter: "brightness(1.06)",
-                  boxShadow: "0 6px 16px rgba(15, 23, 42, 0.2)",
+                  boxShadow: "0 6px 16px rgba(162, 10, 58, 0.26)",
                   transform: "translateY(-1px)",
                 },
               }}
             >
-              + Add Beneficiary
-            </Button>
+              <PersonAddIcon sx={{ fontSize: 18, color: "#FFFFFF" }} />
+            </TooltipIconButton>
           </Stack>
         </Stack>
 
-        {/* ── SEARCH & FILTER CONTROLS ── */}
-        <Stack direction={{ xs: "column", sm: "row" }} spacing={1} sx={{ mb: 2, width: "100%" }}>
+        {/* ── SEARCH & ICON-ONLY FILTER / SORT CONTROLS ── */}
+        <Stack direction="row" spacing={0.75} sx={{ mb: 1.5, width: "100%", alignItems: "center" }}>
           <TextField
             fullWidth
             size="small"
@@ -581,12 +893,24 @@ export const WorkstationStep2: React.FC<WorkstationStep2Props> = ({
               input: {
                 startAdornment: (
                   <InputAdornment position="start">
-                    <SearchIcon sx={{ color: "var(--brand-primary, #0F3B7D)", fontSize: 18 }} />
+                    <SearchIcon sx={{ color: "var(--brand-primary, #A20A3A)", fontSize: 18 }} />
                   </InputAdornment>
                 ),
+                endAdornment: searchTerm ? (
+                  <InputAdornment position="end">
+                    <TooltipIconButton
+                      tooltip="Clear search"
+                      ariaLabel="Clear search"
+                      onClick={() => setSearchTerm("")}
+                      sx={{ p: 0.4, color: "#64748B" }}
+                    >
+                      <CloseIcon sx={{ fontSize: 15 }} />
+                    </TooltipIconButton>
+                  </InputAdornment>
+                ) : null,
                 sx: {
-                  height: 38,
-                  borderRadius: "8px",
+                  height: 36,
+                  borderRadius: "9px",
                   bgcolor: "#FFFFFF",
                   color: "var(--text-primary, #0F172A)",
                   fontSize: "12.5px",
@@ -597,47 +921,126 @@ export const WorkstationStep2: React.FC<WorkstationStep2Props> = ({
             }}
           />
 
-          <Stack direction="row" spacing={1} sx={{ width: { xs: "100%", sm: "auto" } }}>
-            <Select
-              size="small"
-              value={filterType}
-              onChange={(e) => setFilterType(e.target.value as any)}
+          <Stack direction="row" spacing={0.75} sx={{ alignItems: "center", flexShrink: 0 }}>
+            <TooltipIconButton
+              tooltip={filterType === "favorite" ? "Showing Favorites Only (Click for All)" : "Filter Favorites Only"}
+              ariaLabel="Filter favorites"
+              testId="filter-favorites-btn"
+              onClick={() => setFilterType((prev) => (prev === "favorite" ? "all" : "favorite"))}
               sx={{
-                flex: { xs: 1, sm: "none" },
-                minWidth: { xs: 0, sm: 140 },
-                height: 38,
-                fontSize: "12px",
-                fontWeight: 700,
-                color: "var(--text-primary, #0F172A)",
-                bgcolor: "var(--background-secondary, #F8FAFC)",
-                borderRadius: "8px",
-                ".MuiSelect-icon": { color: "var(--text-secondary, #334155)" },
+                width: 36,
+                height: 36,
+                borderRadius: "9px",
+                border: "1px solid",
+                borderColor: filterType === "favorite" ? "#F59E0B" : "#CBD5E1",
+                bgcolor: filterType === "favorite" ? "#FFFBEB" : "#FFFFFF",
+                color: filterType === "favorite" ? "#D97706" : "#64748B",
+                "&:hover": { borderColor: "#F59E0B", bgcolor: "#FFFBEB" },
               }}
             >
-              <MenuItem value="all">All Beneficiaries</MenuItem>
-              <MenuItem value="favorite">⭐ Favorites Only</MenuItem>
-            </Select>
+              {filterType === "favorite" ? <StarIcon sx={{ fontSize: 18 }} /> : <StarBorderIcon sx={{ fontSize: 18 }} />}
+            </TooltipIconButton>
 
-            <Select
-              size="small"
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as any)}
+            <TooltipIconButton
+              tooltip={`Filter Status: ${statusFilter === "ALL" ? "All Status" : statusFilter}`}
+              ariaLabel="Status filter"
+              testId="filter-status-btn"
+              ariaHaspopup="menu"
+              ariaExpanded={Boolean(statusMenuAnchor)}
+              onClick={(e) => setStatusMenuAnchor(e.currentTarget)}
               sx={{
-                flex: { xs: 1, sm: "none" },
-                minWidth: { xs: 0, sm: 140 },
-                height: 38,
-                fontSize: "12px",
-                fontWeight: 700,
-                color: "var(--text-primary, #0F172A)",
-                bgcolor: "var(--background-secondary, #F8FAFC)",
-                borderRadius: "8px",
-                ".MuiSelect-icon": { color: "var(--text-secondary, #334155)" },
+                width: 36,
+                height: 36,
+                borderRadius: "9px",
+                border: "1px solid",
+                borderColor: statusFilter !== "ALL" ? "var(--brand-primary, #A20A3A)" : "#CBD5E1",
+                bgcolor: statusFilter !== "ALL" ? "#FAF8F9" : "#FFFFFF",
+                color: statusFilter !== "ALL" ? "var(--brand-primary, #A20A3A)" : "#475569",
+                "&:hover": { borderColor: "var(--brand-primary, #A20A3A)", bgcolor: "#FAF8F9" },
               }}
             >
-              <MenuItem value="recent">Sort: Most Recent</MenuItem>
-              <MenuItem value="used">Sort: Highest Used</MenuItem>
-              <MenuItem value="alphabetical">Sort: A-Z</MenuItem>
-            </Select>
+              <FilterListIcon sx={{ fontSize: 18 }} />
+            </TooltipIconButton>
+
+            <Menu
+              anchorEl={statusMenuAnchor}
+              open={Boolean(statusMenuAnchor)}
+              onClose={() => setStatusMenuAnchor(null)}
+              anchorOrigin={{ vertical: "bottom", horizontal: "right" }}
+              transformOrigin={{ vertical: "top", horizontal: "right" }}
+            >
+              {[
+                { val: "ALL", label: "All Status" },
+                { val: "VERIFIED", label: "Verified" },
+                { val: "PENDING", label: "Pending" },
+                { val: "FAILED", label: "Failed" },
+              ].map((opt) => (
+                <MenuItem
+                  key={opt.val}
+                  selected={statusFilter === opt.val}
+                  onClick={() => {
+                    setStatusFilter(opt.val as any);
+                    setStatusMenuAnchor(null);
+                  }}
+                  sx={{ fontSize: "12.5px", fontWeight: statusFilter === opt.val ? 800 : 600 }}
+                >
+                  <ListItemIcon sx={{ minWidth: 26 }}>
+                    {statusFilter === opt.val && <CheckIcon sx={{ fontSize: 15, color: "#A20A3A" }} />}
+                  </ListItemIcon>
+                  <ListItemText primary={opt.label} />
+                </MenuItem>
+              ))}
+            </Menu>
+
+            <TooltipIconButton
+              tooltip={`Sort By: ${sortBy === "used" ? "Most Used" : sortBy === "alphabetical" ? "A–Z" : "Recent"}`}
+              ariaLabel="Sort beneficiaries"
+              testId="sort-bene-btn"
+              ariaHaspopup="menu"
+              ariaExpanded={Boolean(sortMenuAnchor)}
+              onClick={(e) => setSortMenuAnchor(e.currentTarget)}
+              sx={{
+                width: 36,
+                height: 36,
+                borderRadius: "9px",
+                border: "1px solid",
+                borderColor: sortBy !== "recent" ? "var(--brand-primary, #A20A3A)" : "#CBD5E1",
+                bgcolor: sortBy !== "recent" ? "#FAF8F9" : "#FFFFFF",
+                color: sortBy !== "recent" ? "var(--brand-primary, #A20A3A)" : "#475569",
+                "&:hover": { borderColor: "var(--brand-primary, #A20A3A)", bgcolor: "#FAF8F9" },
+              }}
+            >
+              <SwapVertIcon sx={{ fontSize: 18 }} />
+            </TooltipIconButton>
+
+            <Menu
+              anchorEl={sortMenuAnchor}
+              open={Boolean(sortMenuAnchor)}
+              onClose={() => setSortMenuAnchor(null)}
+              anchorOrigin={{ vertical: "bottom", horizontal: "right" }}
+              transformOrigin={{ vertical: "top", horizontal: "right" }}
+            >
+              {[
+                { val: "recent", label: "Sort: Recent" },
+                { val: "used", label: "Sort: Most Used" },
+                { val: "alphabetical", label: "Sort: A–Z" },
+              ].map((opt) => (
+                <MenuItem
+                  key={opt.val}
+                  selected={sortBy === opt.val}
+                  onClick={() => {
+                    setSortBy(opt.val as any);
+                    setSortMenuAnchor(null);
+                  }}
+                  sx={{ fontSize: "12.5px", fontWeight: sortBy === opt.val ? 800 : 600 }}
+                >
+                  <ListItemIcon sx={{ minWidth: 26 }}>
+                    {sortBy === opt.val && <CheckIcon sx={{ fontSize: 15, color: "#A20A3A" }} />}
+                  </ListItemIcon>
+                  <ListItemText primary={opt.label} />
+                </MenuItem>
+              ))}
+            </Menu>
           </Stack>
         </Stack>
 
@@ -725,7 +1128,7 @@ export const WorkstationStep2: React.FC<WorkstationStep2Props> = ({
                   borderRadius: "8px",
                   fontWeight: 800,
                   fontSize: "13px",
-                  background: "var(--brand-gradient, linear-gradient(135deg, #0F3B7D 0%, #D4AF37 100%))",
+                  background: "var(--brand-gradient, linear-gradient(135deg, #A20A3A 0%, #FF9933 100%))",
                   color: "#FFFFFF",
                   textTransform: "none",
                 }}
@@ -736,15 +1139,19 @@ export const WorkstationStep2: React.FC<WorkstationStep2Props> = ({
           ) : (
             <>
               {/* ── 1. MOBILE BENEFICIARY CARD VIEW (xs / sm only) ── */}
-              <Box sx={{ display: { xs: "flex", md: "none" }, flexDirection: "column", gap: 1.5, width: "100%" }}>
-                {displayedBeneficiaries.map((b) => {
+              <Box sx={{ display: { xs: "flex", md: "none" }, flexDirection: "column", gap: 1.25, width: "100%" }}>
+                {displayedBeneficiaries.map((b, idx) => {
                   const isSelected =
                     selectedBeneficiary?.id === b.id ||
                     (selectedBeneficiary?.accountNumber &&
                       b.accountNumber &&
                       selectedBeneficiary.accountNumber === b.accountNumber);
                   const isExpanded = expandedBeneficiaryId === b.id;
-                  const rawAccount = b.accountNumber || b.maskedAccountNumber || "";
+                  const maskedLast4 = formatMaskedLast4(b.accountNumber, b.maskedAccountNumber);
+                  const serialNo =
+                    viewMode === "scroll" || rowsPerPage === "all"
+                      ? idx + 1
+                      : (page - 1) * effectivePageSize + idx + 1;
 
                   return (
                     <Paper
@@ -754,36 +1161,39 @@ export const WorkstationStep2: React.FC<WorkstationStep2Props> = ({
                       sx={{
                         p: 1.5,
                         borderRadius: "14px",
-                        bgcolor: isSelected ? "var(--brand-surface, #EFF6FF)" : "#FFFFFF",
-                        border: isSelected ? "1.5px solid var(--brand-primary, #0F3B7D)" : "1px solid var(--border, #E2E8F0)",
-                        boxShadow: isSelected ? "0 4px 14px rgba(15, 23, 42, 0.08)" : "none",
+                        bgcolor: isSelected ? "#F0FDF4" : "#FFFFFF",
+                        border: isSelected ? "1.5px solid #16A34A" : "1px solid #E2E8F0",
+                        boxShadow: isSelected ? "0 4px 12px rgba(22, 163, 74, 0.1)" : "none",
                         cursor: "pointer",
                         transition: "all 0.15s ease",
                       }}
                     >
-                      {/* Top Row: Avatar + Name + Bank + Status */}
-                      <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", mb: 1 }}>
-                        <Box sx={{ display: "flex", alignItems: "center", gap: 1, minWidth: 0, flex: 1 }}>
-                          <Avatar
-                            sx={{
-                              width: 34,
-                              height: 34,
-                              background: isSelected ? "var(--brand-gradient)" : "#E2E8F0",
-                              color: isSelected ? "#FFFFFF" : "var(--text-primary, #0F172A)",
-                              fontWeight: 900,
-                              fontSize: "12px",
-                              flexShrink: 0,
-                            }}
-                          >
-                            {(b.name || "B").slice(0, 2).toUpperCase()}
-                          </Avatar>
+                      {/* Top Row: Bank Logo + Name + Favourite + Status + Actions */}
+                      <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1, mb: 1 }}>
+                        <Box sx={{ display: "flex", alignItems: "center", gap: 1.25, minWidth: 0, flex: 1 }}>
+                          <BeneficiaryBankLogo
+                            beneficiary={b}
+                            size={42}
+                            testId={`mobile-bene-logo-${b.id}`}
+                          />
                           <Box sx={{ minWidth: 0, flex: 1 }}>
-                            <Box sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
+                            <Box sx={{ display: "flex", alignItems: "center", gap: 0.4 }}>
+                              <Typography
+                                sx={{
+                                  fontSize: "10.5px",
+                                  fontFamily: "monospace",
+                                  fontWeight: 700,
+                                  color: "#64748B",
+                                  flexShrink: 0,
+                                }}
+                              >
+                                #{serialNo}
+                              </Typography>
                               <Typography
                                 sx={{
                                   fontWeight: 900,
-                                  color: isSelected ? "var(--brand-primary, #0F3B7D)" : "var(--text-primary, #0F172A)",
-                                  fontSize: "14px",
+                                  color: isSelected ? "#166534" : "#0F172A",
+                                  fontSize: "13.5px",
                                   whiteSpace: "nowrap",
                                   overflow: "hidden",
                                   textOverflow: "ellipsis",
@@ -791,188 +1201,126 @@ export const WorkstationStep2: React.FC<WorkstationStep2Props> = ({
                               >
                                 {b.name}
                               </Typography>
-                              <IconButton
-                                size="small"
+                              <TooltipIconButton
+                                tooltip={b.isFavorite ? "Remove from Favorites" : "Mark as Favorite"}
+                                ariaLabel={b.isFavorite ? "Remove from Favorites" : "Mark as Favorite"}
+                                testId={`mobile-fav-bene-${b.id}`}
                                 onClick={(e) => handleToggleBeneficiaryFavorite(b.id, e)}
-                                sx={{ p: 0.25 }}
-                                title={b.isFavorite ? "Remove from Favorites" : "Mark as Favorite"}
+                                sx={{ p: 0.25, "&:hover": { transform: "scale(1.12)" } }}
                               >
                                 {b.isFavorite ? (
-                                  <StarIcon sx={{ color: "var(--brand-secondary, #D4AF37)", fontSize: 16 }} />
+                                  <StarIcon sx={{ color: "#F59E0B", fontSize: 16 }} />
                                 ) : (
-                                  <StarBorderIcon sx={{ color: "#94A3B8", fontSize: 16, "&:hover": { color: "var(--brand-primary, #0F3B7D)" } }} />
+                                  <StarBorderIcon sx={{ color: "#94A3B8", fontSize: 16, "&:hover": { color: "#A20A3A" } }} />
                                 )}
-                              </IconButton>
+                              </TooltipIconButton>
                             </Box>
-                            <Typography sx={{ color: "var(--brand-primary, #0F3B7D)", fontSize: "11.5px", fontWeight: 700 }}>
-                              {b.bankName}
+                            <Typography sx={{ color: "#475569", fontSize: "11.5px", fontWeight: 700 }} noWrap>
+                              {b.bankName} · <span style={{ fontFamily: "monospace" }}>{maskedLast4}</span>
                             </Typography>
                           </Box>
                         </Box>
 
-                        <Chip
-                          icon={<CheckCircleIcon sx={{ "&&": { color: "#16A34A", fontSize: 11 } }} />}
-                          label="Verified"
-                          size="small"
-                          sx={{
-                            height: 20,
-                            bgcolor: "#DCFCE7",
-                            color: "#166534",
-                            fontWeight: 800,
-                            fontSize: "9.5px",
-                          }}
-                        />
+                        <VerificationStatusIcon beneficiary={b} />
                       </Box>
 
-                      {/* Middle Row: Account Number + Limits */}
+                      {/* Middle Row: Limits + Icon Actions (Masked Account stays compact above; IFSC/additional details hidden until expanded) */}
                       <Box
                         sx={{
                           display: "flex",
                           justifyContent: "space-between",
                           alignItems: "center",
-                          p: 1,
+                          p: 0.85,
+                          px: 1,
                           borderRadius: "8px",
-                          bgcolor: "var(--background-secondary, #F8FAFC)",
-                          border: "1px solid var(--border, #E2E8F0)",
-                          mb: 1,
+                          bgcolor: "#FAF8F9",
+                          border: "1px solid #E2E8F0",
+                          gap: 1,
                         }}
                       >
-                        <Box>
-                          <Typography sx={{ color: "var(--text-muted, #64748B)", fontSize: "9.5px", fontWeight: 700 }}>
-                            ACCOUNT NUMBER
+                        <Box sx={{ minWidth: 0 }}>
+                          <Typography sx={{ color: "#0F172A", fontSize: "11.5px", fontWeight: 800 }}>
+                            ₹{(b.monthlyLimit ?? 200000).toLocaleString("en-IN")}
                           </Typography>
-                          <Typography
-                            sx={{
-                              color: "var(--text-primary, #0F172A)",
-                              fontFamily: "monospace",
-                              fontSize: "12.5px",
-                              fontWeight: 800,
-                            }}
-                          >
-                            {rawAccount}
+                          <Typography sx={{ color: "#15803D", fontSize: "11px", fontWeight: 700 }}>
+                            ₹{(b.monthlyRemaining ?? 200000).toLocaleString("en-IN")} left
                           </Typography>
                         </Box>
-                        <Box sx={{ textAlign: "right" }}>
-                          <Typography sx={{ color: "var(--text-muted, #64748B)", fontSize: "9.5px", fontWeight: 700 }}>
-                            MONTHLY REMAINING
-                          </Typography>
-                          <Typography
-                            sx={{
-                              color: "#15803D",
-                              fontFamily: "monospace",
-                              fontSize: "12.5px",
-                              fontWeight: 800,
-                            }}
-                          >
-                            ₹{(b.monthlyRemaining ?? 200000).toLocaleString()}
-                          </Typography>
-                        </Box>
-                      </Box>
 
-                      {/* Bottom Action Controls */}
-                      <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                        <Button
-                          size="small"
-                          variant="text"
-                          onClick={(e) => toggleExpandRow(b.id, e)}
-                          endIcon={
-                            isExpanded ? (
-                              <KeyboardArrowUpIcon sx={{ fontSize: 15 }} />
+                        <Stack direction="row" spacing={0.5} sx={{ alignItems: "center", flexShrink: 0 }}>
+                          <TooltipIconButton
+                            tooltip={isExpanded ? "Hide beneficiary details" : "View beneficiary details"}
+                            ariaLabel="View beneficiary details"
+                            testId={`mobile-view-details-${b.id}`}
+                            onClick={(e) => toggleExpandRow(b.id, e)}
+                            sx={{
+                              width: 30,
+                              height: 30,
+                              borderRadius: "8px",
+                              border: "1px solid",
+                              borderColor: isExpanded ? "#A20A3A" : "#CBD5E1",
+                              bgcolor: isExpanded ? "#FAF5F6" : "#FFFFFF",
+                              color: isExpanded ? "#A20A3A" : "#475569",
+                            }}
+                          >
+                            {isExpanded ? <VisibilityOffIcon sx={{ fontSize: 16 }} /> : <VisibilityIcon sx={{ fontSize: 16 }} />}
+                          </TooltipIconButton>
+
+                          <TooltipIconButton
+                            tooltip={isExpanded ? "Collapse details" : "Expand details"}
+                            ariaLabel={isExpanded ? "Collapse beneficiary details" : "Expand beneficiary details"}
+                            ariaExpanded={isExpanded}
+                            testId={`mobile-expand-bene-${b.id}`}
+                            onClick={(e) => toggleExpandRow(b.id, e)}
+                            sx={{
+                              width: 30,
+                              height: 30,
+                              borderRadius: "8px",
+                              border: "1px solid",
+                              borderColor: isExpanded ? "#A20A3A" : "#CBD5E1",
+                              bgcolor: isExpanded ? "#FAF5F6" : "#FFFFFF",
+                              color: isExpanded ? "#A20A3A" : "#475569",
+                            }}
+                          >
+                            {isExpanded ? <KeyboardArrowUpIcon sx={{ fontSize: 17 }} /> : <KeyboardArrowDownIcon sx={{ fontSize: 17 }} />}
+                          </TooltipIconButton>
+
+                          <TooltipIconButton
+                            tooltip={isSelected ? "Selected beneficiary" : "Select beneficiary"}
+                            ariaLabel={isSelected ? "Selected" : "Select beneficiary"}
+                            testId={`mobile-select-bene-${b.id}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleRowClick(b);
+                            }}
+                            sx={{
+                              width: 30,
+                              height: 30,
+                              borderRadius: "999px",
+                              bgcolor: isSelected ? "#16A34A" : "#FFFFFF",
+                              border: isSelected ? "1.5px solid #16A34A" : "1.5px solid #A20A3A",
+                              color: isSelected ? "#FFFFFF" : "#A20A3A",
+                              "&:hover": {
+                                bgcolor: isSelected ? "#15803D" : "#FAF5F6",
+                              },
+                            }}
+                          >
+                            {isSelected ? (
+                              <CheckIcon sx={{ fontSize: 16, color: "#FFFFFF" }} />
                             ) : (
-                              <KeyboardArrowDownIcon sx={{ fontSize: 15 }} />
-                            )
-                          }
-                          sx={{
-                            color: isExpanded ? "var(--brand-primary, #0F3B7D)" : "var(--text-muted, #64748B)",
-                            fontSize: "11px",
-                            fontWeight: 700,
-                            p: 0,
-                            textTransform: "none",
-                          }}
-                        >
-                          {isExpanded ? "Hide Details" : "View Details"}
-                        </Button>
-
-                        <Button
-                          size="small"
-                          variant={isSelected ? "contained" : "outlined"}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleRowClick(b);
-                          }}
-                          sx={{
-                            height: 28,
-                            px: 1.5,
-                            fontSize: "11px",
-                            fontWeight: 800,
-                            borderRadius: "6px",
-                            bgcolor: isSelected ? "var(--brand-primary, #0F3B7D)" : "transparent",
-                            borderColor: isSelected ? "var(--brand-primary, #0F3B7D)" : "#CBD5E1",
-                            color: isSelected ? "#FFFFFF" : "var(--text-secondary, #334155)",
-                            textTransform: "none",
-                          }}
-                        >
-                          {isSelected ? "Selected ✓" : "Select"}
-                        </Button>
+                              <RadioButtonUncheckedIcon sx={{ fontSize: 16, color: "#A20A3A" }} />
+                            )}
+                          </TooltipIconButton>
+                        </Stack>
                       </Box>
 
                       {/* Collapsible Mobile Details */}
                       <Collapse in={isExpanded} timeout="auto" unmountOnExit>
-                        <Box
-                          sx={{
-                            mt: 1.25,
-                            pt: 1.25,
-                            borderTop: "1px dashed #CBD5E1",
-                            display: "grid",
-                            gridTemplateColumns: "repeat(2, 1fr)",
-                            gap: 1,
-                          }}
-                        >
-                          <Box>
-                            <Typography sx={{ color: "var(--text-muted, #64748B)", fontSize: "9.5px", fontWeight: 700 }}>IFSC</Typography>
-                            <Typography sx={{ color: "var(--brand-primary, #0F3B7D)", fontFamily: "monospace", fontSize: "11.5px", fontWeight: 700 }}>
-                              {b.ifsc}
-                            </Typography>
-                          </Box>
-                          <Box>
-                            <Typography sx={{ color: "var(--text-muted, #64748B)", fontSize: "9.5px", fontWeight: 700 }}>Branch</Typography>
-                            <Typography sx={{ color: "var(--text-primary, #0F172A)", fontSize: "11.5px", fontWeight: 600 }}>
-                              {b.branchName || "Main Branch"}
-                            </Typography>
-                          </Box>
-                          <Box>
-                            <Typography sx={{ color: "var(--text-muted, #64748B)", fontSize: "9.5px", fontWeight: 700 }}>Daily Remaining</Typography>
-                            <Typography sx={{ color: "#15803D", fontSize: "11.5px", fontWeight: 700 }}>
-                              ₹{(b.todayRemaining ?? 24990).toLocaleString()}
-                            </Typography>
-                          </Box>
-                          <Box>
-                            <Typography sx={{ color: "var(--text-muted, #64748B)", fontSize: "9.5px", fontWeight: 700 }}>Relationship</Typography>
-                            <Typography sx={{ color: "var(--brand-primary, #0F3B7D)", fontSize: "11.5px", fontWeight: 700 }}>
-                              {b.relationship || "Family"}
-                            </Typography>
-                          </Box>
-
-                          <Box sx={{ gridColumn: "span 2", mt: 0.5 }}>
-                            <Button
-                              size="small"
-                              variant="outlined"
-                              color="error"
-                              startIcon={<DeleteIcon sx={{ fontSize: 13 }} />}
-                              onClick={(e) => handleNavigateToRemoveBeneficiary(b, e)}
-                              sx={{
-                                height: 26,
-                                px: 1.25,
-                                borderRadius: "6px",
-                                fontSize: "10.5px",
-                                fontWeight: 800,
-                                textTransform: "none",
-                                width: "100%",
-                              }}
-                            >
-                              Remove Beneficiary
-                            </Button>
-                          </Box>
+                        <Box data-testid={`mobile-expanded-${b.id}`} sx={{ mt: 1 }}>
+                          <ExpandedBeneficiaryPanel
+                            beneficiary={b}
+                            onRemove={handleNavigateToRemoveBeneficiary}
+                          />
                         </Box>
                       </Collapse>
                     </Paper>
@@ -988,40 +1336,61 @@ export const WorkstationStep2: React.FC<WorkstationStep2Props> = ({
                   sx={{
                     bgcolor: "#FFFFFF",
                     borderRadius: "10px",
-                    border: "1px solid var(--border, #E2E8F0)",
-                    overflow: "visible",
+                    border: "1px solid #E2E8F0",
+                    overflowX: "auto",
                   }}
                 >
-                  <Table size="small" aria-label="beneficiary table" stickyHeader>
+                  <Table
+                    size="small"
+                    aria-label="beneficiary table"
+                    stickyHeader
+                    sx={{
+                      width: "100%",
+                      "& th, & td": {
+                        px: { md: 0.75, xl: 1 },
+                        verticalAlign: "middle",
+                      },
+                    }}
+                  >
                     <TableHead>
-                      <TableRow sx={{ "& th": { bgcolor: "var(--brand-surface, #EFF6FF)", borderBottom: "1px solid var(--brand-border, #E2E8F0)" } }}>
-                        <TableCell sx={{ color: "var(--brand-primary, #0F3B7D)", fontSize: "11px", fontWeight: 800, py: 1, pl: 2 }}>
+                      <TableRow sx={{ "& th": { bgcolor: "var(--brand-surface, #FAF5F6)", borderBottom: "1px solid var(--brand-border, rgba(162, 10, 58, 0.2))", py: 1, whiteSpace: "nowrap" } }}>
+                        <TableCell sx={{ color: "var(--brand-primary, #A20A3A)", fontSize: "11px", fontWeight: 800, pl: "12px !important", width: 34 }}>
+                          #
+                        </TableCell>
+                        <TableCell sx={{ color: "var(--brand-primary, #A20A3A)", fontSize: "11px", fontWeight: 800 }}>
                           Beneficiary
                         </TableCell>
-                        <TableCell sx={{ color: "var(--brand-primary, #0F3B7D)", fontSize: "11px", fontWeight: 800, py: 1 }}>
-                          Bank Account
+                        <TableCell sx={{ color: "var(--brand-primary, #A20A3A)", fontSize: "11px", fontWeight: 800 }}>
+                          Bank &amp; Account
                         </TableCell>
-                        <TableCell sx={{ color: "var(--brand-primary, #0F3B7D)", fontSize: "11px", fontWeight: 800, py: 1 }}>
-                          Monthly Limit
+                        <TableCell sx={{ color: "var(--brand-primary, #A20A3A)", fontSize: "11px", fontWeight: 800 }}>
+                          Limit
                         </TableCell>
-                        <TableCell sx={{ color: "var(--brand-primary, #0F3B7D)", fontSize: "11px", fontWeight: 800, py: 1, textAlign: "center" }}>
-                          Verified
+                        <TableCell sx={{ color: "var(--brand-primary, #A20A3A)", fontSize: "11px", fontWeight: 800, textAlign: "center", width: 52 }}>
+                          Status
                         </TableCell>
-                        <TableCell sx={{ color: "var(--brand-primary, #0F3B7D)", fontSize: "11px", fontWeight: 800, py: 1, pr: 2, textAlign: "right" }}>
-                          Action
+                        <TableCell sx={{ color: "var(--brand-primary, #A20A3A)", fontSize: "11px", fontWeight: 800, textAlign: "center", width: 72 }}>
+                          Details
+                        </TableCell>
+                        <TableCell sx={{ color: "var(--brand-primary, #A20A3A)", fontSize: "11px", fontWeight: 800, pr: "12px !important", textAlign: "center", width: 56 }}>
+                          Select
                         </TableCell>
                       </TableRow>
                     </TableHead>
 
                     <TableBody>
-                      {displayedBeneficiaries.map((b) => {
+                      {displayedBeneficiaries.map((b, idx) => {
                         const isSelected =
                           selectedBeneficiary?.id === b.id ||
                           (selectedBeneficiary?.accountNumber &&
                             b.accountNumber &&
                             selectedBeneficiary.accountNumber === b.accountNumber);
                         const isExpanded = expandedBeneficiaryId === b.id;
-                        const rawAccount = b.accountNumber || b.maskedAccountNumber || "";
+                        const maskedLast4 = formatMaskedLast4(b.accountNumber, b.maskedAccountNumber);
+                        const serialNo =
+                          viewMode === "scroll" || rowsPerPage === "all"
+                            ? idx + 1
+                            : (page - 1) * effectivePageSize + idx + 1;
 
                         return (
                           <React.Fragment key={b.id}>
@@ -1031,194 +1400,180 @@ export const WorkstationStep2: React.FC<WorkstationStep2Props> = ({
                                 cursor: "pointer",
                                 transition: "all 120ms ease",
                                 bgcolor: isSelected
-                                  ? "var(--brand-surface, #EFF6FF)"
+                                  ? "#F0FDF4"
                                   : isExpanded
-                                  ? "#F8FAFC"
-                                  : "#FFFFFF",
-                                borderLeft: isSelected ? "4px solid var(--brand-primary, #0F3B7D)" : "4px solid transparent",
+                                    ? "#F8FAFC"
+                                    : "#FFFFFF",
+                                borderLeft: isSelected ? "4px solid #16A34A" : "4px solid transparent",
                                 "&:hover": {
-                                  bgcolor: "var(--brand-surface, #EFF6FF)",
+                                  bgcolor: isSelected ? "#DCFCE7" : "#FAF8F9",
                                 },
                               }}
                             >
-                              <TableCell sx={{ py: 1.25, pl: isSelected ? 1.5 : 2, borderBottom: "1px solid #F1F5F9" }}>
-                                <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
-                                  <Avatar
-                                    sx={{
-                                      width: 28,
-                                      height: 28,
-                                      background: isSelected ? "var(--brand-gradient)" : "#E2E8F0",
-                                      color: isSelected ? "#FFFFFF" : "var(--text-primary, #0F172A)",
-                                      fontWeight: 900,
-                                      fontSize: "11px",
-                                    }}
-                                  >
-                                    {(b.name || "Beneficiary").slice(0, 2).toUpperCase()}
-                                  </Avatar>
-                                  <Box>
-                                    <Stack direction="row" spacing={0.5} sx={{ alignItems: "center" }}>
-                                      <Typography sx={{ fontWeight: 800, color: isSelected ? "var(--brand-primary, #0F3B7D)" : "var(--text-primary, #0F172A)", fontSize: "13px", lineHeight: 1.2 }}>
+                              {/* 1. Serial Number */}
+                              <TableCell sx={{ py: 1, pl: "12px !important", borderBottom: "1px solid #F1F5F9" }}>
+                                <Typography sx={{ fontSize: "12px", fontFamily: "monospace", fontWeight: 700, color: "#64748B" }}>
+                                  {serialNo}
+                                </Typography>
+                              </TableCell>
+
+                              {/* 2. Bank Logo + Beneficiary Name + Favourite Icon */}
+                              <TableCell sx={{ py: 1, borderBottom: "1px solid #F1F5F9" }}>
+                                <Stack direction="row" spacing={1} sx={{ alignItems: "center", minWidth: 0 }}>
+                                  <BeneficiaryBankLogo
+                                    beneficiary={b}
+                                    size={40}
+                                    testId={`desktop-bene-logo-${b.id}`}
+                                  />
+                                  <Box sx={{ display: "flex", alignItems: "center", gap: 0.25, minWidth: 0 }}>
+                                    <Tooltip title={b.name} arrow>
+                                      <Typography
+                                        sx={{
+                                          fontWeight: 800,
+                                          color: isSelected ? "#166534" : "#0F172A",
+                                          fontSize: "12.5px",
+                                          lineHeight: 1.25,
+                                          whiteSpace: "nowrap",
+                                          overflow: "hidden",
+                                          textOverflow: "ellipsis",
+                                          maxWidth: { md: 135, xl: 175 },
+                                        }}
+                                      >
                                         {b.name}
                                       </Typography>
-                                      <IconButton
-                                        size="small"
-                                        onClick={(e) => handleToggleBeneficiaryFavorite(b.id, e)}
-                                        sx={{ p: 0.25 }}
-                                        title={b.isFavorite ? "Remove from Favorites" : "Mark as Favorite"}
-                                      >
-                                        {b.isFavorite ? (
-                                          <StarIcon sx={{ color: "var(--brand-secondary, #D4AF37)", fontSize: 16 }} />
-                                        ) : (
-                                          <StarBorderIcon sx={{ color: "#94A3B8", fontSize: 16, "&:hover": { color: "var(--brand-primary, #0F3B7D)" } }} />
-                                        )}
-                                      </IconButton>
-                                    </Stack>
+                                    </Tooltip>
+                                    <TooltipIconButton
+                                      tooltip={b.isFavorite ? "Remove from Favorites" : "Mark as Favorite"}
+                                      ariaLabel={b.isFavorite ? "Remove from Favorites" : "Mark as Favorite"}
+                                      testId={`desktop-fav-bene-${b.id}`}
+                                      onClick={(e) => handleToggleBeneficiaryFavorite(b.id, e)}
+                                      sx={{ p: 0.25, flexShrink: 0, "&:hover": { transform: "scale(1.12)" } }}
+                                    >
+                                      {b.isFavorite ? (
+                                        <StarIcon sx={{ color: "#F59E0B", fontSize: 15 }} />
+                                      ) : (
+                                        <StarBorderIcon sx={{ color: "#94A3B8", fontSize: 15, "&:hover": { color: "#A20A3A" } }} />
+                                      )}
+                                    </TooltipIconButton>
                                   </Box>
                                 </Stack>
                               </TableCell>
 
-                              <TableCell sx={{ py: 1.25, borderBottom: "1px solid #F1F5F9" }}>
-                                <Typography sx={{ color: "var(--brand-primary, #0F3B7D)", fontSize: "12.5px", fontWeight: 800, lineHeight: 1.2 }}>
+                              {/* 3. Bank Name + Masked Account Number (IFSC kept inside expanded details) */}
+                              <TableCell sx={{ py: 0.9, borderBottom: "1px solid #F1F5F9" }}>
+                                <Typography sx={{ color: "#0F172A", fontSize: "12px", fontWeight: 800, lineHeight: 1.25, maxWidth: { md: 140, xl: 180 } }} noWrap>
                                   {b.bankName}
                                 </Typography>
-                                <Typography sx={{ color: "var(--text-secondary, #334155)", fontFamily: "monospace", fontSize: "12px", fontWeight: 700 }}>
-                                  {rawAccount}
+                                <Typography sx={{ color: "#475569", fontFamily: "monospace", fontSize: "11px", fontWeight: 700, whiteSpace: "nowrap" }}>
+                                  {maskedLast4}
                                 </Typography>
                               </TableCell>
 
-                              <TableCell sx={{ py: 1.25, borderBottom: "1px solid #F1F5F9" }}>
-                                <Typography sx={{ color: "var(--text-primary, #0F172A)", fontWeight: 800, fontSize: "13px" }}>
-                                  ₹{(b.monthlyLimit ?? 200000).toLocaleString()}
+                              {/* 4. Transfer Limit + Remaining Limit */}
+                              <TableCell sx={{ py: 0.9, borderBottom: "1px solid #F1F5F9", whiteSpace: "nowrap" }}>
+                                <Typography sx={{ color: "#0F172A", fontWeight: 800, fontSize: "12px", lineHeight: 1.25 }}>
+                                  ₹{(b.monthlyLimit ?? 200000).toLocaleString("en-IN")}
                                 </Typography>
                                 <Typography sx={{ color: "#15803D", fontSize: "10.5px", fontWeight: 700 }}>
-                                  ₹{(b.monthlyRemaining ?? 200000).toLocaleString()} rem
+                                  ₹{(b.monthlyRemaining ?? 200000).toLocaleString("en-IN")} left
                                 </Typography>
                               </TableCell>
 
-                              <TableCell sx={{ py: 1.25, textAlign: "center", borderBottom: "1px solid #F1F5F9" }}>
-                                {b.isVerified !== false ? (
-                                  <Chip
-                                    icon={<CheckCircleIcon sx={{ "&&": { color: "#16A34A", fontSize: 13 } }} />}
-                                    label="✓ Verified"
-                                    size="small"
-                                    sx={{
-                                      height: 22,
-                                      bgcolor: "#DCFCE7",
-                                      color: "#166534",
-                                      fontWeight: 800,
-                                      fontSize: "10.5px",
-                                    }}
-                                  />
-                                ) : (
-                                  <Chip
-                                    label="● Pending"
-                                    size="small"
-                                    sx={{
-                                      height: 22,
-                                      bgcolor: "#FEF3C7",
-                                      color: "#92400E",
-                                      fontWeight: 800,
-                                      fontSize: "10.5px",
-                                    }}
-                                  />
-                                )}
+                              {/* 5. Verification Status — Icons Only */}
+                              <TableCell sx={{ py: 0.9, textAlign: "center", borderBottom: "1px solid #F1F5F9" }}>
+                                <VerificationStatusIcon beneficiary={b} />
                               </TableCell>
 
-                              <TableCell sx={{ py: 1.25, pr: 2, textAlign: "right", borderBottom: "1px solid #F1F5F9" }}>
-                                <Stack direction="row" spacing={1} sx={{ justifyContent: "flex-end", alignItems: "center" }}>
-                                  <Button
-                                    size="small"
-                                    variant="text"
+                              {/* 6. View Details (Eye) + Expand/Collapse Chevron — Icons Only */}
+                              <TableCell sx={{ py: 0.9, textAlign: "center", borderBottom: "1px solid #F1F5F9" }}>
+                                <Stack direction="row" spacing={0.5} sx={{ justifyContent: "center", alignItems: "center" }}>
+                                  <TooltipIconButton
+                                    tooltip={isExpanded ? "Hide beneficiary details" : "View beneficiary details"}
+                                    ariaLabel="View beneficiary details"
+                                    testId={`desktop-view-details-${b.id}`}
                                     onClick={(e) => toggleExpandRow(b.id, e)}
-                                    endIcon={
-                                      isExpanded ? (
-                                        <KeyboardArrowUpIcon sx={{ fontSize: 16 }} />
-                                      ) : (
-                                        <KeyboardArrowDownIcon sx={{ fontSize: 16 }} />
-                                      )
-                                    }
                                     sx={{
-                                      color: isExpanded ? "var(--brand-primary, #0F3B7D)" : "var(--text-muted, #64748B)",
-                                      fontSize: "11px",
-                                      fontWeight: 700,
-                                      textTransform: "none",
-                                      p: 0.5,
-                                      minWidth: "auto",
-                                    }}
-                                  >
-                                    View Details
-                                  </Button>
-
-                                  <Button
-                                    size="small"
-                                    variant={isSelected ? "contained" : "outlined"}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      handleRowClick(b);
-                                    }}
-                                    sx={{
-                                      height: 26,
-                                      px: 1.25,
-                                      fontSize: "10.5px",
-                                      fontWeight: 900,
-                                      borderRadius: "6px",
-                                      bgcolor: isSelected ? "var(--brand-primary, #0F3B7D)" : "transparent",
-                                      borderColor: isSelected ? "var(--brand-primary, #0F3B7D)" : "#CBD5E1",
-                                      color: isSelected ? "#FFFFFF" : "var(--text-secondary, #334155)",
-                                      textTransform: "none",
+                                      width: 28,
+                                      height: 28,
+                                      borderRadius: "7px",
+                                      border: "1px solid",
+                                      borderColor: isExpanded ? "#A20A3A" : "#E2E8F0",
+                                      bgcolor: isExpanded ? "#FAF5F6" : "#FFFFFF",
+                                      color: isExpanded ? "#A20A3A" : "#475569",
                                       "&:hover": {
-                                        bgcolor: isSelected ? "var(--brand-primary, #0F3B7D)" : "var(--brand-surface, #EFF6FF)",
-                                        borderColor: "var(--brand-primary, #0F3B7D)",
+                                        borderColor: "#A20A3A",
+                                        color: "#A20A3A",
                                       },
                                     }}
                                   >
-                                    {isSelected ? "Selected ✓" : "Select"}
-                                  </Button>
+                                    {isExpanded ? <VisibilityOffIcon sx={{ fontSize: 15 }} /> : <VisibilityIcon sx={{ fontSize: 15 }} />}
+                                  </TooltipIconButton>
+
+                                  <TooltipIconButton
+                                    tooltip={isExpanded ? "Collapse details" : "Expand details"}
+                                    ariaLabel={isExpanded ? "Collapse beneficiary details" : "Expand beneficiary details"}
+                                    ariaExpanded={isExpanded}
+                                    testId={`desktop-expand-bene-${b.id}`}
+                                    onClick={(e) => toggleExpandRow(b.id, e)}
+                                    sx={{
+                                      width: 28,
+                                      height: 28,
+                                      borderRadius: "7px",
+                                      border: "1px solid",
+                                      borderColor: isExpanded ? "#A20A3A" : "#E2E8F0",
+                                      bgcolor: isExpanded ? "#FAF5F6" : "#FFFFFF",
+                                      color: isExpanded ? "#A20A3A" : "#475569",
+                                      "&:hover": {
+                                        borderColor: "#A20A3A",
+                                        color: "#A20A3A",
+                                      },
+                                    }}
+                                  >
+                                    {isExpanded ? <KeyboardArrowUpIcon sx={{ fontSize: 17 }} /> : <KeyboardArrowDownIcon sx={{ fontSize: 17 }} />}
+                                  </TooltipIconButton>
                                 </Stack>
+                              </TableCell>
+
+                              {/* 7. Selection Action — Radio / Check Icon */}
+                              <TableCell sx={{ py: 0.9, pr: "12px !important", textAlign: "center", borderBottom: "1px solid #F1F5F9" }}>
+                                <TooltipIconButton
+                                  tooltip={isSelected ? "Selected beneficiary" : "Select beneficiary"}
+                                  ariaLabel={isSelected ? "Selected" : "Select beneficiary"}
+                                  testId={`desktop-select-bene-${b.id}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleRowClick(b);
+                                  }}
+                                  sx={{
+                                    width: 30,
+                                    height: 30,
+                                    borderRadius: "999px",
+                                    bgcolor: isSelected ? "#16A34A" : "#FFFFFF",
+                                    border: isSelected ? "1.5px solid #16A34A" : "1.5px solid #A20A3A",
+                                    color: isSelected ? "#FFFFFF" : "#A20A3A",
+                                    boxShadow: isSelected ? "0 2px 6px rgba(22, 163, 74, 0.25)" : "none",
+                                    "&:hover": {
+                                      bgcolor: isSelected ? "#15803D" : "#FAF5F6",
+                                    },
+                                  }}
+                                >
+                                  {isSelected ? (
+                                    <CheckIcon sx={{ fontSize: 16, color: "#FFFFFF" }} />
+                                  ) : (
+                                    <RadioButtonUncheckedIcon sx={{ fontSize: 16, color: "#A20A3A" }} />
+                                  )}
+                                </TooltipIconButton>
                               </TableCell>
                             </TableRow>
 
                             <TableRow>
-                              <TableCell colSpan={5} sx={{ p: 0, borderBottom: isExpanded ? "1px solid #E2E8F0" : "none" }}>
+                              <TableCell colSpan={7} sx={{ p: 0, borderBottom: isExpanded ? "1px solid #E2E8F0" : "none" }}>
                                 <Collapse in={isExpanded} timeout="auto" unmountOnExit>
-                                  <Box sx={{ p: 2, bgcolor: "#F8FAFC", borderTop: "1px dashed #CBD5E1" }}>
-                                    <Typography sx={{ color: "var(--brand-primary, #0F3B7D)", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.05em", mb: 1.5 }}>
-                                      Beneficiary Details
-                                    </Typography>
-                                    <Box sx={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 1.5, mb: 2 }}>
-                                      <Box>
-                                        <Typography sx={{ color: "var(--text-muted, #64748B)", fontSize: "10.5px", fontWeight: 700 }}>Beneficiary Name</Typography>
-                                        <Typography sx={{ color: "var(--text-primary, #0F172A)", fontWeight: 800, fontSize: "13px" }}>{b.name}</Typography>
-                                      </Box>
-                                      <Box>
-                                        <Typography sx={{ color: "var(--text-muted, #64748B)", fontSize: "10.5px", fontWeight: 700 }}>Bank</Typography>
-                                        <Typography sx={{ color: "var(--brand-primary, #0F3B7D)", fontWeight: 800, fontSize: "13px" }}>{b.bankName}</Typography>
-                                      </Box>
-                                      <Box>
-                                        <Typography sx={{ color: "var(--text-muted, #64748B)", fontSize: "10.5px", fontWeight: 700 }}>Account Number</Typography>
-                                        <Typography sx={{ color: "var(--text-primary, #0F172A)", fontFamily: "monospace", fontWeight: 800, fontSize: "13px" }}>{rawAccount}</Typography>
-                                      </Box>
-                                    </Box>
-                                    <Divider sx={{ borderColor: "#E2E8F0", my: 1.5 }} />
-                                    <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center" }}>
-                                      <Button
-                                        size="small"
-                                        variant="outlined"
-                                        color="error"
-                                        startIcon={<DeleteIcon sx={{ fontSize: 14 }} />}
-                                        onClick={(e) => handleNavigateToRemoveBeneficiary(b, e)}
-                                        sx={{
-                                          height: 28,
-                                          px: 1.5,
-                                          borderRadius: "6px",
-                                          fontWeight: 800,
-                                          fontSize: "11px",
-                                          textTransform: "none",
-                                        }}
-                                      >
-                                        Remove Beneficiary
-                                      </Button>
-                                    </Stack>
+                                  <Box data-testid={`desktop-expanded-${b.id}`}>
+                                    <ExpandedBeneficiaryPanel
+                                      beneficiary={b}
+                                      onRemove={handleNavigateToRemoveBeneficiary}
+                                    />
                                   </Box>
                                 </Collapse>
                               </TableCell>
@@ -1256,8 +1611,8 @@ export const WorkstationStep2: React.FC<WorkstationStep2Props> = ({
                 {totalBeneficiariesCount === 0
                   ? 0
                   : viewMode === "scroll" || rowsPerPage === "all"
-                  ? `1–${totalBeneficiariesCount}`
-                  : `${startRecordIndex}–${endRecordIndex}`}
+                    ? `1–${totalBeneficiariesCount}`
+                    : `${startRecordIndex}–${endRecordIndex}`}
               </strong>{" "}
               of <strong style={{ color: "var(--text-primary, #0F172A)" }}>{totalBeneficiariesCount}</strong> beneficiaries
             </Typography>
@@ -1473,7 +1828,7 @@ export const WorkstationStep2: React.FC<WorkstationStep2Props> = ({
             left: 0,
             right: 0,
             height: "3px",
-            background: "var(--brand-gradient, linear-gradient(135deg, #0F3B7D 0%, #D4AF37 100%))",
+            background: "var(--brand-gradient, linear-gradient(135deg, #A20A3A 0%, #FF9933 100%))",
           }}
         />
 
@@ -1519,16 +1874,16 @@ export const WorkstationStep2: React.FC<WorkstationStep2Props> = ({
                       p: 0.5,
                       color: isSelected ? "#FFFFFF" : "var(--text-secondary, #334155)",
                       background: isSelected
-                        ? "var(--brand-gradient, linear-gradient(135deg, #0F3B7D 0%, #D4AF37 100%))"
+                        ? "var(--brand-gradient, linear-gradient(135deg, #A20A3A 0%, #FF9933 100%))"
                         : "transparent",
                       boxShadow: isSelected ? "0 3px 10px rgba(15, 23, 42, 0.14)" : "none",
                       textTransform: "none",
                       transition: "all 0.15s ease",
                       "&:hover": {
                         background: isSelected
-                          ? "var(--brand-gradient, linear-gradient(135deg, #0F3B7D 0%, #D4AF37 100%))"
-                          : "var(--brand-surface, #EFF6FF)",
-                        color: isSelected ? "#FFFFFF" : "var(--brand-primary, #0F3B7D)",
+                          ? "var(--brand-gradient, linear-gradient(135deg, #A20A3A 0%, #FF9933 100%))"
+                          : "var(--brand-surface, #FAF8F9)",
+                        color: isSelected ? "#FFFFFF" : "var(--brand-primary, #A20A3A)",
                       },
                     }}
                   >
@@ -1649,7 +2004,7 @@ export const WorkstationStep2: React.FC<WorkstationStep2Props> = ({
               borderRadius: "12px",
               fontWeight: 900,
               fontSize: "14.5px",
-              background: "var(--brand-gradient, linear-gradient(135deg, #0F3B7D 0%, #D4AF37 100%))",
+              background: "var(--brand-gradient, linear-gradient(135deg, #A20A3A 0%, #FF9933 100%))",
               color: "#FFFFFF",
               textTransform: "none",
               letterSpacing: "-0.2px",
@@ -1681,12 +2036,12 @@ export const WorkstationStep2: React.FC<WorkstationStep2Props> = ({
               borderRadius: "10px",
               fontWeight: 700,
               fontSize: "13px",
-              color: "var(--brand-primary, #0F3B7D)",
+              color: "var(--brand-primary, #A20A3A)",
               borderColor: "var(--brand-border, #CBD5E1)",
-              bgcolor: "var(--brand-surface, #EFF6FF)",
+              bgcolor: "var(--brand-surface, #FAF8F9)",
               textTransform: "none",
               "&:hover": {
-                borderColor: "var(--brand-primary, #0F3B7D)",
+                borderColor: "var(--brand-primary, #A20A3A)",
                 bgcolor: "#FFFFFF",
               },
             }}
@@ -1695,6 +2050,30 @@ export const WorkstationStep2: React.FC<WorkstationStep2Props> = ({
           </Button>
         </Stack>
       </Paper>
+
+      <CustomerDetailsDrawer
+        isOpen={customerDrawerOpen}
+        onClose={() => setCustomerDrawerOpen(false)}
+        customer={
+          customer
+            ? {
+                id: String(customer.public_id || customer.id || ""),
+                name: customer.name,
+                fullName: customer.fullName,
+                mobile: customer.mobile || customer.mobile_number || "",
+                email: customer.email,
+                kycStatus: customer.kycStatus,
+                riskLevel: customer.riskRating,
+                monthlyLimit: customer.monthlyLimitRemaining,
+                beneficiaries: localBeneficiaries,
+              }
+            : null
+        }
+        onEditCustomer={() => {
+          setCustomerDrawerOpen(false);
+          if (onBack) onBack();
+        }}
+      />
     </Box>
   );
 };

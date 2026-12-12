@@ -364,6 +364,12 @@ class ApiPayloadSecurityMiddleware(BaseHTTPMiddleware):
         if response.status_code in (204, 304):
             return response
 
+        # Skip binary/file responses (images, PDFs, attachments) so blob/img previews and downloads work directly
+        ct = (response.headers.get("content-type") or getattr(response, "media_type", "") or "").lower()
+        cd = (response.headers.get("content-disposition") or "").lower()
+        if ct.startswith("image/") or ct.startswith("application/pdf") or ct.startswith("application/octet-stream") or "attachment" in cd:
+            return response
+
         # Read full response body
         response_body = [chunk async for chunk in response.body_iterator]
         raw_body = b"".join(response_body)

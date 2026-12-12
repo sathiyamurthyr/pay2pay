@@ -3,7 +3,7 @@ import uuid
 from datetime import datetime, date
 from typing import Optional, List
 from sqlalchemy import (
-    BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, Date, Float, JSON
+    BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, Date, Float, JSON, text
 )
 from sqlalchemy.dialects.postgresql import JSONB as PG_JSONB, UUID
 JSONB = JSON
@@ -141,6 +141,12 @@ class CustomerIdentityModel(BaseEntity, EnterpriseBaseMixin):
 
     __table_args__ = (
         UniqueConstraint("tenant_id", "identity_type", "identity_number", name="uq_customer_identity_tenant_type_number"),
+        Index(
+            "uq_customer_identity_global_pan_active",
+            "identity_number",
+            unique=True,
+            postgresql_where=text("identity_type = 'PAN' AND is_deleted = false"),
+        ),
     )
 
 

@@ -1,0 +1,2714 @@
+"""
+Isolated Enterprise Mobile Prepaid & Postpaid Recharge Service (EarthlyPath).
+
+Key guarantees:
+- Strict tenant & user scoping using server-derived (cmp_ref_id, user_type_ref_id, user_ref_id).
+- Reuses WalletBalanceAdjustmentService for atomic wallet debits, exact reversals,
+  and idempotent post-SUCCESS retailer commission credits.
+- Prepaid recharges validate selected plans against live EarthlyPath /PlanFetchApi cache
+  unless admin explicitly authorizes custom prepaid amounts for the company.
+- Postpaid payments strictly lock and consume server-persisted bill-fetch records from
+  EarthlyPath /DoPostpaidBillFetch using billValidationId and fetched billAmount.
+- Never stores or exposes unmasked provider credentials or database schema details.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import logging
+import uuid
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, ROUND_HALF_UP
+from typing import Any, Dict, List, Optional, Tuple
+
+from sqlalchemy import and_, desc, or_, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.application.earthlypath_recharge_client import (
+    EarthlyPathCredentials,
+    EarthlyPathNormalizedStatus,
+    EarthlyPathRechargeClient,
+    classify_earthlypath_response,
+)
+from app.application.ledger_standardization import sanitize_customer_recharge_message
+from app.application.wallet_balance_service import (
+    WalletAdjustmentDTO,
+    WalletBalanceAdjustmentService,
+)
+from app.infrastructure.db.bbps_models import BbpsVendorModel
+from app.infrastructure.db.customer_models import CustomerServiceConfigurationModel
+from app.infrastructure.db.mobile_recharge_models import (
+    MobileRechargeAuditLogModel,
+    MobileRechargeBillFetchModel,
+    MobileRechargeCircleModel,
+    MobileRechargeOperatorModel,
+    MobileRechargePlanCacheModel,
+    MobileRechargeRuleConfigModel,
+    MobileRechargeTransactionModel,
+    MobileRechargeVendorConfigModel,
+)
+from app.infrastructure.db.models import RetailerModel
+
+logger = logging.getLogger("mobile_recharge_service")
+
+# Exact 40 telecom circles documented in EarthlyPath Api-Documentation.html
+EARTHLYPATH_CIRCLES: List[Tuple[str, str, int]] = [
+    ("1", "Gujarat", 1),
+    ("2", "Andhra Pradesh", 2),
+    ("3", "Assam", 3),
+    ("4", "Bihar", 4),
+    ("5", "Chennai", 5),
+    ("6", "Delhi", 6),
+    ("7", "Haryana", 7),
+    ("8", "Himachal Pradesh", 8),
+    ("9", "Jammu & Kashmir", 9),
+    ("10", "Karnataka", 10),
+    ("11", "Kerala", 11),
+    ("12", "Kolkata", 12),
+    ("13", "Maharashtra & Goa (except Mumbai)", 13),
+    ("14", "Madhya Pradesh", 14),
+    ("15", "Mumbai", 15),
+    ("16", "North East", 16),
+    ("17", "Orissa", 17),
+    ("18", "Punjab", 18),
+    ("19", "Rajasthan", 19),
+    ("20", "Tamil Nadu", 20),
+    ("21", "Uttar Pradesh", 21),
+    ("22", "Andman & Nicobar", 22),
+    ("23", "West Bengal", 23),
+    ("24", "Jharkhand", 24),
+    ("25", "Chhattisgarh", 25),
+    ("26", "Uttrakhand", 26),
+    ("27", "Arunachal Pradesh", 27),
+    ("28", "Chandigarh", 28),
+    ("29", "Dadra & Nagar Haveli", 29),
+    ("30", "Daman & Diu", 30),
+    ("31", "Lakshadweep", 31),
+    ("32", "Manipur", 32),
+    ("33", "Meghalaya", 33),
+    ("34", "Mizoram", 34),
+    ("35", "Nagaland", 35),
+    ("36", "Puducherry", 36),
+    ("37", "Sikkim", 37),
+    ("38", "Telangana", 38),
+    ("39", "Tripura", 39),
+    ("40", "ODISHA", 40),
+]
+
+# Official EarthlyPath OpCodes verified from https://partner.earthlypath.com/Api-Documentation.html
+# All standard Prepaid & Postpaid operators are enabled by default and can be disabled from Admin.
+DEFAULT_OPERATOR_LOGOS_BY_CODE: Dict[str, str] = {
+    "JIO": "/operator-logos/jio.svg",
+    "JIO_POSTPAID": "/operator-logos/jio.svg",
+    "AIRTEL": "/operator-logos/airtel.svg",
+    "AIRTEL_POSTPAID": "/operator-logos/airtel.svg",
+    "VI": "/operator-logos/vi.svg",
+    "VI_POSTPAID": "/operator-logos/vi.svg",
+    "VODAFONE": "/operator-logos/vi.svg",
+    "IDEA": "/operator-logos/vi.svg",
+    "BSNL": "/operator-logos/bsnl.svg",
+    "BSNL_POSTPAID": "/operator-logos/bsnl.svg",
+    "MTNL": "/operator-logos/mtnl.svg",
+    "MTNL_POSTPAID": "/operator-logos/mtnl.svg",
+}
+
+DEFAULT_OPERATOR_LOGOS_BY_EP_CODE: Dict[str, str] = {
+    "156": "/operator-logos/jio.svg",
+    "159": "/operator-logos/jio.svg",
+    "182": "/operator-logos/airtel.svg",
+    "157": "/operator-logos/airtel.svg",
+    "185": "/operator-logos/vi.svg",
+    "160": "/operator-logos/vi.svg",
+    "183": "/operator-logos/bsnl.svg",
+    "158": "/operator-logos/bsnl.svg",
+    "184": "/operator-logos/mtnl.svg",
+}
+
+
+def _resolve_default_operator_logo(
+    operator_code: Optional[str] = None,
+    earthlypath_op_code: Optional[str] = None,
+) -> Optional[str]:
+    ep_clean = (earthlypath_op_code or "").strip()
+    if ep_clean and ep_clean in DEFAULT_OPERATOR_LOGOS_BY_EP_CODE:
+        return DEFAULT_OPERATOR_LOGOS_BY_EP_CODE[ep_clean]
+    code_clean = (operator_code or "").strip().upper()
+    if code_clean and code_clean in DEFAULT_OPERATOR_LOGOS_BY_CODE:
+        return DEFAULT_OPERATOR_LOGOS_BY_CODE[code_clean]
+    return None
+
+
+DEFAULT_OPERATORS: List[Dict[str, Any]] = [
+    {
+        "service_mode": "PREPAID",
+        "operator_code": "JIO",
+        "operator_name": "Reliance Jio",
+        "earthlypath_op_code": "156",
+        "logo_url": "/operator-logos/jio.svg",
+        "is_verified_code": True,
+        "supports_plan_fetch": True,
+        "supports_bill_fetch": False,
+        "is_active": True,
+        "display_order": 1,
+    },
+    {
+        "service_mode": "PREPAID",
+        "operator_code": "AIRTEL",
+        "operator_name": "Bharti Airtel",
+        "earthlypath_op_code": "182",
+        "logo_url": "/operator-logos/airtel.svg",
+        "is_verified_code": True,
+        "supports_plan_fetch": True,
+        "supports_bill_fetch": False,
+        "is_active": True,
+        "display_order": 2,
+    },
+    {
+        "service_mode": "PREPAID",
+        "operator_code": "VI",
+        "operator_name": "Vodafone Idea (Vi)",
+        "earthlypath_op_code": "185",
+        "logo_url": "/operator-logos/vi.svg",
+        "is_verified_code": True,
+        "supports_plan_fetch": True,
+        "supports_bill_fetch": False,
+        "is_active": True,
+        "display_order": 3,
+    },
+    {
+        "service_mode": "PREPAID",
+        "operator_code": "BSNL",
+        "operator_name": "BSNL Mobile",
+        "earthlypath_op_code": "183",
+        "logo_url": "/operator-logos/bsnl.svg",
+        "is_verified_code": True,
+        "supports_plan_fetch": True,
+        "supports_bill_fetch": False,
+        "is_active": True,
+        "display_order": 4,
+    },
+    {
+        "service_mode": "PREPAID",
+        "operator_code": "MTNL",
+        "operator_name": "MTNL Mobile",
+        "earthlypath_op_code": "184",
+        "logo_url": "/operator-logos/mtnl.svg",
+        "is_verified_code": True,
+        "supports_plan_fetch": True,
+        "supports_bill_fetch": False,
+        "is_active": True,
+        "display_order": 5,
+    },
+    {
+        "service_mode": "POSTPAID",
+        "operator_code": "JIO_POSTPAID",
+        "operator_name": "Jio Postpaid",
+        "earthlypath_op_code": "159",
+        "logo_url": "/operator-logos/jio.svg",
+        "is_verified_code": True,
+        "supports_plan_fetch": False,
+        "supports_bill_fetch": True,
+        "is_active": True,
+        "display_order": 11,
+    },
+    {
+        "service_mode": "POSTPAID",
+        "operator_code": "AIRTEL_POSTPAID",
+        "operator_name": "Airtel Postpaid",
+        "earthlypath_op_code": "157",
+        "logo_url": "/operator-logos/airtel.svg",
+        "is_verified_code": True,
+        "supports_plan_fetch": False,
+        "supports_bill_fetch": True,
+        "is_active": True,
+        "display_order": 12,
+    },
+    {
+        "service_mode": "POSTPAID",
+        "operator_code": "VI_POSTPAID",
+        "operator_name": "Vi Postpaid",
+        "earthlypath_op_code": "160",
+        "logo_url": "/operator-logos/vi.svg",
+        "is_verified_code": True,
+        "supports_plan_fetch": False,
+        "supports_bill_fetch": True,
+        "is_active": True,
+        "display_order": 13,
+    },
+    {
+        "service_mode": "POSTPAID",
+        "operator_code": "BSNL_POSTPAID",
+        "operator_name": "BSNL Postpaid",
+        "earthlypath_op_code": "158",
+        "logo_url": "/operator-logos/bsnl.svg",
+        "is_verified_code": True,
+        "supports_plan_fetch": False,
+        "supports_bill_fetch": True,
+        "is_active": True,
+        "display_order": 14,
+    },
+]
+
+PLAN_CACHE_TTL_HOURS = 6
+BILL_FETCH_TTL_MINUTES = 30
+DUPLICATE_WINDOW_SECONDS = 60
+
+
+def _d2(val: Any) -> Decimal:
+    return Decimal(str(val or "0")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def _mask_mobile(mobile: str) -> str:
+    digits = "".join(ch for ch in (mobile or "") if ch.isdigit())
+    if len(digits) <= 4:
+        return "XXXXXX"
+    return f"{'X' * (len(digits) - 4)}{digits[-4:]}"
+
+
+def _mask_secret(secret: str) -> str:
+    s = (secret or "").strip()
+    if not s:
+        return ""
+    if len(s) <= 8:
+        return "****"
+    return f"{s[:4]}...{s[-4:]}"
+
+
+def _clean_mobile(mobile: str) -> str:
+    digits = "".join(ch for ch in (mobile or "").strip() if ch.isdigit())
+    if len(digits) != 10:
+        raise ValueError("Enter a valid 10-digit mobile number.")
+    return digits
+
+
+def _compute_percent_or_fixed(amount: Decimal, kind: str, value: Any, fixed_extra: Any = 0) -> Decimal:
+    k = (kind or "NONE").strip().upper()
+    v = Decimal(str(value or "0"))
+    fx = _d2(fixed_extra)
+    if k == "NONE":
+        return Decimal("0.00")
+    if k == "PERCENTAGE":
+        return (amount * v / Decimal("100")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if k == "FIXED":
+        return _d2(v if v > Decimal("0.00") else fx)
+    if k == "PERCENT_PLUS_FIXED":
+        pct = (amount * v / Decimal("100")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        return (pct + fx).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return Decimal("0.00")
+
+
+def _extract_provider_error(raw: Dict[str, Any], default: str) -> str:
+    return str(raw.get("statusMsg") or raw.get("message") or raw.get("error") or default).strip()
+
+
+class MobileRechargeService:
+    _tables_created: bool = False
+    _seeded_companies: set[int] = set()
+
+    @classmethod
+    def reset_runtime_cache(cls) -> None:
+        cls._tables_created = False
+        cls._seeded_companies.clear()
+
+    @classmethod
+    async def ensure_company_ready(
+        cls,
+        db: AsyncSession,
+        *,
+        cmp_ref_id: int,
+        actor_user_type_ref_id: int = 1,
+        actor_user_ref_id: int = 0,
+    ) -> None:
+        if not cls._tables_created:
+            try:
+                conn = await db.connection()
+                await conn.run_sync(
+                    lambda sc: (
+                        MobileRechargeVendorConfigModel.__table__.create(sc, checkfirst=True),
+                        MobileRechargeOperatorModel.__table__.create(sc, checkfirst=True),
+                        MobileRechargeCircleModel.__table__.create(sc, checkfirst=True),
+                        MobileRechargeRuleConfigModel.__table__.create(sc, checkfirst=True),
+                        MobileRechargePlanCacheModel.__table__.create(sc, checkfirst=True),
+                        MobileRechargeBillFetchModel.__table__.create(sc, checkfirst=True),
+                        MobileRechargeTransactionModel.__table__.create(sc, checkfirst=True),
+                        MobileRechargeAuditLogModel.__table__.create(sc, checkfirst=True),
+                    )
+                )
+                if conn.dialect.name == "postgresql":
+                    for ddl in (
+                        "ALTER TABLE mobile_recharge_rule_configs ADD COLUMN IF NOT EXISTS vendor_commission_type VARCHAR(20) NOT NULL DEFAULT 'PERCENTAGE'",
+                        "ALTER TABLE mobile_recharge_rule_configs ADD COLUMN IF NOT EXISTS vendor_commission_value NUMERIC(10,4) NOT NULL DEFAULT 0.0",
+                        "ALTER TABLE mobile_recharge_rule_configs ADD COLUMN IF NOT EXISTS vendor_gst_applicable BOOLEAN NOT NULL DEFAULT TRUE",
+                        "ALTER TABLE mobile_recharge_rule_configs ADD COLUMN IF NOT EXISTS vendor_gst_rate NUMERIC(6,2) NOT NULL DEFAULT 18.0",
+                        "ALTER TABLE mobile_recharge_rule_configs ADD COLUMN IF NOT EXISTS company_commission_type VARCHAR(20) NOT NULL DEFAULT 'PERCENTAGE'",
+                        "ALTER TABLE mobile_recharge_rule_configs ADD COLUMN IF NOT EXISTS company_commission_value NUMERIC(10,4) NOT NULL DEFAULT 0.0",
+                        "ALTER TABLE mobile_recharge_rule_configs ADD COLUMN IF NOT EXISTS company_gst_applicable BOOLEAN NOT NULL DEFAULT TRUE",
+                        "ALTER TABLE mobile_recharge_rule_configs ADD COLUMN IF NOT EXISTS company_gst_rate NUMERIC(6,2) NOT NULL DEFAULT 18.0",
+                        "ALTER TABLE mobile_recharge_transactions ADD COLUMN IF NOT EXISTS vendor_commission_amount NUMERIC(12,2) NOT NULL DEFAULT 0.0",
+                        "ALTER TABLE mobile_recharge_transactions ADD COLUMN IF NOT EXISTS vendor_gst_amount NUMERIC(12,2) NOT NULL DEFAULT 0.0",
+                        "ALTER TABLE mobile_recharge_transactions ADD COLUMN IF NOT EXISTS company_commission_amount NUMERIC(12,2) NOT NULL DEFAULT 0.0",
+                        "ALTER TABLE mobile_recharge_transactions ADD COLUMN IF NOT EXISTS company_gst_amount NUMERIC(12,2) NOT NULL DEFAULT 0.0",
+                    ):
+                        await conn.execute(text(ddl))
+                await db.commit()
+            except Exception as exc:
+                await db.rollback()
+                logger.warning("Mobile recharge schema creation note: %s", exc)
+            cls._tables_created = True
+
+        if cmp_ref_id in cls._seeded_companies:
+            return
+
+        # Seed Circles idempotently for this company
+        existing_circles = {
+            c.circle_id
+            for c in (
+                await db.execute(
+                    select(MobileRechargeCircleModel).where(
+                        MobileRechargeCircleModel.cmp_ref_id == cmp_ref_id
+                    )
+                )
+            ).scalars().all()
+        }
+        for cid, cname, order in EARTHLYPATH_CIRCLES:
+            if cid not in existing_circles:
+                db.add(
+                    MobileRechargeCircleModel(
+                        cmp_ref_id=cmp_ref_id,
+                        user_type_ref_id=actor_user_type_ref_id,
+                        user_ref_id=actor_user_ref_id,
+                        circle_id=cid,
+                        circle_name=cname,
+                        is_active=True,
+                        display_order=order,
+                    )
+                )
+
+        # Seed Default Operators idempotently for this company; promote untouched system seeds to active by default
+        existing_op_rows = (
+            await db.execute(
+                select(MobileRechargeOperatorModel).where(
+                    MobileRechargeOperatorModel.cmp_ref_id == cmp_ref_id
+                )
+            )
+        ).scalars().all()
+        existing_ops = {(o.service_mode, o.operator_code): o for o in existing_op_rows}
+        for op in DEFAULT_OPERATORS:
+            key = (op["service_mode"], op["operator_code"])
+            existing_row = existing_ops.get(key)
+            if existing_row is None:
+                db.add(
+                    MobileRechargeOperatorModel(
+                        cmp_ref_id=cmp_ref_id,
+                        user_type_ref_id=actor_user_type_ref_id,
+                        user_ref_id=actor_user_ref_id,
+                        service_mode=op["service_mode"],
+                        operator_code=op["operator_code"],
+                        operator_name=op["operator_name"],
+                        earthlypath_op_code=op["earthlypath_op_code"],
+                        vendor_code="EARTHLYPATH",
+                        is_verified_code=op["is_verified_code"],
+                        supports_plan_fetch=op["supports_plan_fetch"],
+                        supports_bill_fetch=op["supports_bill_fetch"],
+                        logo_url=op.get("logo_url"),
+                        is_active=op["is_active"],
+                        display_order=op["display_order"],
+                        created_by="SYSTEM_SEED",
+                    )
+                )
+            else:
+                if not existing_row.logo_url and op.get("logo_url"):
+                    existing_row.logo_url = op["logo_url"]
+                if (
+                    existing_row.created_by == "SYSTEM_SEED"
+                    and (not existing_row.earthlypath_op_code or existing_row.updated_by in (None, "SYSTEM_DEFAULT_ENABLE"))
+                ):
+                    # Sync official EarthlyPath OpCodes & default activation on untouched system-seeded rows
+                    if not existing_row.earthlypath_op_code and op["earthlypath_op_code"]:
+                        existing_row.earthlypath_op_code = op["earthlypath_op_code"]
+                        existing_row.is_verified_code = bool(op["is_verified_code"])
+                    if existing_row.updated_by in (None, "SYSTEM_DEFAULT_ENABLE") and not existing_row.is_active and op["is_active"]:
+                        existing_row.is_active = True
+                        existing_row.updated_by = "SYSTEM_DEFAULT_ENABLE"
+
+        # Seed Default Company Rule Configs for PREPAID & POSTPAID (user_type_ref_id=2 Retailer)
+        for mode in ("PREPAID", "POSTPAID"):
+            existing_rule = (
+                await db.execute(
+                    select(MobileRechargeRuleConfigModel).where(
+                        MobileRechargeRuleConfigModel.cmp_ref_id == cmp_ref_id,
+                        MobileRechargeRuleConfigModel.user_type_ref_id == 2,
+                        MobileRechargeRuleConfigModel.service_mode == mode,
+                        MobileRechargeRuleConfigModel.operator_code.is_(None),
+                    )
+                )
+            ).scalars().first()
+            if not existing_rule:
+                is_postpaid_default = mode == "POSTPAID"
+                db.add(
+                    MobileRechargeRuleConfigModel(
+                        cmp_ref_id=cmp_ref_id,
+                        user_type_ref_id=2,
+                        user_ref_id=actor_user_ref_id,
+                        service_mode=mode,
+                        operator_code=None,
+                        is_service_enabled=True,
+                        allow_custom_prepaid_amount=False,
+                        commission_type="PERCENTAGE",
+                        commission_value=0.0,
+                        vendor_commission_type="PERCENTAGE",
+                        vendor_commission_value=0.30 if is_postpaid_default else 0.0,
+                        vendor_gst_applicable=True,
+                        vendor_gst_rate=18.0,
+                        company_commission_type="PERCENTAGE",
+                        company_commission_value=0.0,
+                        company_gst_applicable=True,
+                        company_gst_rate=18.0,
+                        fee_type="NONE",
+                        fee_value=0.0,
+                        fixed_fee=0.0,
+                        gst_percent=18.0,
+                        min_amount=10.0,
+                        max_amount=50000.0,
+                        updated_by="SYSTEM_SEED",
+                    )
+                )
+
+        await db.commit()
+        cls._seeded_companies.add(cmp_ref_id)
+
+    @classmethod
+    async def _log_audit(
+        cls,
+        db: AsyncSession,
+        *,
+        cmp_ref_id: int,
+        user_type_ref_id: int,
+        user_ref_id: int,
+        event_type: str,
+        actor_email: Optional[str],
+        transaction_ref_id: Optional[int] = None,
+        order_id: Optional[str] = None,
+        request_payload: Optional[Dict[str, Any]] = None,
+        response_payload: Optional[Dict[str, Any]] = None,
+        remarks: Optional[str] = None,
+    ) -> None:
+        safe_req = (
+            {k: v for k, v in request_payload.items() if k not in ("tokenKey", "authorised_key", "mpin")}
+            if request_payload
+            else None
+        )
+        db.add(
+            MobileRechargeAuditLogModel(
+                cmp_ref_id=cmp_ref_id,
+                user_type_ref_id=user_type_ref_id,
+                user_ref_id=user_ref_id,
+                transaction_ref_id=transaction_ref_id,
+                order_id=order_id,
+                event_type=event_type,
+                actor_email=actor_email,
+                request_payload=safe_req,
+                response_payload=response_payload,
+                remarks=remarks,
+            )
+        )
+
+    @classmethod
+    async def _check_platform_service_enabled(
+        cls,
+        db: AsyncSession,
+        cmp_ref_id: int,
+        service_mode: str,
+    ) -> None:
+        """
+        Respects both platform RECHARGE toggle AND company-level PREPAID/POSTPAID rule toggle.
+        """
+        cfg_rows = (
+            await db.execute(
+                select(CustomerServiceConfigurationModel).where(
+                    CustomerServiceConfigurationModel.is_deleted == False,
+                    CustomerServiceConfigurationModel.service_code.in_(
+                        ["RECHARGE", f"MOBILE_{service_mode.upper()}"]
+                    ),
+                    or_(
+                        CustomerServiceConfigurationModel.company_ref_id == cmp_ref_id,
+                        CustomerServiceConfigurationModel.company_ref_id.is_(None),
+                    ),
+                )
+            )
+        ).scalars().all()
+
+        # Evaluate company-specific row first over global row
+        by_code: Dict[str, CustomerServiceConfigurationModel] = {}
+        for row in cfg_rows:
+            code = row.service_code.upper()
+            existing = by_code.get(code)
+            if existing is None or row.company_ref_id == cmp_ref_id:
+                by_code[code] = row
+
+        for code in ("RECHARGE", f"MOBILE_{service_mode.upper()}"):
+            cfg = by_code.get(code)
+            if cfg is not None and not bool(cfg.is_enabled):
+                raise PermissionError(
+                    f"Mobile {service_mode.title()} service is currently disabled for your company."
+                )
+
+    @classmethod
+    async def _resolve_vendor_credentials(
+        cls,
+        db: AsyncSession,
+        cmp_ref_id: int,
+    ) -> Tuple[EarthlyPathCredentials, Optional[MobileRechargeVendorConfigModel]]:
+        """
+        Resolves company-scoped EarthlyPath credentials:
+        1. Dedicated MobileRechargeVendorConfigModel for cmp_ref_id
+        2. Read-only fallback to active company-scoped BbpsVendorModel (EARTHLYPATH) if configured
+        """
+        dedicated = (
+            await db.execute(
+                select(MobileRechargeVendorConfigModel).where(
+                    MobileRechargeVendorConfigModel.cmp_ref_id == cmp_ref_id,
+                    MobileRechargeVendorConfigModel.vendor_code == "EARTHLYPATH",
+                )
+            )
+        ).scalars().first()
+
+        if dedicated:
+            if not dedicated.is_active:
+                raise ValueError("EarthlyPath mobile recharge provider is currently disabled for this company.")
+            if dedicated.authorised_key and dedicated.token_key:
+                return (
+                    EarthlyPathCredentials(
+                        base_url=dedicated.base_url,
+                        authorised_key=dedicated.authorised_key,
+                        token_key=dedicated.token_key,
+                        timeout_seconds=int(dedicated.timeout_seconds or 30),
+                    ),
+                    dedicated,
+                )
+
+        # Read-only fallback to existing company BBPS vendor credentials (same EarthlyPath partner keys)
+        bbps_vendor = (
+            await db.execute(
+                select(BbpsVendorModel).where(
+                    BbpsVendorModel.company_ref_id == cmp_ref_id,
+                    BbpsVendorModel.is_active == True,
+                    or_(
+                        BbpsVendorModel.vendor_code == "EARTHLYPATH",
+                        BbpsVendorModel.base_url.ilike("%earthlypath%"),
+                    ),
+                )
+            )
+        ).scalars().first()
+
+        if bbps_vendor and bbps_vendor.authorised_key and bbps_vendor.token_key:
+            return (
+                EarthlyPathCredentials(
+                    base_url=bbps_vendor.base_url,
+                    authorised_key=bbps_vendor.authorised_key,
+                    token_key=bbps_vendor.token_key,
+                    timeout_seconds=int(dedicated.timeout_seconds if dedicated else 30),
+                ),
+                dedicated,
+            )
+
+        raise ValueError(
+            "EarthlyPath API credentials (AuthorisedKey and tokenKey) are not configured for this company. "
+            "Please configure them in Admin -> Mobile Recharge Configuration."
+        )
+
+    @classmethod
+    async def _resolve_rule_and_amounts(
+        cls,
+        db: AsyncSession,
+        *,
+        cmp_ref_id: int,
+        user_type_ref_id: int,
+        service_mode: str,
+        operator_code: Optional[str],
+        principal_amount: Decimal,
+    ) -> Tuple[MobileRechargeRuleConfigModel, Dict[str, Decimal]]:
+        rules = (
+            await db.execute(
+                select(MobileRechargeRuleConfigModel).where(
+                    MobileRechargeRuleConfigModel.cmp_ref_id == cmp_ref_id,
+                    MobileRechargeRuleConfigModel.service_mode == service_mode.upper(),
+                    MobileRechargeRuleConfigModel.user_type_ref_id.in_([user_type_ref_id, 2]),
+                )
+            )
+        ).scalars().all()
+
+        # Priority: (exact user_type + exact operator) > (exact user_type + default) > (retailer default)
+        selected: Optional[MobileRechargeRuleConfigModel] = None
+        best_score = -1
+        op_upper = (operator_code or "").strip().upper()
+        for r in rules:
+            r_op = (r.operator_code or "").strip().upper()
+            if r_op and r_op != op_upper:
+                continue
+            score = (2 if r.user_type_ref_id == user_type_ref_id else 0) + (1 if r_op else 0)
+            if score > best_score:
+                best_score = score
+                selected = r
+
+        if not selected:
+            raise ValueError(f"Service rules not found for {service_mode}.")
+        if not selected.is_service_enabled:
+            raise PermissionError(
+                f"Mobile {service_mode.title()} is disabled by administrator for your company."
+            )
+
+        min_a = _d2(selected.min_amount)
+        max_a = _d2(selected.max_amount)
+        if principal_amount < min_a or principal_amount > max_a:
+            raise ValueError(f"Amount must be between ₹{min_a:.2f} and ₹{max_a:.2f}.")
+
+        commission = _compute_percent_or_fixed(
+            principal_amount, selected.commission_type, selected.commission_value
+        )
+        v_comm = _compute_percent_or_fixed(
+            principal_amount, selected.vendor_commission_type, selected.vendor_commission_value
+        )
+        v_gst = (
+            (v_comm * Decimal(str(selected.vendor_gst_rate or 0)) / Decimal("100")).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+            if bool(selected.vendor_gst_applicable) and v_comm > Decimal("0.00")
+            else Decimal("0.00")
+        )
+        c_comm = _compute_percent_or_fixed(
+            principal_amount, selected.company_commission_type, selected.company_commission_value
+        )
+        c_gst = (
+            (c_comm * Decimal(str(selected.company_gst_rate or 0)) / Decimal("100")).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+            if bool(selected.company_gst_applicable) and c_comm > Decimal("0.00")
+            else Decimal("0.00")
+        )
+        service_fee = _compute_percent_or_fixed(
+            principal_amount, selected.fee_type, selected.fee_value, selected.fixed_fee
+        )
+        gst_pct = Decimal(str(selected.gst_percent or 0))
+        gst = (
+            (service_fee * gst_pct / Decimal("100")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            if service_fee > Decimal("0.00")
+            else Decimal("0.00")
+        )
+        total_debit = (principal_amount + service_fee + gst).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+        return selected, {
+            "recharge_amount": principal_amount,
+            "service_fee": service_fee,
+            "gst_amount": gst,
+            "commission_amount": commission,
+            "vendor_commission_amount": v_comm,
+            "vendor_gst_amount": v_gst,
+            "company_commission_amount": c_comm,
+            "company_gst_amount": c_gst,
+            "total_debit_amount": total_debit,
+        }
+
+    @classmethod
+    async def _resolve_mpin_config(
+        cls,
+        db: AsyncSession,
+        *,
+        retailer_uuid: Optional[uuid.UUID],
+        cmp_ref_id: int,
+    ) -> Dict[str, Any]:
+        """Resolve retailer MPIN enabled state, lock state, and configured length (4 or 6)."""
+        config: Dict[str, Any] = {
+            "mpin_enabled": False,
+            "mpin_locked": False,
+            "mpin_length": 4,
+            "max_attempts": 5,
+            "failed_attempts": 0,
+        }
+        if not retailer_uuid:
+            return config
+
+        retailer = (
+            await db.execute(
+                select(RetailerModel).where(
+                    RetailerModel.public_id == retailer_uuid,
+                    RetailerModel.is_deleted == False,
+                )
+            )
+        ).scalars().first()
+        if not retailer:
+            return config
+        if retailer.company_ref_id and int(retailer.company_ref_id) != int(cmp_ref_id):
+            return config
+
+        has_mpin = bool(retailer.mpin_hash)
+        pin_length = 4
+
+        try:
+            from app.infrastructure.db.payout_workflow_models import CustomerPinModel
+
+            cp = (
+                await db.execute(
+                    select(CustomerPinModel).where(
+                        CustomerPinModel.customer_id == retailer.public_id,
+                        CustomerPinModel.is_deleted == False,
+                    )
+                )
+            ).scalars().first()
+            if cp and cp.pin_length in (4, 6):
+                pin_length = int(cp.pin_length)
+                if cp.hashed_pin:
+                    has_mpin = True
+        except Exception:
+            pass
+
+        if not has_mpin:
+            try:
+                from app.infrastructure.db.customer_models import CustomerModel
+
+                cust = (
+                    await db.execute(
+                        select(CustomerModel).where(
+                            CustomerModel.public_id == retailer.public_id,
+                            CustomerModel.is_deleted == False,
+                        )
+                    )
+                ).scalars().first()
+                if cust and cust.mpin_hash:
+                    has_mpin = True
+            except Exception:
+                pass
+
+        if not has_mpin:
+            try:
+                from app.infrastructure.db.session_security_models import UserSecuritySettingsModel
+
+                sec = (
+                    await db.execute(
+                        select(UserSecuritySettingsModel).where(
+                            UserSecuritySettingsModel.user_id == retailer.public_id,
+                            UserSecuritySettingsModel.is_deleted == False,
+                        )
+                    )
+                ).scalars().first()
+                if sec and sec.security_pin_hash:
+                    has_mpin = True
+            except Exception:
+                pass
+
+        if retailer.retailer_code:
+            try:
+                from app.infrastructure.db.models import RegistrationDraftModel
+
+                draft = (
+                    await db.execute(
+                        select(RegistrationDraftModel)
+                        .where(RegistrationDraftModel.registration_id == str(retailer.retailer_code))
+                        .order_by(desc(RegistrationDraftModel.last_activity_at))
+                    )
+                ).scalars().first()
+                if draft and isinstance(draft.draft_data, dict):
+                    dl = draft.draft_data.get("mpin_length")
+                    if dl in (4, 6):
+                        pin_length = int(dl)
+            except Exception:
+                pass
+
+        config["mpin_enabled"] = bool(has_mpin)
+        config["mpin_locked"] = bool(retailer.mpin_locked)
+        config["mpin_length"] = pin_length
+        config["max_attempts"] = int(retailer.mpin_max_attempts or 5)
+        config["failed_attempts"] = int(retailer.mpin_failed_attempts or 0)
+        return config
+
+    @classmethod
+    async def _verify_optional_mpin(
+        cls,
+        db: AsyncSession,
+        *,
+        retailer_uuid: uuid.UUID,
+        cmp_ref_id: int,
+        mpin: Optional[str],
+    ) -> None:
+        from app.application.retailer_mpin_service import RetailerMpinService
+
+        retailer = (
+            await db.execute(
+                select(RetailerModel).where(
+                    RetailerModel.public_id == retailer_uuid,
+                    RetailerModel.is_deleted == False,
+                )
+            )
+        ).scalars().first()
+        if not retailer:
+            if mpin:
+                raise PermissionError("Retailer profile not found.")
+            return
+        if retailer.company_ref_id and int(retailer.company_ref_id) != int(cmp_ref_id):
+            raise PermissionError("Cross-company retailer mismatch.")
+        if retailer.mpin_locked:
+            raise PermissionError("Retailer MPIN is locked. Please contact administrator.")
+
+        mpin_cfg = await cls._resolve_mpin_config(
+            db, retailer_uuid=retailer_uuid, cmp_ref_id=cmp_ref_id
+        )
+        if not mpin_cfg["mpin_enabled"]:
+            return
+        if not mpin or not str(mpin).strip():
+            raise PermissionError("Operator MPIN is required.")
+        await RetailerMpinService.verify_retailer_mpin(db, retailer.public_id, str(mpin).strip())
+
+    # ------------------------------------------------------------------
+    # Retailer Metadata & Lookup Endpoints
+    # ------------------------------------------------------------------
+
+    @classmethod
+    async def get_catalog(
+        cls,
+        db: AsyncSession,
+        *,
+        cmp_ref_id: int,
+        user_type_ref_id: int,
+        user_ref_id: int,
+        retailer_uuid: Optional[uuid.UUID] = None,
+        service_mode: Optional[str] = None,
+        include_inactive: bool = False,
+    ) -> Dict[str, Any]:
+        await cls.ensure_company_ready(
+            db,
+            cmp_ref_id=cmp_ref_id,
+            actor_user_type_ref_id=user_type_ref_id,
+            actor_user_ref_id=user_ref_id,
+        )
+
+        op_stmt = select(MobileRechargeOperatorModel).where(
+            MobileRechargeOperatorModel.cmp_ref_id == cmp_ref_id
+        )
+        if service_mode:
+            op_stmt = op_stmt.where(MobileRechargeOperatorModel.service_mode == service_mode.upper())
+        if not include_inactive:
+            op_stmt = op_stmt.where(MobileRechargeOperatorModel.is_active == True)
+        ops = (
+            await db.execute(
+                op_stmt.order_by(
+                    MobileRechargeOperatorModel.display_order.asc(),
+                    MobileRechargeOperatorModel.operator_name.asc(),
+                )
+            )
+        ).scalars().all()
+
+        circles = (
+            await db.execute(
+                select(MobileRechargeCircleModel)
+                .where(
+                    MobileRechargeCircleModel.cmp_ref_id == cmp_ref_id,
+                    MobileRechargeCircleModel.is_active == True,
+                )
+                .order_by(MobileRechargeCircleModel.display_order.asc())
+            )
+        ).scalars().all()
+
+        rules = (
+            await db.execute(
+                select(MobileRechargeRuleConfigModel).where(
+                    MobileRechargeRuleConfigModel.cmp_ref_id == cmp_ref_id,
+                    MobileRechargeRuleConfigModel.user_type_ref_id == user_type_ref_id,
+                )
+            )
+        ).scalars().all()
+
+        prepaid_enabled = True
+        postpaid_enabled = True
+        try:
+            await cls._check_platform_service_enabled(db, cmp_ref_id, "PREPAID")
+        except PermissionError:
+            prepaid_enabled = False
+        try:
+            await cls._check_platform_service_enabled(db, cmp_ref_id, "POSTPAID")
+        except PermissionError:
+            postpaid_enabled = False
+
+        for r in rules:
+            if r.operator_code is None:
+                if r.service_mode == "PREPAID" and not r.is_service_enabled:
+                    prepaid_enabled = False
+                if r.service_mode == "POSTPAID" and not r.is_service_enabled:
+                    postpaid_enabled = False
+
+        mpin_config = await cls._resolve_mpin_config(
+            db, retailer_uuid=retailer_uuid, cmp_ref_id=cmp_ref_id
+        )
+
+        return {
+            "prepaid_enabled": prepaid_enabled,
+            "postpaid_enabled": postpaid_enabled,
+            "mpin_config": mpin_config,
+            "operators": [
+                {
+                    "operator_ref_id": o.mobile_recharge_operators_ref_id,
+                    "service_mode": o.service_mode,
+                    "operator_code": o.operator_code,
+                    "operator_name": o.operator_name,
+                    "earthlypath_op_code": o.earthlypath_op_code if include_inactive else None,
+                    "has_verified_provider_code": bool(o.is_verified_code and o.earthlypath_op_code),
+                    "supports_plan_fetch": o.supports_plan_fetch,
+                    "supports_bill_fetch": o.supports_bill_fetch,
+                    "min_amount": float(o.min_amount),
+                    "max_amount": float(o.max_amount),
+                    "logo_url": o.logo_url or _resolve_default_operator_logo(o.operator_code, o.earthlypath_op_code),
+                    "is_active": o.is_active,
+                }
+                for o in ops
+            ],
+            "circles": [
+                {
+                    "circle_ref_id": c.mobile_recharge_circles_ref_id,
+                    "circle_id": c.circle_id,
+                    "circle_name": c.circle_name,
+                }
+                for c in circles
+            ],
+            "rules": [
+                {
+                    "rule_ref_id": r.mobile_recharge_rule_configs_ref_id,
+                    "user_type_ref_id": r.user_type_ref_id,
+                    "service_mode": r.service_mode,
+                    "operator_code": r.operator_code,
+                    "is_service_enabled": r.is_service_enabled,
+                    "allow_custom_prepaid_amount": r.allow_custom_prepaid_amount,
+                    "commission_type": r.commission_type,
+                    "commission_value": float(r.commission_value),
+                    "vendor_commission_type": r.vendor_commission_type,
+                    "vendor_commission_value": float(r.vendor_commission_value or 0),
+                    "vendor_gst_applicable": bool(r.vendor_gst_applicable),
+                    "vendor_gst_rate": float(r.vendor_gst_rate or 0),
+                    "company_commission_type": r.company_commission_type,
+                    "company_commission_value": float(r.company_commission_value or 0),
+                    "company_gst_applicable": bool(r.company_gst_applicable),
+                    "company_gst_rate": float(r.company_gst_rate or 0),
+                    "fee_type": r.fee_type,
+                    "fee_value": float(r.fee_value),
+                    "fixed_fee": float(r.fixed_fee),
+                    "gst_percent": float(r.gst_percent),
+                    "min_amount": float(r.min_amount),
+                    "max_amount": float(r.max_amount),
+                }
+                for r in rules
+            ],
+        }
+
+    # ------------------------------------------------------------------
+    # Prepaid Plan Fetch (EarthlyPath /PlanFetchApi)
+    # ------------------------------------------------------------------
+
+    @classmethod
+    async def fetch_prepaid_plans(
+        cls,
+        db: AsyncSession,
+        *,
+        cmp_ref_id: int,
+        user_type_ref_id: int,
+        user_ref_id: int,
+        actor_email: str,
+        operator_code: str,
+        circle_id: str,
+        force_refresh: bool = False,
+    ) -> Dict[str, Any]:
+        await cls.ensure_company_ready(
+            db, cmp_ref_id=cmp_ref_id, actor_user_type_ref_id=user_type_ref_id, actor_user_ref_id=user_ref_id
+        )
+        await cls._check_platform_service_enabled(db, cmp_ref_id, "PREPAID")
+
+        op = (
+            await db.execute(
+                select(MobileRechargeOperatorModel).where(
+                    MobileRechargeOperatorModel.cmp_ref_id == cmp_ref_id,
+                    MobileRechargeOperatorModel.service_mode == "PREPAID",
+                    MobileRechargeOperatorModel.operator_code == operator_code.strip().upper(),
+                )
+            )
+        ).scalars().first()
+        if not op or not op.is_active:
+            raise ValueError("Selected prepaid operator is not active for your company.")
+        if not op.earthlypath_op_code or not op.is_verified_code:
+            raise ValueError(
+                f"EarthlyPath operator code for {op.operator_name} is not configured yet. Please contact administrator."
+            )
+
+        circle = (
+            await db.execute(
+                select(MobileRechargeCircleModel).where(
+                    MobileRechargeCircleModel.cmp_ref_id == cmp_ref_id,
+                    MobileRechargeCircleModel.circle_id == str(circle_id).strip(),
+                    MobileRechargeCircleModel.is_active == True,
+                )
+            )
+        ).scalars().first()
+        if not circle:
+            raise ValueError("Invalid or inactive telecom circle selected.")
+
+        now = datetime.now(timezone.utc)
+        if not force_refresh:
+            cached = (
+                await db.execute(
+                    select(MobileRechargePlanCacheModel)
+                    .where(
+                        MobileRechargePlanCacheModel.cmp_ref_id == cmp_ref_id,
+                        MobileRechargePlanCacheModel.operator_code == op.operator_code,
+                        MobileRechargePlanCacheModel.circle_id == circle.circle_id,
+                        MobileRechargePlanCacheModel.expires_at > now,
+                    )
+                    .order_by(MobileRechargePlanCacheModel.amount.asc())
+                )
+            ).scalars().all()
+            if cached:
+                return cls._format_plan_list(op, circle, cached, source="cache")
+
+        creds, _ = await cls._resolve_vendor_credentials(db, cmp_ref_id)
+        raw = await EarthlyPathRechargeClient.fetch_plans(
+            creds, operator_id=op.earthlypath_op_code, circle_id=circle.circle_id
+        )
+        dc = raw.get("dataContent") or {}
+        records = dc.get("records") if isinstance(dc, dict) else None
+        status_code = str(raw.get("statusCode") or "").upper()
+        if status_code not in ("TXN", "1") or not isinstance(records, dict):
+            raise RuntimeError(_extract_provider_error(raw, "Unable to fetch prepaid plans from provider."))
+
+        # Clear stale cached entries for this company/operator/circle and insert authoritative plans
+        old_rows = (
+            await db.execute(
+                select(MobileRechargePlanCacheModel).where(
+                    MobileRechargePlanCacheModel.cmp_ref_id == cmp_ref_id,
+                    MobileRechargePlanCacheModel.operator_code == op.operator_code,
+                    MobileRechargePlanCacheModel.circle_id == circle.circle_id,
+                )
+            )
+        ).scalars().all()
+        for row in old_rows:
+            await db.delete(row)
+        await db.flush()
+
+        expires_at = now + timedelta(hours=PLAN_CACHE_TTL_HOURS)
+        inserted: List[MobileRechargePlanCacheModel] = []
+        for cat_name, items in records.items():
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                try:
+                    amt_d = _d2(item.get("Rs") or item.get("rs") or item.get("amount") or 0)
+                except Exception:
+                    continue
+                if amt_d <= Decimal("0.00"):
+                    continue
+                validity = str(item.get("Validity") or item.get("validity") or "").strip()
+                desc_txt = str(item.get("Desc") or item.get("desc") or item.get("description") or "").strip()
+                last_upd = str(item.get("LastUpdate") or item.get("lastUpdate") or "").strip() or None
+                phash = hashlib.sha256(
+                    f"{op.operator_code}|{circle.circle_id}|{cat_name}|{amt_d}|{validity}|{desc_txt}".encode("utf-8")
+                ).hexdigest()
+                model = MobileRechargePlanCacheModel(
+                    cmp_ref_id=cmp_ref_id,
+                    user_type_ref_id=user_type_ref_id,
+                    user_ref_id=user_ref_id,
+                    operator_code=op.operator_code,
+                    earthlypath_op_code=op.earthlypath_op_code,
+                    circle_id=circle.circle_id,
+                    category_name=str(cat_name).strip(),
+                    plan_hash=phash,
+                    amount=float(amt_d),
+                    validity=validity,
+                    description=desc_txt,
+                    last_update=last_upd,
+                    raw_plan_json=item,
+                    expires_at=expires_at,
+                )
+                db.add(model)
+                inserted.append(model)
+
+        await cls._log_audit(
+            db,
+            cmp_ref_id=cmp_ref_id,
+            user_type_ref_id=user_type_ref_id,
+            user_ref_id=user_ref_id,
+            event_type="PLAN_FETCH",
+            actor_email=actor_email,
+            request_payload={"operator_code": op.operator_code, "circle_id": circle.circle_id},
+            response_payload={"plan_count": len(inserted), "statusCode": status_code},
+            remarks=f"Fetched {len(inserted)} prepaid plans for {op.operator_code}/{circle.circle_name}",
+        )
+        await db.commit()
+        for m in inserted:
+            await db.refresh(m)
+
+        return cls._format_plan_list(op, circle, inserted, source="earthlypath")
+
+    @staticmethod
+    def _format_plan_list(
+        op: MobileRechargeOperatorModel,
+        circle: MobileRechargeCircleModel,
+        rows: List[MobileRechargePlanCacheModel],
+        source: str,
+    ) -> Dict[str, Any]:
+        categories: List[str] = []
+        plans: List[Dict[str, Any]] = []
+        for r in rows:
+            if r.category_name not in categories:
+                categories.append(r.category_name)
+            plans.append(
+                {
+                    "plan_ref_id": r.mobile_recharge_plan_cache_ref_id,
+                    "category": r.category_name,
+                    "amount": float(r.amount),
+                    "validity": r.validity,
+                    "description": r.description,
+                    "last_update": r.last_update,
+                }
+            )
+        return {
+            "source": source,
+            "operator_code": op.operator_code,
+            "operator_name": op.operator_name,
+            "circle_id": circle.circle_id,
+            "circle_name": circle.circle_name,
+            "categories": categories,
+            "plans": plans,
+        }
+
+    # ------------------------------------------------------------------
+    # Prepaid Recharge Execution (/DoRecharge)
+    # ------------------------------------------------------------------
+
+    @classmethod
+    async def execute_prepaid_recharge(
+        cls,
+        db: AsyncSession,
+        *,
+        cmp_ref_id: int,
+        user_type_ref_id: int,
+        user_ref_id: int,
+        retailer_uuid: uuid.UUID,
+        retailer_code: Optional[str],
+        retailer_name: Optional[str],
+        actor_email: str,
+        mobile_number: str,
+        operator_code: str,
+        circle_id: str,
+        plan_ref_id: Optional[int] = None,
+        amount: Optional[float] = None,
+        idempotency_key: Optional[str] = None,
+        mpin: Optional[str] = None,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        await cls.ensure_company_ready(
+            db, cmp_ref_id=cmp_ref_id, actor_user_type_ref_id=user_type_ref_id, actor_user_ref_id=user_ref_id
+        )
+        await cls._check_platform_service_enabled(db, cmp_ref_id, "PREPAID")
+        await cls._verify_optional_mpin(db, retailer_uuid=retailer_uuid, cmp_ref_id=cmp_ref_id, mpin=mpin)
+
+        clean_mob = _clean_mobile(mobile_number)
+        clean_op = operator_code.strip().upper()
+        clean_circle = str(circle_id).strip()
+        clean_idemp = idempotency_key.strip() if idempotency_key else None
+
+        # 1. Idempotency replay guard scoped strictly by cmp_ref_id + user_type_ref_id + user_ref_id
+        if clean_idemp:
+            existing_idemp = (
+                await db.execute(
+                    select(MobileRechargeTransactionModel).where(
+                        MobileRechargeTransactionModel.cmp_ref_id == cmp_ref_id,
+                        MobileRechargeTransactionModel.user_type_ref_id == user_type_ref_id,
+                        MobileRechargeTransactionModel.user_ref_id == user_ref_id,
+                        MobileRechargeTransactionModel.idempotency_key == clean_idemp,
+                    )
+                )
+            ).scalars().first()
+            if existing_idemp:
+                return cls.serialize_transaction(existing_idemp, is_idempotent=True)
+
+        op = (
+            await db.execute(
+                select(MobileRechargeOperatorModel).where(
+                    MobileRechargeOperatorModel.cmp_ref_id == cmp_ref_id,
+                    MobileRechargeOperatorModel.service_mode == "PREPAID",
+                    MobileRechargeOperatorModel.operator_code == clean_op,
+                )
+            )
+        ).scalars().first()
+        if not op or not op.is_active:
+            raise ValueError("Selected prepaid operator is unavailable or disabled.")
+        if not op.earthlypath_op_code or not op.is_verified_code:
+            raise ValueError(f"Operator code not configured for {op.operator_name}.")
+
+        circle = (
+            await db.execute(
+                select(MobileRechargeCircleModel).where(
+                    MobileRechargeCircleModel.cmp_ref_id == cmp_ref_id,
+                    MobileRechargeCircleModel.circle_id == clean_circle,
+                    MobileRechargeCircleModel.is_active == True,
+                )
+            )
+        ).scalars().first()
+        if not circle:
+            raise ValueError("Invalid or inactive circle selected.")
+
+        # 2. Strict Plan Verification (No arbitrary custom amounts unless explicitly allowed by admin rule)
+        plan_row: Optional[MobileRechargePlanCacheModel] = None
+        now = datetime.now(timezone.utc)
+        if plan_ref_id is not None:
+            plan_row = (
+                await db.execute(
+                    select(MobileRechargePlanCacheModel).where(
+                        MobileRechargePlanCacheModel.mobile_recharge_plan_cache_ref_id == int(plan_ref_id),
+                        MobileRechargePlanCacheModel.cmp_ref_id == cmp_ref_id,
+                        MobileRechargePlanCacheModel.operator_code == op.operator_code,
+                        MobileRechargePlanCacheModel.circle_id == circle.circle_id,
+                    )
+                )
+            ).scalars().first()
+            if not plan_row:
+                raise ValueError("Selected recharge plan was not found for this operator and circle.")
+            exp = plan_row.expires_at
+            if exp.tzinfo is None:
+                exp = exp.replace(tzinfo=timezone.utc)
+            if exp < now:
+                raise ValueError("Selected plan cache expired. Please refresh plans and select again.")
+            principal_d = _d2(plan_row.amount)
+            if amount is not None and _d2(amount) != principal_d:
+                raise ValueError("Recharge amount does not match the selected provider plan.")
+        else:
+            # No plan_ref_id provided — only allowed if admin rule allows custom amounts
+            rule_probe, _ = await cls._resolve_rule_and_amounts(
+                db,
+                cmp_ref_id=cmp_ref_id,
+                user_type_ref_id=user_type_ref_id,
+                service_mode="PREPAID",
+                operator_code=op.operator_code,
+                principal_amount=_d2(amount or 0),
+            )
+            if not rule_probe.allow_custom_prepaid_amount:
+                raise ValueError("Please select a valid operator plan from Browse Plans before recharging.")
+            principal_d = _d2(amount)
+
+        _, amounts = await cls._resolve_rule_and_amounts(
+            db,
+            cmp_ref_id=cmp_ref_id,
+            user_type_ref_id=user_type_ref_id,
+            service_mode="PREPAID",
+            operator_code=op.operator_code,
+            principal_amount=principal_d,
+        )
+
+        # 3. Duplicate in-flight / recent transaction guard
+        cutoff = now - timedelta(seconds=DUPLICATE_WINDOW_SECONDS)
+        recent_dup = (
+            await db.execute(
+                select(MobileRechargeTransactionModel).where(
+                    MobileRechargeTransactionModel.cmp_ref_id == cmp_ref_id,
+                    MobileRechargeTransactionModel.user_type_ref_id == user_type_ref_id,
+                    MobileRechargeTransactionModel.user_ref_id == user_ref_id,
+                    MobileRechargeTransactionModel.service_mode == "PREPAID",
+                    MobileRechargeTransactionModel.mobile_number == clean_mob,
+                    MobileRechargeTransactionModel.operator_code == op.operator_code,
+                    MobileRechargeTransactionModel.recharge_amount == float(principal_d),
+                    MobileRechargeTransactionModel.status.in_(["INITIATED", "PENDING", "SUCCESS"]),
+                    MobileRechargeTransactionModel.created_at >= cutoff,
+                )
+            )
+        ).scalars().first()
+        if recent_dup:
+            raise ValueError(
+                f"Duplicate recharge blocked: a ₹{principal_d:.2f} recharge for this number is already {recent_dup.status} (Order {recent_dup.order_id})."
+            )
+
+        creds, _ = await cls._resolve_vendor_credentials(db, cmp_ref_id)
+
+        # 4. Wallet Balance Check + Persistence of Initiated Transaction
+        bal_before = _d2(await WalletBalanceAdjustmentService.get_realtime_wallet_balance(db, retailer_uuid))
+        if bal_before < amounts["total_debit_amount"]:
+            raise ValueError(
+                f"Insufficient wallet balance. Required: ₹{amounts['total_debit_amount']:.2f}, Available: ₹{bal_before:.2f}."
+            )
+
+        order_id = f"N4YPR{now.strftime('%Y%m%d%H%M%S')}{uuid.uuid4().hex[:6].upper()}"
+        txn = MobileRechargeTransactionModel(
+            order_id=order_id,
+            idempotency_key=clean_idemp,
+            cmp_ref_id=cmp_ref_id,
+            user_type_ref_id=user_type_ref_id,
+            user_ref_id=user_ref_id,
+            retailer_uuid=retailer_uuid,
+            retailer_code=retailer_code,
+            retailer_name=retailer_name,
+            actor_email=actor_email,
+            service_mode="PREPAID",
+            mobile_number=clean_mob,
+            masked_mobile=_mask_mobile(clean_mob),
+            operator_code=op.operator_code,
+            operator_name=op.operator_name,
+            earthlypath_op_code=op.earthlypath_op_code,
+            circle_id=circle.circle_id,
+            circle_name=circle.circle_name,
+            plan_cache_ref_id=plan_row.mobile_recharge_plan_cache_ref_id if plan_row else None,
+            plan_category=plan_row.category_name if plan_row else "CUSTOM",
+            plan_validity=plan_row.validity if plan_row else None,
+            plan_description=plan_row.description if plan_row else None,
+            recharge_amount=float(amounts["recharge_amount"]),
+            service_fee=float(amounts["service_fee"]),
+            gst_amount=float(amounts["gst_amount"]),
+            commission_amount=float(amounts["commission_amount"]),
+            vendor_commission_amount=float(amounts["vendor_commission_amount"]),
+            vendor_gst_amount=float(amounts["vendor_gst_amount"]),
+            company_commission_amount=float(amounts["company_commission_amount"]),
+            company_gst_amount=float(amounts["company_gst_amount"]),
+            total_debit_amount=float(amounts["total_debit_amount"]),
+            status="INITIATED",
+            ip_address=ip_address,
+            user_agent=user_agent,
+        )
+        db.add(txn)
+        await db.flush()
+
+        # 5. Atomic Wallet Debit BEFORE External Provider Call
+        debit_ok = await cls._execute_wallet_debit(db, txn, service_name="MOBILE_PREPAID_RECHARGE")
+        if not debit_ok:
+            await db.commit()
+            await db.refresh(txn)
+            raise ValueError(txn.status_message or "Wallet debit failed.")
+
+        # 6. Call EarthlyPath POST /DoRecharge
+        amt_str = (
+            str(int(principal_d))
+            if principal_d == principal_d.to_integral_value()
+            else f"{principal_d:.2f}"
+        )
+        try:
+            raw_res = await EarthlyPathRechargeClient.do_prepaid_recharge(
+                creds,
+                order_id=txn.order_id,
+                mobile_no=txn.mobile_number,
+                amount=amt_str,
+                op_code=txn.earthlypath_op_code,
+            )
+            norm = classify_earthlypath_response(raw_res, fallback_order_id=txn.order_id)
+        except Exception as exc:
+            txn.status = "PENDING"
+            txn.status_message = f"Provider request pending/timeout ({exc}). Verify via Status Check."
+            await cls._log_audit(
+                db,
+                cmp_ref_id=cmp_ref_id,
+                user_type_ref_id=user_type_ref_id,
+                user_ref_id=user_ref_id,
+                transaction_ref_id=txn.mobile_recharge_transactions_ref_id,
+                order_id=txn.order_id,
+                event_type="PROVIDER_TIMEOUT",
+                actor_email=actor_email,
+                remarks=str(exc),
+            )
+            await db.commit()
+            await db.refresh(txn)
+            return cls.serialize_transaction(txn)
+
+        await cls._finalize_provider_outcome(
+            db, txn=txn, norm=norm, actor_email=actor_email, event_type="PROVIDER_RESPONSE"
+        )
+        return cls.serialize_transaction(txn)
+
+    # ------------------------------------------------------------------
+    # Postpaid Bill Fetch (/DoPostpaidBillFetch) & Payment (/DoPostpaidBillPayment)
+    # ------------------------------------------------------------------
+
+    @classmethod
+    async def fetch_postpaid_bill(
+        cls,
+        db: AsyncSession,
+        *,
+        cmp_ref_id: int,
+        user_type_ref_id: int,
+        user_ref_id: int,
+        retailer_uuid: uuid.UUID,
+        actor_email: str,
+        mobile_number: str,
+        operator_code: str,
+    ) -> Dict[str, Any]:
+        await cls.ensure_company_ready(
+            db, cmp_ref_id=cmp_ref_id, actor_user_type_ref_id=user_type_ref_id, actor_user_ref_id=user_ref_id
+        )
+        await cls._check_platform_service_enabled(db, cmp_ref_id, "POSTPAID")
+
+        clean_mob = _clean_mobile(mobile_number)
+        clean_op = operator_code.strip().upper()
+        op = (
+            await db.execute(
+                select(MobileRechargeOperatorModel).where(
+                    MobileRechargeOperatorModel.cmp_ref_id == cmp_ref_id,
+                    MobileRechargeOperatorModel.service_mode == "POSTPAID",
+                    MobileRechargeOperatorModel.operator_code == clean_op,
+                )
+            )
+        ).scalars().first()
+        if not op or not op.is_active:
+            raise ValueError("Selected postpaid operator is unavailable or disabled.")
+        if not op.earthlypath_op_code or not op.is_verified_code:
+            raise ValueError(
+                f"EarthlyPath operator code for {op.operator_name} is not configured yet. Please contact administrator."
+            )
+
+        creds, _ = await cls._resolve_vendor_credentials(db, cmp_ref_id)
+        raw = await EarthlyPathRechargeClient.do_postpaid_bill_fetch(
+            creds, consumer_no=clean_mob, operator_code=op.earthlypath_op_code
+        )
+        status_code = str(raw.get("statusCode") or "").upper()
+        dc = raw.get("dataContent") or {}
+        if status_code not in ("TXN", "1") or not isinstance(dc, dict) or not dc.get("billValidationId"):
+            raise RuntimeError(_extract_provider_error(raw, "Unable to fetch postpaid mobile bill."))
+
+        bill_amt_d = _d2(dc.get("billAmount") or 0)
+        if bill_amt_d <= Decimal("0.00"):
+            raise RuntimeError("No payable postpaid bill due amount returned.")
+
+        _, amounts = await cls._resolve_rule_and_amounts(
+            db,
+            cmp_ref_id=cmp_ref_id,
+            user_type_ref_id=user_type_ref_id,
+            service_mode="POSTPAID",
+            operator_code=op.operator_code,
+            principal_amount=bill_amt_d,
+        )
+
+        now = datetime.now(timezone.utc)
+        fetch_ref = f"N4YPF{now.strftime('%Y%m%d%H%M%S')}{uuid.uuid4().hex[:6].upper()}"
+        bf = MobileRechargeBillFetchModel(
+            cmp_ref_id=cmp_ref_id,
+            user_type_ref_id=user_type_ref_id,
+            user_ref_id=user_ref_id,
+            retailer_uuid=retailer_uuid,
+            fetch_reference=fetch_ref,
+            mobile_number=clean_mob,
+            operator_code=op.operator_code,
+            earthlypath_op_code=op.earthlypath_op_code,
+            bill_validation_id=str(dc.get("billValidationId")).strip(),
+            consumer_no=str(dc.get("consumerNo") or clean_mob).strip(),
+            consumer_name=str(dc.get("consumerName") or "").strip() or None,
+            bill_date=str(dc.get("billDate") or "").strip() or None,
+            due_date=str(dc.get("dueDate") or "").strip() or None,
+            bill_amount=float(amounts["recharge_amount"]),
+            service_fee=float(amounts["service_fee"]),
+            gst_amount=float(amounts["gst_amount"]),
+            commission_amount=float(amounts["commission_amount"]),
+            total_debit_amount=float(amounts["total_debit_amount"]),
+            is_consumed=False,
+            raw_response=raw,
+            expires_at=now + timedelta(minutes=BILL_FETCH_TTL_MINUTES),
+        )
+        db.add(bf)
+        await cls._log_audit(
+            db,
+            cmp_ref_id=cmp_ref_id,
+            user_type_ref_id=user_type_ref_id,
+            user_ref_id=user_ref_id,
+            event_type="BILL_FETCH",
+            actor_email=actor_email,
+            request_payload={"mobile": _mask_mobile(clean_mob), "operator_code": op.operator_code},
+            response_payload={
+                "fetch_reference": fetch_ref,
+                "bill_amount": float(bill_amt_d),
+                "billValidationId": bf.bill_validation_id,
+            },
+        )
+        await db.commit()
+        await db.refresh(bf)
+
+        return {
+            "fetch_reference": bf.fetch_reference,
+            "bill_fetch_ref_id": bf.mobile_recharge_bill_fetches_ref_id,
+            "mobile_number": bf.mobile_number,
+            "masked_mobile": _mask_mobile(bf.mobile_number),
+            "operator_code": bf.operator_code,
+            "operator_name": op.operator_name,
+            "logo_url": op.logo_url or _resolve_default_operator_logo(op.operator_code, op.earthlypath_op_code),
+            "consumer_no": bf.consumer_no,
+            "consumer_name": bf.consumer_name,
+            "bill_date": bf.bill_date,
+            "due_date": bf.due_date,
+            "bill_validation_id": bf.bill_validation_id,
+            "bill_amount": float(bf.bill_amount),
+            "service_fee": float(bf.service_fee),
+            "gst_amount": float(bf.gst_amount),
+            "commission_amount": float(bf.commission_amount),
+            "total_debit_amount": float(bf.total_debit_amount),
+            "expires_at": bf.expires_at.isoformat(),
+        }
+
+    @classmethod
+    async def pay_postpaid_bill(
+        cls,
+        db: AsyncSession,
+        *,
+        cmp_ref_id: int,
+        user_type_ref_id: int,
+        user_ref_id: int,
+        retailer_uuid: uuid.UUID,
+        retailer_code: Optional[str],
+        retailer_name: Optional[str],
+        actor_email: str,
+        fetch_reference: str,
+        confirmed_amount: Optional[float] = None,
+        idempotency_key: Optional[str] = None,
+        mpin: Optional[str] = None,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        await cls.ensure_company_ready(
+            db, cmp_ref_id=cmp_ref_id, actor_user_type_ref_id=user_type_ref_id, actor_user_ref_id=user_ref_id
+        )
+        await cls._check_platform_service_enabled(db, cmp_ref_id, "POSTPAID")
+        await cls._verify_optional_mpin(db, retailer_uuid=retailer_uuid, cmp_ref_id=cmp_ref_id, mpin=mpin)
+
+        clean_idemp = idempotency_key.strip() if idempotency_key else None
+        if clean_idemp:
+            existing_idemp = (
+                await db.execute(
+                    select(MobileRechargeTransactionModel).where(
+                        MobileRechargeTransactionModel.cmp_ref_id == cmp_ref_id,
+                        MobileRechargeTransactionModel.user_type_ref_id == user_type_ref_id,
+                        MobileRechargeTransactionModel.user_ref_id == user_ref_id,
+                        MobileRechargeTransactionModel.idempotency_key == clean_idemp,
+                    )
+                )
+            ).scalars().first()
+            if existing_idemp:
+                return cls.serialize_transaction(existing_idemp, is_idempotent=True)
+
+        bf = (
+            await db.execute(
+                select(MobileRechargeBillFetchModel).where(
+                    MobileRechargeBillFetchModel.fetch_reference == fetch_reference.strip(),
+                    MobileRechargeBillFetchModel.cmp_ref_id == cmp_ref_id,
+                    MobileRechargeBillFetchModel.user_type_ref_id == user_type_ref_id,
+                    MobileRechargeBillFetchModel.user_ref_id == user_ref_id,
+                )
+            )
+        ).scalars().first()
+        if not bf:
+            raise LookupError("Fetched postpaid bill record not found for your account.")
+        if bf.is_consumed:
+            raise ValueError(
+                f"Duplicate payment blocked: fetched bill {bf.fetch_reference} was already submitted (Order {bf.consumed_order_id})."
+            )
+
+        now = datetime.now(timezone.utc)
+        exp = bf.expires_at
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=timezone.utc)
+        if exp < now:
+            raise ValueError("Fetched bill has expired. Please fetch the postpaid bill again.")
+
+        # Reject any attempt to override fetched bill amount from client
+        fetched_amt_d = _d2(bf.bill_amount)
+        if confirmed_amount is not None and _d2(confirmed_amount) != fetched_amt_d:
+            raise ValueError("Postpaid bill amount cannot be modified after provider bill fetch.")
+
+        op = (
+            await db.execute(
+                select(MobileRechargeOperatorModel).where(
+                    MobileRechargeOperatorModel.cmp_ref_id == cmp_ref_id,
+                    MobileRechargeOperatorModel.service_mode == "POSTPAID",
+                    MobileRechargeOperatorModel.operator_code == bf.operator_code,
+                )
+            )
+        ).scalars().first()
+        if not op or not op.is_active:
+            raise ValueError("Postpaid operator is no longer active.")
+
+        _, amounts = await cls._resolve_rule_and_amounts(
+            db,
+            cmp_ref_id=cmp_ref_id,
+            user_type_ref_id=user_type_ref_id,
+            service_mode="POSTPAID",
+            operator_code=op.operator_code,
+            principal_amount=fetched_amt_d,
+        )
+
+        creds, _ = await cls._resolve_vendor_credentials(db, cmp_ref_id)
+        bal_before = _d2(await WalletBalanceAdjustmentService.get_realtime_wallet_balance(db, retailer_uuid))
+        if bal_before < amounts["total_debit_amount"]:
+            raise ValueError(
+                f"Insufficient wallet balance. Required: ₹{amounts['total_debit_amount']:.2f}, Available: ₹{bal_before:.2f}."
+            )
+
+        order_id = f"N4YPO{now.strftime('%Y%m%d%H%M%S')}{uuid.uuid4().hex[:6].upper()}"
+        bf.is_consumed = True
+        bf.consumed_order_id = order_id
+
+        txn = MobileRechargeTransactionModel(
+            order_id=order_id,
+            idempotency_key=clean_idemp,
+            cmp_ref_id=cmp_ref_id,
+            user_type_ref_id=user_type_ref_id,
+            user_ref_id=user_ref_id,
+            retailer_uuid=retailer_uuid,
+            retailer_code=retailer_code,
+            retailer_name=retailer_name,
+            actor_email=actor_email,
+            service_mode="POSTPAID",
+            mobile_number=bf.mobile_number,
+            masked_mobile=_mask_mobile(bf.mobile_number),
+            operator_code=op.operator_code,
+            operator_name=op.operator_name,
+            earthlypath_op_code=bf.earthlypath_op_code,
+            bill_fetch_ref_id=bf.mobile_recharge_bill_fetches_ref_id,
+            bill_validation_id=bf.bill_validation_id,
+            consumer_name=bf.consumer_name,
+            bill_date=bf.bill_date,
+            due_date=bf.due_date,
+            recharge_amount=float(amounts["recharge_amount"]),
+            service_fee=float(amounts["service_fee"]),
+            gst_amount=float(amounts["gst_amount"]),
+            commission_amount=float(amounts["commission_amount"]),
+            vendor_commission_amount=float(amounts["vendor_commission_amount"]),
+            vendor_gst_amount=float(amounts["vendor_gst_amount"]),
+            company_commission_amount=float(amounts["company_commission_amount"]),
+            company_gst_amount=float(amounts["company_gst_amount"]),
+            total_debit_amount=float(amounts["total_debit_amount"]),
+            status="INITIATED",
+            ip_address=ip_address,
+            user_agent=user_agent,
+        )
+        db.add(txn)
+        await db.flush()
+
+        debit_ok = await cls._execute_wallet_debit(db, txn, service_name="MOBILE_POSTPAID_BILL")
+        if not debit_ok:
+            await db.commit()
+            await db.refresh(txn)
+            raise ValueError(txn.status_message or "Wallet debit failed.")
+
+        try:
+            raw_res = await EarthlyPathRechargeClient.do_postpaid_bill_payment(
+                creds,
+                order_id=txn.order_id,
+                consumer_no=bf.consumer_no,
+                consumer_name=bf.consumer_name or "Customer",
+                bill_due_date=bf.due_date or "",
+                bill_amount=f"{fetched_amt_d:.2f}",
+                operator_code=bf.earthlypath_op_code,
+                bill_validation_id=bf.bill_validation_id,
+                consumer_mobile_no=bf.mobile_number,
+            )
+            norm = classify_earthlypath_response(raw_res, fallback_order_id=txn.order_id)
+        except Exception as exc:
+            txn.status = "PENDING"
+            txn.status_message = f"Provider request pending/timeout ({exc}). Verify via Status Check."
+            await cls._log_audit(
+                db,
+                cmp_ref_id=cmp_ref_id,
+                user_type_ref_id=user_type_ref_id,
+                user_ref_id=user_ref_id,
+                transaction_ref_id=txn.mobile_recharge_transactions_ref_id,
+                order_id=txn.order_id,
+                event_type="PROVIDER_TIMEOUT",
+                actor_email=actor_email,
+                remarks=str(exc),
+            )
+            await db.commit()
+            await db.refresh(txn)
+            return cls.serialize_transaction(txn)
+
+        await cls._finalize_provider_outcome(
+            db, txn=txn, norm=norm, actor_email=actor_email, event_type="PROVIDER_RESPONSE"
+        )
+        return cls.serialize_transaction(txn)
+
+    # ------------------------------------------------------------------
+    # Shared Wallet Movement, Outcome Finalization, Commission & Reversal
+    # ------------------------------------------------------------------
+
+    @classmethod
+    async def _execute_wallet_debit(
+        cls,
+        db: AsyncSession,
+        txn: MobileRechargeTransactionModel,
+        *,
+        service_name: str,
+    ) -> bool:
+        dto = WalletAdjustmentDTO(
+            user_ref_id=txn.user_ref_id,
+            user_type_ref_id=txn.user_type_ref_id,
+            retailer_code=txn.retailer_code,
+            user_id=str(txn.retailer_uuid),
+            entry_type="DEBIT",
+            amount=float(_d2(txn.total_debit_amount)),
+            payout_amount=float(_d2(txn.recharge_amount)),
+            charge_amount=float(_d2(txn.service_fee)),
+            gst_amount=float(_d2(txn.gst_amount)),
+            service_name=service_name,
+            wallet_type="MAIN",
+            user_type="RETAILER",
+            txn_id=txn.order_id,
+            ref_id=txn.bill_validation_id or txn.operator_code,
+            table_ref_id=str(txn.public_id),
+            company_ref_id=txn.cmp_ref_id,
+            narration=(
+                f"Mobile {'Postpaid Bill Payment' if str(txn.service_mode or '').upper() == 'POSTPAID' else 'Prepaid Recharge'}"
+                f" – {txn.operator_name} ({txn.masked_mobile}) – TID: {txn.order_id}"
+            ),
+            actor_id=str(txn.retailer_uuid),
+            actor_name=txn.actor_email or txn.retailer_code or "Retailer",
+        )
+        res = await WalletBalanceAdjustmentService.execute_wallet_balance_update(db, dto)
+        if not res.success:
+            txn.wallet_debit_status = "FAILED"
+            txn.status = "FAILED"
+            txn.status_message = res.error_message or "Wallet debit failed."
+            await cls._log_audit(
+                db,
+                cmp_ref_id=txn.cmp_ref_id,
+                user_type_ref_id=txn.user_type_ref_id,
+                user_ref_id=txn.user_ref_id,
+                transaction_ref_id=txn.mobile_recharge_transactions_ref_id,
+                order_id=txn.order_id,
+                event_type="WALLET_DEBIT_FAILED",
+                actor_email=txn.actor_email,
+                remarks=txn.status_message,
+            )
+            return False
+
+        txn.wallet_debit_txn_id = res.txn_id
+        txn.wallet_debit_status = "SUCCESS"
+        txn.opening_balance = res.balance_before
+        txn.closing_balance = res.balance_after
+        await cls._log_audit(
+            db,
+            cmp_ref_id=txn.cmp_ref_id,
+            user_type_ref_id=txn.user_type_ref_id,
+            user_ref_id=txn.user_ref_id,
+            transaction_ref_id=txn.mobile_recharge_transactions_ref_id,
+            order_id=txn.order_id,
+            event_type="WALLET_DEBIT_SUCCESS",
+            actor_email=txn.actor_email,
+            response_payload={"debit_txn_id": res.txn_id, "total_debit": txn.total_debit_amount},
+        )
+        await db.commit()
+        return True
+
+    @classmethod
+    async def _credit_commission_idempotently(
+        cls,
+        db: AsyncSession,
+        txn: MobileRechargeTransactionModel,
+        actor_email: str,
+    ) -> None:
+        comm_d = _d2(txn.commission_amount)
+        if comm_d <= Decimal("0.00"):
+            return
+        if txn.commission_credit_status == "CREDITED" and txn.commission_credit_txn_id:
+            return
+        if txn.reversal_status == "REVERSED":
+            return
+
+        comm_ref_id = f"COMM-{txn.order_id}"
+        dto = WalletAdjustmentDTO(
+            user_ref_id=txn.user_ref_id,
+            user_type_ref_id=txn.user_type_ref_id,
+            retailer_code=txn.retailer_code,
+            user_id=str(txn.retailer_uuid),
+            entry_type="CREDIT",
+            amount=float(comm_d),
+            payout_amount=float(comm_d),
+            charge_amount=0.0,
+            gst_amount=0.0,
+            service_name="COMMISSION",
+            wallet_type="MAIN",
+            user_type="RETAILER",
+            txn_id=txn.order_id,
+            ref_id=comm_ref_id,
+            table_ref_id=str(txn.public_id),
+            company_ref_id=txn.cmp_ref_id,
+            narration=(
+                f"Commission Credit – Mobile {'Postpaid Bill Payment' if str(txn.service_mode or '').upper() == 'POSTPAID' else 'Prepaid Recharge'}"
+                f" – {txn.operator_name} ({txn.masked_mobile}) – TID: {txn.order_id}"
+            ),
+            actor_id=str(txn.retailer_uuid),
+            actor_name=actor_email,
+        )
+        res = await WalletBalanceAdjustmentService.execute_wallet_balance_update(db, dto)
+        if res.success:
+            txn.commission_credit_txn_id = comm_ref_id
+            txn.commission_credit_status = "CREDITED"
+            txn.closing_balance = res.balance_after
+            await cls._log_audit(
+                db,
+                cmp_ref_id=txn.cmp_ref_id,
+                user_type_ref_id=txn.user_type_ref_id,
+                user_ref_id=txn.user_ref_id,
+                transaction_ref_id=txn.mobile_recharge_transactions_ref_id,
+                order_id=txn.order_id,
+                event_type="COMMISSION_CREDIT",
+                actor_email=actor_email,
+                response_payload={"commission_txn_id": txn.commission_credit_txn_id, "amount": float(comm_d)},
+            )
+
+    @classmethod
+    async def _execute_exact_reversal(
+        cls,
+        db: AsyncSession,
+        txn: MobileRechargeTransactionModel,
+        actor_email: str,
+        reason: str,
+    ) -> None:
+        if txn.wallet_debit_status != "SUCCESS":
+            txn.status = "FAILED"
+            return
+        if txn.reversal_status == "REVERSED" and txn.reversal_txn_id:
+            txn.status = "REVERSED"
+            return
+
+        rev_ref_id = f"REV-{txn.order_id}"
+        rev_service = (
+            "MOBILE_POSTPAID_BILL"
+            if str(txn.service_mode or "").upper() == "POSTPAID"
+            else "MOBILE_PREPAID_RECHARGE"
+        )
+        # Keep wallet ledger narration customer-safe (never copy raw vendor balance errors into retailer ledger);
+        # raw vendor reason stays preserved in MobileRechargeTransactionModel.status_message & audit log remarks.
+        ledger_reason_summary = sanitize_customer_recharge_message(
+            reason,
+            status="REVERSED",
+            reversal_status="REVERSED",
+            reversal_confirmed=True,
+        )["summary"]
+        dto = WalletAdjustmentDTO(
+            user_ref_id=txn.user_ref_id,
+            user_type_ref_id=txn.user_type_ref_id,
+            retailer_code=txn.retailer_code,
+            user_id=str(txn.retailer_uuid),
+            entry_type="CREDIT",
+            amount=float(_d2(txn.total_debit_amount)),
+            payout_amount=float(_d2(txn.recharge_amount)),
+            charge_amount=float(_d2(txn.service_fee)),
+            gst_amount=float(_d2(txn.gst_amount)),
+            service_name=rev_service,
+            wallet_type="MAIN",
+            user_type="RETAILER",
+            txn_id=txn.order_id,
+            ref_id=rev_ref_id,
+            table_ref_id=str(txn.public_id),
+            company_ref_id=txn.cmp_ref_id,
+            narration=(
+                f"Reversal for Mobile {'Postpaid Bill Payment' if str(txn.service_mode or '').upper() == 'POSTPAID' else 'Prepaid Recharge'}"
+                f" – {txn.operator_name} ({txn.masked_mobile}) – Original TID: {txn.order_id}: {ledger_reason_summary[:120]}"
+            ),
+            actor_id=str(txn.retailer_uuid),
+            actor_name=actor_email,
+        )
+        res = await WalletBalanceAdjustmentService.execute_wallet_balance_update(db, dto)
+        if res.success:
+            txn.reversal_txn_id = rev_ref_id
+            txn.reversal_status = "REVERSED"
+            txn.reversal_amount = float(_d2(txn.total_debit_amount))
+            txn.closing_balance = res.balance_after
+            txn.status = "REVERSED"
+            await cls._log_audit(
+                db,
+                cmp_ref_id=txn.cmp_ref_id,
+                user_type_ref_id=txn.user_type_ref_id,
+                user_ref_id=txn.user_ref_id,
+                transaction_ref_id=txn.mobile_recharge_transactions_ref_id,
+                order_id=txn.order_id,
+                event_type="REVERSAL",
+                actor_email=actor_email,
+                response_payload={
+                    "reversal_txn_id": txn.reversal_txn_id,
+                    "reversal_amount": float(_d2(txn.total_debit_amount)),
+                },
+                remarks=reason,
+            )
+        else:
+            txn.status = "FAILED"
+            txn.reversal_status = "REVERSAL_PENDING"
+
+    @classmethod
+    async def _finalize_provider_outcome(
+        cls,
+        db: AsyncSession,
+        *,
+        txn: MobileRechargeTransactionModel,
+        norm: EarthlyPathNormalizedStatus,
+        actor_email: str,
+        event_type: str,
+    ) -> None:
+        txn.provider_status_code = norm.status_code or txn.provider_status_code
+        txn.provider_status = norm.inner_status or txn.provider_status
+        txn.vendor_txn_id = norm.vendor_txn_id or txn.vendor_txn_id
+        txn.operator_ref = norm.operator_ref or txn.operator_ref
+        txn.voucher_code = norm.voucher_code or txn.voucher_code
+        txn.status_message = norm.message
+
+        await cls._log_audit(
+            db,
+            cmp_ref_id=txn.cmp_ref_id,
+            user_type_ref_id=txn.user_type_ref_id,
+            user_ref_id=txn.user_ref_id,
+            transaction_ref_id=txn.mobile_recharge_transactions_ref_id,
+            order_id=txn.order_id,
+            event_type=event_type,
+            actor_email=actor_email,
+            response_payload=norm.raw_response,
+            remarks=f"Normalized state={norm.state}",
+        )
+
+        if norm.state == "SUCCESS":
+            txn.status = "SUCCESS"
+            txn.completed_at = txn.completed_at or datetime.now(timezone.utc)
+            await cls._credit_commission_idempotently(db, txn, actor_email)
+        elif norm.state == "PENDING":
+            txn.status = "PENDING"
+        else:
+            await cls._execute_exact_reversal(db, txn, actor_email=actor_email, reason=norm.message)
+
+        await db.commit()
+        await db.refresh(txn)
+
+    # ------------------------------------------------------------------
+    # Status Check & Provider Callback Verification
+    # ------------------------------------------------------------------
+
+    @classmethod
+    async def sync_transaction_status(
+        cls,
+        db: AsyncSession,
+        *,
+        order_id: str,
+        cmp_ref_id: int,
+        user_type_ref_id: int,
+        user_ref_id: int,
+        is_admin: bool,
+        actor_email: str,
+    ) -> Dict[str, Any]:
+        stmt = select(MobileRechargeTransactionModel).where(
+            MobileRechargeTransactionModel.order_id == order_id.strip(),
+            MobileRechargeTransactionModel.cmp_ref_id == cmp_ref_id,
+        )
+        if not is_admin:
+            stmt = stmt.where(
+                MobileRechargeTransactionModel.user_type_ref_id == user_type_ref_id,
+                MobileRechargeTransactionModel.user_ref_id == user_ref_id,
+            )
+        txn = (await db.execute(stmt)).scalars().first()
+        if not txn:
+            raise LookupError("Mobile recharge transaction not found.")
+
+        if txn.status in ("SUCCESS", "REVERSED"):
+            return cls.serialize_transaction(txn, include_vendor_details=is_admin)
+
+        creds, _ = await cls._resolve_vendor_credentials(db, txn.cmp_ref_id)
+        raw = await EarthlyPathRechargeClient.check_status(creds, order_id=txn.order_id)
+        norm = classify_earthlypath_response(raw, fallback_order_id=txn.order_id)
+
+        await cls._finalize_provider_outcome(
+            db, txn=txn, norm=norm, actor_email=actor_email, event_type="STATUS_CHECK"
+        )
+        return cls.serialize_transaction(txn, include_vendor_details=is_admin)
+
+    @classmethod
+    async def process_provider_callback(
+        cls,
+        db: AsyncSession,
+        *,
+        agent_id: Optional[str],
+        transaction_id: Optional[str],
+        operator_id: Optional[str],
+        raw_status: Optional[str],
+        amount: Optional[str],
+        msg: Optional[str],
+        supplied_secret: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Handles EarthlyPath GET/POST callback notifications safely:
+        1. Locates transaction by order_id (agentId) or vendor_txn_id (TransactionId).
+        2. Verifies callback_secret if configured on the company's vendor record.
+        3. Logs raw callback, then performs authoritative server-side /BbpsCheckStatus
+           before confirming SUCCESS or triggering atomic reversal.
+        """
+        filters = []
+        if agent_id and agent_id.strip():
+            filters.append(MobileRechargeTransactionModel.order_id == agent_id.strip())
+        if transaction_id and transaction_id.strip():
+            filters.append(MobileRechargeTransactionModel.vendor_txn_id == transaction_id.strip())
+        if not filters:
+            raise ValueError("Missing transaction reference in callback.")
+
+        txn = (
+            await db.execute(select(MobileRechargeTransactionModel).where(or_(*filters)))
+        ).scalars().first()
+        if not txn:
+            raise LookupError("Referenced recharge transaction not found.")
+
+        creds, dedicated_cfg = await cls._resolve_vendor_credentials(db, txn.cmp_ref_id)
+        if dedicated_cfg and dedicated_cfg.callback_secret:
+            expected = dedicated_cfg.callback_secret.strip()
+            actual = (supplied_secret or "").strip()
+            if not actual or not hmac.compare_digest(expected, actual):
+                raise PermissionError("Invalid callback verification secret.")
+
+        await cls._log_audit(
+            db,
+            cmp_ref_id=txn.cmp_ref_id,
+            user_type_ref_id=txn.user_type_ref_id,
+            user_ref_id=txn.user_ref_id,
+            transaction_ref_id=txn.mobile_recharge_transactions_ref_id,
+            order_id=txn.order_id,
+            event_type="CALLBACK",
+            actor_email="EARTHLYPATH_WEBHOOK",
+            request_payload={
+                "agentId": agent_id,
+                "TransactionId": transaction_id,
+                "OperatorId": operator_id,
+                "status": raw_status,
+                "Amount": amount,
+                "Msg": msg,
+            },
+        )
+        await db.commit()
+
+        if txn.status in ("SUCCESS", "REVERSED"):
+            return cls.serialize_transaction(txn)
+
+        # Authoritative re-verification against EarthlyPath /BbpsCheckStatus
+        try:
+            raw_verify = await EarthlyPathRechargeClient.check_status(creds, order_id=txn.order_id)
+            norm = classify_earthlypath_response(raw_verify, fallback_order_id=txn.order_id)
+        except Exception as exc:
+            # If status API is momentarily unreachable, do NOT reverse or finalize solely from unverified query params
+            logger.warning("Callback status verification deferred for %s: %s", txn.order_id, exc)
+            return cls.serialize_transaction(txn)
+
+        await cls._finalize_provider_outcome(
+            db, txn=txn, norm=norm, actor_email="EARTHLYPATH_WEBHOOK", event_type="CALLBACK_VERIFIED_STATUS"
+        )
+        return cls.serialize_transaction(txn)
+
+    # ------------------------------------------------------------------
+    # Reports & Receipts (Tenant & User Isolated)
+    # ------------------------------------------------------------------
+
+    @classmethod
+    async def list_transactions(
+        cls,
+        db: AsyncSession,
+        *,
+        cmp_ref_id: Optional[int],
+        user_type_ref_id: Optional[int],
+        user_ref_id: Optional[int],
+        is_admin: bool,
+        service_mode: Optional[str] = None,
+        status_filter: Optional[str] = None,
+        search: Optional[str] = None,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        limit: int = 50,
+    ) -> List[Dict[str, Any]]:
+        stmt = select(MobileRechargeTransactionModel)
+        if cmp_ref_id is not None:
+            stmt = stmt.where(MobileRechargeTransactionModel.cmp_ref_id == cmp_ref_id)
+        if not is_admin:
+            stmt = stmt.where(
+                MobileRechargeTransactionModel.user_type_ref_id == user_type_ref_id,
+                MobileRechargeTransactionModel.user_ref_id == user_ref_id,
+            )
+        if service_mode and service_mode.upper() != "ALL":
+            stmt = stmt.where(MobileRechargeTransactionModel.service_mode == service_mode.upper())
+        if status_filter and status_filter.upper() != "ALL":
+            stmt = stmt.where(MobileRechargeTransactionModel.status == status_filter.upper())
+        if search and search.strip():
+            q = f"%{search.strip()}%"
+            stmt = stmt.where(
+                or_(
+                    MobileRechargeTransactionModel.order_id.ilike(q),
+                    MobileRechargeTransactionModel.mobile_number.ilike(q),
+                    MobileRechargeTransactionModel.operator_name.ilike(q),
+                    MobileRechargeTransactionModel.operator_ref.ilike(q),
+                    MobileRechargeTransactionModel.retailer_code.ilike(q),
+                    MobileRechargeTransactionModel.retailer_name.ilike(q),
+                )
+            )
+        if date_from:
+            stmt = stmt.where(
+                MobileRechargeTransactionModel.created_at >= datetime.fromisoformat(f"{date_from}T00:00:00+00:00")
+            )
+        if date_to:
+            stmt = stmt.where(
+                MobileRechargeTransactionModel.created_at <= datetime.fromisoformat(f"{date_to}T23:59:59+00:00")
+            )
+
+        rows = (
+            await db.execute(stmt.order_by(desc(MobileRechargeTransactionModel.created_at)).limit(limit))
+        ).scalars().all()
+        return [cls.serialize_transaction(r, include_vendor_details=is_admin) for r in rows]
+
+    @classmethod
+    async def get_transaction(
+        cls,
+        db: AsyncSession,
+        *,
+        order_id: str,
+        cmp_ref_id: int,
+        user_type_ref_id: int,
+        user_ref_id: int,
+        is_admin: bool,
+    ) -> Dict[str, Any]:
+        stmt = select(MobileRechargeTransactionModel).where(
+            MobileRechargeTransactionModel.order_id == order_id.strip(),
+            MobileRechargeTransactionModel.cmp_ref_id == cmp_ref_id,
+        )
+        if not is_admin:
+            stmt = stmt.where(
+                MobileRechargeTransactionModel.user_type_ref_id == user_type_ref_id,
+                MobileRechargeTransactionModel.user_ref_id == user_ref_id,
+            )
+        txn = (await db.execute(stmt)).scalars().first()
+        if not txn:
+            raise LookupError("Transaction not found.")
+        return cls.serialize_transaction(txn, include_vendor_details=is_admin)
+
+    # ------------------------------------------------------------------
+    # Admin Configuration & Monitoring Helpers
+    # ------------------------------------------------------------------
+
+    @classmethod
+    async def get_admin_overview(
+        cls,
+        db: AsyncSession,
+        *,
+        cmp_ref_id: int,
+        user_type_ref_id: int,
+        user_ref_id: int,
+    ) -> Dict[str, Any]:
+        catalog = await cls.get_catalog(
+            db,
+            cmp_ref_id=cmp_ref_id,
+            user_type_ref_id=user_type_ref_id,
+            user_ref_id=user_ref_id,
+            include_inactive=True,
+        )
+        vc = (
+            await db.execute(
+                select(MobileRechargeVendorConfigModel).where(
+                    MobileRechargeVendorConfigModel.cmp_ref_id == cmp_ref_id,
+                    MobileRechargeVendorConfigModel.vendor_code == "EARTHLYPATH",
+                )
+            )
+        ).scalars().first()
+
+        bbps_fallback = None
+        if not vc or not vc.authorised_key or not vc.token_key:
+            bbps_fallback = (
+                await db.execute(
+                    select(BbpsVendorModel).where(
+                        BbpsVendorModel.company_ref_id == cmp_ref_id,
+                        BbpsVendorModel.is_active == True,
+                        or_(
+                            BbpsVendorModel.vendor_code == "EARTHLYPATH",
+                            BbpsVendorModel.base_url.ilike("%earthlypath%"),
+                        ),
+                    )
+                )
+            ).scalars().first()
+
+        rules = (
+            await db.execute(
+                select(MobileRechargeRuleConfigModel)
+                .where(MobileRechargeRuleConfigModel.cmp_ref_id == cmp_ref_id)
+                .order_by(
+                    MobileRechargeRuleConfigModel.service_mode.asc(),
+                    MobileRechargeRuleConfigModel.user_type_ref_id.asc(),
+                )
+            )
+        ).scalars().all()
+
+        return {
+            "cmp_ref_id": cmp_ref_id,
+            "vendor": {
+                "vendor_code": "EARTHLYPATH",
+                "vendor_name": vc.vendor_name if vc else "EarthlyPath",
+                "base_url": vc.base_url if vc else (bbps_fallback.base_url if bbps_fallback else "https://api.Earthlypath.com/api"),
+                "authorised_key_masked": _mask_secret(vc.authorised_key) if vc and vc.authorised_key else (_mask_secret(bbps_fallback.authorised_key) if bbps_fallback else ""),
+                "token_key_masked": _mask_secret(vc.token_key) if vc and vc.token_key else (_mask_secret(bbps_fallback.token_key) if bbps_fallback else ""),
+                "using_shared_bbps_credentials": bool((not vc or not vc.authorised_key) and bbps_fallback),
+                "has_callback_secret": bool(vc and vc.callback_secret),
+                "timeout_seconds": int(vc.timeout_seconds) if vc else 30,
+                "is_active": vc.is_active if vc else True,
+            },
+            "prepaid_enabled": catalog["prepaid_enabled"],
+            "postpaid_enabled": catalog["postpaid_enabled"],
+            "operators": catalog["operators"],
+            "circles_count": len(catalog["circles"]),
+            "rules": [
+                {
+                    "rule_ref_id": r.mobile_recharge_rule_configs_ref_id,
+                    "cmp_ref_id": r.cmp_ref_id,
+                    "user_type_ref_id": r.user_type_ref_id,
+                    "service_mode": r.service_mode,
+                    "operator_code": r.operator_code,
+                    "is_service_enabled": r.is_service_enabled,
+                    "allow_custom_prepaid_amount": r.allow_custom_prepaid_amount,
+                    "commission_type": r.commission_type,
+                    "commission_value": float(r.commission_value),
+                    "vendor_commission_type": r.vendor_commission_type,
+                    "vendor_commission_value": float(r.vendor_commission_value or 0),
+                    "vendor_gst_applicable": bool(r.vendor_gst_applicable),
+                    "vendor_gst_rate": float(r.vendor_gst_rate or 0),
+                    "company_commission_type": r.company_commission_type,
+                    "company_commission_value": float(r.company_commission_value or 0),
+                    "company_gst_applicable": bool(r.company_gst_applicable),
+                    "company_gst_rate": float(r.company_gst_rate or 0),
+                    "fee_type": r.fee_type,
+                    "fee_value": float(r.fee_value),
+                    "fixed_fee": float(r.fixed_fee),
+                    "gst_percent": float(r.gst_percent),
+                    "min_amount": float(r.min_amount),
+                    "max_amount": float(r.max_amount),
+                }
+                for r in rules
+            ],
+        }
+
+    @classmethod
+    async def upsert_vendor_config(
+        cls,
+        db: AsyncSession,
+        *,
+        cmp_ref_id: int,
+        user_type_ref_id: int,
+        user_ref_id: int,
+        actor_email: str,
+        base_url: str,
+        authorised_key: Optional[str],
+        token_key: Optional[str],
+        callback_secret: Optional[str],
+        timeout_seconds: int,
+        is_active: bool,
+    ) -> Dict[str, Any]:
+        await cls.ensure_company_ready(
+            db, cmp_ref_id=cmp_ref_id, actor_user_type_ref_id=user_type_ref_id, actor_user_ref_id=user_ref_id
+        )
+        vc = (
+            await db.execute(
+                select(MobileRechargeVendorConfigModel).where(
+                    MobileRechargeVendorConfigModel.cmp_ref_id == cmp_ref_id,
+                    MobileRechargeVendorConfigModel.vendor_code == "EARTHLYPATH",
+                )
+            )
+        ).scalars().first()
+        if vc:
+            vc.base_url = base_url.strip().rstrip("/")
+            if authorised_key and authorised_key.strip():
+                vc.authorised_key = authorised_key.strip()
+            if token_key and token_key.strip():
+                vc.token_key = token_key.strip()
+            if callback_secret is not None and callback_secret.strip():
+                vc.callback_secret = callback_secret.strip()
+            vc.timeout_seconds = max(5, min(90, int(timeout_seconds or 30)))
+            vc.is_active = bool(is_active)
+            vc.updated_by = actor_email
+        else:
+            vc = MobileRechargeVendorConfigModel(
+                cmp_ref_id=cmp_ref_id,
+                user_type_ref_id=user_type_ref_id,
+                user_ref_id=user_ref_id,
+                vendor_code="EARTHLYPATH",
+                vendor_name="EarthlyPath",
+                base_url=base_url.strip().rstrip("/"),
+                authorised_key=(authorised_key or "").strip(),
+                token_key=(token_key or "").strip(),
+                callback_secret=(callback_secret or "").strip() or None,
+                timeout_seconds=max(5, min(90, int(timeout_seconds or 30))),
+                is_active=bool(is_active),
+                created_by=actor_email,
+                updated_by=actor_email,
+            )
+            db.add(vc)
+
+        await cls._log_audit(
+            db,
+            cmp_ref_id=cmp_ref_id,
+            user_type_ref_id=user_type_ref_id,
+            user_ref_id=user_ref_id,
+            event_type="CONFIG_UPDATE",
+            actor_email=actor_email,
+            remarks="Updated EarthlyPath vendor configuration",
+        )
+        await db.commit()
+        return await cls.get_admin_overview(
+            db, cmp_ref_id=cmp_ref_id, user_type_ref_id=user_type_ref_id, user_ref_id=user_ref_id
+        )
+
+    @classmethod
+    async def upsert_operator(
+        cls,
+        db: AsyncSession,
+        *,
+        cmp_ref_id: int,
+        user_type_ref_id: int,
+        user_ref_id: int,
+        actor_email: str,
+        service_mode: str,
+        operator_code: str,
+        operator_name: str,
+        earthlypath_op_code: Optional[str],
+        is_verified_code: bool,
+        is_active: bool,
+        min_amount: float,
+        max_amount: float,
+        logo_url: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        await cls.ensure_company_ready(
+            db, cmp_ref_id=cmp_ref_id, actor_user_type_ref_id=user_type_ref_id, actor_user_ref_id=user_ref_id
+        )
+        mode = service_mode.strip().upper()
+        code = operator_code.strip().upper()
+        ep_code = earthlypath_op_code.strip() if earthlypath_op_code and earthlypath_op_code.strip() else None
+
+        row = (
+            await db.execute(
+                select(MobileRechargeOperatorModel).where(
+                    MobileRechargeOperatorModel.cmp_ref_id == cmp_ref_id,
+                    MobileRechargeOperatorModel.service_mode == mode,
+                    MobileRechargeOperatorModel.operator_code == code,
+                )
+            )
+        ).scalars().first()
+        if row:
+            row.operator_name = operator_name.strip()
+            row.earthlypath_op_code = ep_code
+            row.is_verified_code = bool(is_verified_code and ep_code)
+            row.is_active = bool(is_active)
+            row.min_amount = float(min_amount)
+            row.max_amount = float(max_amount)
+            if logo_url is not None:
+                row.logo_url = logo_url.strip() or None
+            row.updated_by = actor_email
+        else:
+            row = MobileRechargeOperatorModel(
+                cmp_ref_id=cmp_ref_id,
+                user_type_ref_id=user_type_ref_id,
+                user_ref_id=user_ref_id,
+                service_mode=mode,
+                operator_code=code,
+                operator_name=operator_name.strip(),
+                earthlypath_op_code=ep_code,
+                is_verified_code=bool(is_verified_code and ep_code),
+                supports_plan_fetch=(mode == "PREPAID"),
+                supports_bill_fetch=(mode == "POSTPAID"),
+                min_amount=float(min_amount),
+                max_amount=float(max_amount),
+                logo_url=(logo_url.strip() if logo_url and logo_url.strip() else _resolve_default_operator_logo(code, ep_code)),
+                is_active=bool(is_active),
+                created_by=actor_email,
+                updated_by=actor_email,
+            )
+            db.add(row)
+
+        await cls._log_audit(
+            db,
+            cmp_ref_id=cmp_ref_id,
+            user_type_ref_id=user_type_ref_id,
+            user_ref_id=user_ref_id,
+            event_type="CONFIG_UPDATE",
+            actor_email=actor_email,
+            remarks=f"Updated operator {mode}/{code} -> ep_code={ep_code}, active={is_active}",
+        )
+        await db.commit()
+        return await cls.get_admin_overview(
+            db, cmp_ref_id=cmp_ref_id, user_type_ref_id=user_type_ref_id, user_ref_id=user_ref_id
+        )
+
+    @classmethod
+    async def upsert_rule_config(
+        cls,
+        db: AsyncSession,
+        *,
+        cmp_ref_id: int,
+        target_user_type_ref_id: int,
+        user_ref_id: int,
+        actor_email: str,
+        service_mode: str,
+        operator_code: Optional[str],
+        is_service_enabled: bool,
+        allow_custom_prepaid_amount: bool,
+        commission_type: str,
+        commission_value: float,
+        fee_type: str,
+        fee_value: float,
+        fixed_fee: float,
+        gst_percent: float,
+        min_amount: float,
+        max_amount: float,
+        vendor_commission_type: str = "PERCENTAGE",
+        vendor_commission_value: float = 0.0,
+        vendor_gst_applicable: bool = True,
+        vendor_gst_rate: float = 18.0,
+        company_commission_type: str = "PERCENTAGE",
+        company_commission_value: float = 0.0,
+        company_gst_applicable: bool = True,
+        company_gst_rate: float = 18.0,
+    ) -> Dict[str, Any]:
+        await cls.ensure_company_ready(
+            db, cmp_ref_id=cmp_ref_id, actor_user_type_ref_id=target_user_type_ref_id, actor_user_ref_id=user_ref_id
+        )
+        mode = service_mode.strip().upper()
+        op_code = operator_code.strip().upper() if operator_code and operator_code.strip() else None
+
+        stmt = select(MobileRechargeRuleConfigModel).where(
+            MobileRechargeRuleConfigModel.cmp_ref_id == cmp_ref_id,
+            MobileRechargeRuleConfigModel.user_type_ref_id == target_user_type_ref_id,
+            MobileRechargeRuleConfigModel.service_mode == mode,
+        )
+        if op_code is None:
+            stmt = stmt.where(MobileRechargeRuleConfigModel.operator_code.is_(None))
+        else:
+            stmt = stmt.where(MobileRechargeRuleConfigModel.operator_code == op_code)
+
+        v_type = vendor_commission_type.strip().upper()
+        c_type = company_commission_type.strip().upper()
+        row = (await db.execute(stmt)).scalars().first()
+        if row:
+            row.is_service_enabled = bool(is_service_enabled)
+            row.allow_custom_prepaid_amount = bool(allow_custom_prepaid_amount)
+            row.commission_type = commission_type.strip().upper()
+            row.commission_value = float(commission_value)
+            row.vendor_commission_type = v_type
+            row.vendor_commission_value = float(vendor_commission_value)
+            row.vendor_gst_applicable = bool(vendor_gst_applicable)
+            row.vendor_gst_rate = float(vendor_gst_rate)
+            row.company_commission_type = c_type
+            row.company_commission_value = float(company_commission_value)
+            row.company_gst_applicable = bool(company_gst_applicable)
+            row.company_gst_rate = float(company_gst_rate)
+            row.fee_type = fee_type.strip().upper()
+            row.fee_value = float(fee_value)
+            row.fixed_fee = float(fixed_fee)
+            row.gst_percent = float(gst_percent)
+            row.min_amount = float(min_amount)
+            row.max_amount = float(max_amount)
+            row.updated_by = actor_email
+        else:
+            row = MobileRechargeRuleConfigModel(
+                cmp_ref_id=cmp_ref_id,
+                user_type_ref_id=target_user_type_ref_id,
+                user_ref_id=user_ref_id,
+                service_mode=mode,
+                operator_code=op_code,
+                is_service_enabled=bool(is_service_enabled),
+                allow_custom_prepaid_amount=bool(allow_custom_prepaid_amount),
+                commission_type=commission_type.strip().upper(),
+                commission_value=float(commission_value),
+                vendor_commission_type=v_type,
+                vendor_commission_value=float(vendor_commission_value),
+                vendor_gst_applicable=bool(vendor_gst_applicable),
+                vendor_gst_rate=float(vendor_gst_rate),
+                company_commission_type=c_type,
+                company_commission_value=float(company_commission_value),
+                company_gst_applicable=bool(company_gst_applicable),
+                company_gst_rate=float(company_gst_rate),
+                fee_type=fee_type.strip().upper(),
+                fee_value=float(fee_value),
+                fixed_fee=float(fixed_fee),
+                gst_percent=float(gst_percent),
+                min_amount=float(min_amount),
+                max_amount=float(max_amount),
+                updated_by=actor_email,
+            )
+            db.add(row)
+
+        await cls._log_audit(
+            db,
+            cmp_ref_id=cmp_ref_id,
+            user_type_ref_id=target_user_type_ref_id,
+            user_ref_id=user_ref_id,
+            event_type="CONFIG_UPDATE",
+            actor_email=actor_email,
+            remarks=f"Updated rule for {mode}/{op_code or 'ALL'} user_type={target_user_type_ref_id}",
+        )
+        await db.commit()
+
+        # Synchronize default PREPAID/POSTPAID Vendor & Company rates to CommercialChargesService in isolated transaction
+        if op_code is None:
+            try:
+                from app.application.commercial_charges_service import CommercialChargesService
+                from app.infrastructure.db.bbps_models import BbpsServiceModel
+                from app.infrastructure.db.commercial_charges_models import (
+                    CompanyCommercialChargeModel,
+                    VendorCommercialChargeModel,
+                )
+
+                await CommercialChargesService.ensure_tables_and_seed(db)
+                svc_code = "MOBILE_POSTPAID_BILL" if mode == "POSTPAID" else "MOBILE_PREPAID_RECHARGE"
+                svc_obj = (
+                    await db.execute(select(BbpsServiceModel).where(BbpsServiceModel.service_code == svc_code))
+                ).scalars().first()
+                v_obj = (
+                    await db.execute(
+                        select(BbpsVendorModel)
+                        .where(BbpsVendorModel.company_ref_id == cmp_ref_id, BbpsVendorModel.is_active == True)
+                        .order_by(BbpsVendorModel.priority.asc())
+                    )
+                ).scalars().first()
+                if svc_obj and v_obj:
+                    mapped_v_type = "FIXED" if v_type == "FIXED" else "PERCENTAGE"
+                    mapped_c_type = "FIXED" if c_type == "FIXED" else "PERCENTAGE"
+                    existing_vc = (
+                        await db.execute(
+                            select(VendorCommercialChargeModel).where(
+                                VendorCommercialChargeModel.cmp_ref_id == cmp_ref_id,
+                                VendorCommercialChargeModel.vendor_ref_id == v_obj.bbps_vendors_ref_id,
+                                VendorCommercialChargeModel.service_ref_id == svc_obj.bbps_services_ref_id,
+                            )
+                        )
+                    ).scalars().first()
+                    await CommercialChargesService.upsert_vendor_charge(
+                        db,
+                        actor_email=actor_email,
+                        config_ref_id=existing_vc.vendor_commercial_charges_ref_id if existing_vc else None,
+                        payload={
+                            "cmp_ref_id": cmp_ref_id,
+                            "vendor_ref_id": v_obj.bbps_vendors_ref_id,
+                            "service_ref_id": svc_obj.bbps_services_ref_id,
+                            "charge_type": mapped_v_type,
+                            "charge_value": 0.0 if v_type == "NONE" else float(vendor_commission_value),
+                            "fixed_charge": 0.0,
+                            "gst_applicable": bool(vendor_gst_applicable),
+                            "gst_rate": float(vendor_gst_rate),
+                            "is_enabled": bool(is_service_enabled),
+                        },
+                    )
+                    existing_cc = (
+                        await db.execute(
+                            select(CompanyCommercialChargeModel).where(
+                                CompanyCommercialChargeModel.cmp_ref_id == cmp_ref_id,
+                                CompanyCommercialChargeModel.service_ref_id == svc_obj.bbps_services_ref_id,
+                            )
+                        )
+                    ).scalars().first()
+                    await CommercialChargesService.upsert_company_charge(
+                        db,
+                        actor_email=actor_email,
+                        config_ref_id=existing_cc.company_commercial_charges_ref_id if existing_cc else None,
+                        payload={
+                            "cmp_ref_id": cmp_ref_id,
+                            "service_ref_id": svc_obj.bbps_services_ref_id,
+                            "charge_type": mapped_c_type,
+                            "charge_value": 0.0 if c_type == "NONE" else float(company_commission_value),
+                            "fixed_charge": 0.0,
+                            "gst_applicable": bool(company_gst_applicable),
+                            "gst_rate": float(company_gst_rate),
+                            "is_enabled": bool(is_service_enabled),
+                        },
+                    )
+                    await db.commit()
+            except Exception as sync_err:
+                await db.rollback()
+                logger.warning("Non-blocking commercial charges sync note: %s", sync_err)
+
+        return await cls.get_admin_overview(
+            db, cmp_ref_id=cmp_ref_id, user_type_ref_id=target_user_type_ref_id, user_ref_id=user_ref_id
+        )
+
+    @classmethod
+    async def get_provider_balance(
+        cls,
+        db: AsyncSession,
+        *,
+        cmp_ref_id: int,
+    ) -> Dict[str, Any]:
+        creds, _ = await cls._resolve_vendor_credentials(db, cmp_ref_id)
+        raw = await EarthlyPathRechargeClient.check_balance(creds)
+        dc = raw.get("dataContent") or {}
+        bal = dc.get("Balance") if isinstance(dc, dict) else 0
+        return {
+            "vendor_code": "EARTHLYPATH",
+            "balance": float(bal or 0),
+            "status_code": raw.get("statusCode"),
+            "message": raw.get("statusMsg"),
+        }
+
+    @staticmethod
+    def serialize_transaction(
+        t: MobileRechargeTransactionModel,
+        is_idempotent: bool = False,
+        include_vendor_details: bool = False,
+    ) -> Dict[str, Any]:
+        is_reversal_confirmed = bool(
+            t.status == "REVERSED"
+            and t.reversal_status == "REVERSED"
+            and t.reversal_txn_id
+            and t.reversal_amount is not None
+        )
+        customer_copy = sanitize_customer_recharge_message(
+            t.status_message,
+            status=t.status,
+            reversal_status=t.reversal_status,
+            reversal_confirmed=is_reversal_confirmed,
+        )
+        return {
+            "transaction_ref_id": t.mobile_recharge_transactions_ref_id,
+            "public_id": str(t.public_id),
+            "order_id": t.order_id,
+            "cmp_ref_id": t.cmp_ref_id,
+            "user_type_ref_id": t.user_type_ref_id,
+            "user_ref_id": t.user_ref_id,
+            "retailer_code": t.retailer_code,
+            "retailer_name": t.retailer_name,
+            "service_mode": t.service_mode,
+            "mobile_number": t.mobile_number,
+            "masked_mobile": t.masked_mobile,
+            "operator_code": t.operator_code,
+            "operator_name": t.operator_name,
+            "logo_url": _resolve_default_operator_logo(t.operator_code),
+            "circle_id": t.circle_id,
+            "circle_name": t.circle_name,
+            "plan_category": t.plan_category,
+            "plan_validity": t.plan_validity,
+            "plan_description": t.plan_description,
+            "bill_validation_id": t.bill_validation_id,
+            "consumer_name": t.consumer_name,
+            "bill_date": t.bill_date,
+            "due_date": t.due_date,
+            "recharge_amount": float(t.recharge_amount),
+            "service_fee": float(t.service_fee),
+            "gst_amount": float(t.gst_amount),
+            "commission_amount": float(t.commission_amount),
+            "vendor_commission_amount": float(getattr(t, "vendor_commission_amount", 0) or 0),
+            "vendor_gst_amount": float(getattr(t, "vendor_gst_amount", 0) or 0),
+            "company_commission_amount": float(getattr(t, "company_commission_amount", 0) or 0),
+            "company_gst_amount": float(getattr(t, "company_gst_amount", 0) or 0),
+            "total_debit_amount": float(t.total_debit_amount),
+            "opening_balance": float(t.opening_balance) if t.opening_balance is not None else None,
+            "closing_balance": float(t.closing_balance) if t.closing_balance is not None else None,
+            "wallet_debit_txn_id": t.wallet_debit_txn_id,
+            "wallet_debit_status": t.wallet_debit_status,
+            "commission_credit_txn_id": t.commission_credit_txn_id,
+            "commission_credit_status": t.commission_credit_status,
+            "reversal_txn_id": t.reversal_txn_id,
+            "reversal_status": t.reversal_status,
+            "reversal_amount": float(t.reversal_amount) if t.reversal_amount is not None else None,
+            "reversal_confirmed": is_reversal_confirmed,
+            "vendor_code": t.vendor_code,
+            "vendor_txn_id": t.vendor_txn_id,
+            "operator_ref": t.operator_ref,
+            "voucher_code": t.voucher_code,
+            "provider_status_code": t.provider_status_code if include_vendor_details else None,
+            "provider_status": t.provider_status if include_vendor_details else None,
+            "status_message": t.status_message if include_vendor_details else customer_copy["message"],
+            "vendor_status_message": t.status_message if include_vendor_details else None,
+            "customer_title": customer_copy["title"],
+            "customer_message": customer_copy["message"],
+            "status": t.status,
+            "is_idempotent": is_idempotent,
+            "created_at": t.created_at.isoformat() if t.created_at else None,
+            "completed_at": t.completed_at.isoformat() if t.completed_at else None,
+        }

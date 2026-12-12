@@ -637,6 +637,7 @@ export const RetailerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
     AddCard: AddCardIcon,
     PhoneAndroid: PhoneAndroidIcon,
     AccountBalanceWallet: AccountBalanceWalletIcon,
+    AccountBalance: AccountBalanceWalletIcon,
     CloudUpload: CloudUploadIcon,
     ReceiptLong: ReceiptLongIcon,
     Person: PersonIcon,
@@ -748,6 +749,8 @@ export const RetailerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
         { label: "Wallet", path: "/retailer/wallet", icon: AccountBalanceWalletIcon },
         { label: "Wallet Top-up", path: "/retailer/wallet-topup", icon: AddCardIcon },
         { label: "Topup Request", path: "/retailer/topup-request", icon: CloudUploadIcon },
+        { label: "Bank Account Deposit", path: "/retailer/bank-deposit", icon: AccountBalanceWalletIcon },
+        { label: "Deposit History", path: "/retailer/bank-deposit/history", icon: ReceiptLongIcon },
         { label: "Wallet Ledger", path: "/retailer/wallet-ledger", icon: ReceiptLongIcon },
       ],
     },
@@ -767,6 +770,7 @@ export const RetailerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
       title: "ACCOUNT",
       items: [
         { label: "Profile", path: "/retailer/profile", icon: PersonIcon },
+        { label: "Retailer Agreement", path: "/retailer/agreement", icon: ReceiptLongIcon },
         { label: "Settings", path: "/retailer/security", icon: ShieldIcon },
         { label: "Logout", path: "/logout", icon: LogoutIcon },
       ],
@@ -774,6 +778,7 @@ export const RetailerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
   ], []);
 
   const navCategories = useMemo(() => {
+    let categories: { title: string; items: any[] }[] = [];
     if (dbMenus && dbMenus.length > 0) {
       const grouped = new Map<string, any[]>();
       dbMenus.forEach((m) => {
@@ -796,10 +801,61 @@ export const RetailerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
       if (!acct.some((x) => x.path === "/logout")) {
         acct.push({ label: "Logout", path: "/logout", icon: LogoutIcon });
       }
-      return Array.from(grouped.entries()).map(([title, items]) => ({ title, items }));
+      categories = Array.from(grouped.entries()).map(([title, items]) => ({ title, items }));
+      const hasAgr = categories.some((c) => c.items.some((i) => i.path === "/retailer/agreement"));
+      if (!hasAgr) {
+        const acct = categories.find((c) => c.title.toUpperCase().includes("ACCOUNT"));
+        const agrItem = { label: "Retailer Agreement", path: "/retailer/agreement", icon: ReceiptLongIcon };
+        if (acct) {
+          acct.items.unshift(agrItem);
+        } else {
+          categories.push({ title: "MY ACCOUNT", items: [agrItem] });
+        }
+      }
+    } else {
+      categories = fallbackCategories.map((c) => ({ ...c, items: [...c.items] }));
     }
-    return fallbackCategories;
-  }, [dbMenus, RETAILER_ICON_MAP, fallbackCategories]);
+
+    if (isNear4You) {
+      const hasQrPayin = categories.some((c) => c.items.some((it) => it.path === "/retailer/qr-payin"));
+      if (!hasQrPayin) {
+        const payCat =
+          categories.find((c) => c.title.toUpperCase().includes("PAYMENTS")) ||
+          categories.find((c) => c.title.toUpperCase().includes("WALLET")) ||
+          categories[0];
+        if (payCat) {
+          payCat.items.push({
+            label: "QR Payin",
+            path: "/retailer/qr-payin",
+            icon: QrCodeIcon,
+            badge: "Near4You",
+          });
+        }
+      }
+      const hasCcBbps = categories.some((c) => c.items.some((it) => it.path === "/retailer/cc-bill-pay"));
+      if (!hasCcBbps) {
+        const payCat =
+          categories.find((c) => c.title.toUpperCase().includes("PAYMENTS")) ||
+          categories.find((c) => c.title.toUpperCase().includes("WALLET")) ||
+          categories[0];
+        if (payCat) {
+          payCat.items.push({
+            label: "CC Bill Pay (BBPS)",
+            path: "/retailer/cc-bill-pay",
+            icon: CreditCardIcon,
+            badge: "Near4You",
+          });
+        }
+      }
+    } else {
+      categories = categories.map((c) => ({
+        ...c,
+        items: c.items.filter((it) => it.path !== "/retailer/qr-payin" && it.path !== "/retailer/cc-bill-pay"),
+      }));
+    }
+
+    return categories;
+  }, [dbMenus, RETAILER_ICON_MAP, fallbackCategories, isNear4You]);
 
   const visibleNavCategories = useMemo(() => {
     return navCategories
@@ -1661,12 +1717,21 @@ export const RetailerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
           {/* Right: Soundbox, Wallet Balance, Notifications, Theme, Profile */}
           <Stack direction="row" spacing={{ xs: 0.5, sm: 1 }} sx={{ alignItems: "center", flexShrink: 0 }}>
             {/* Live Soundbox Toggle Button */}
-            <Tooltip title="Live Soundbox Voice Alerts">
+            <Tooltip title={soundboxEnabled ? "Notification Sound ON (Click to Mute)" : "Notification Sound MUTED (Click to Enable)"}>
               <Button
                 size="small"
                 variant="contained"
                 startIcon={<VolumeUpIcon sx={{ fontSize: 15 }} />}
-                onClick={toggleSoundbox}
+                onClick={() => {
+                  const willEnable = !soundboxEnabled;
+                  toggleSoundbox();
+                  if (willEnable) {
+                    import("@/services/notification-sound-service").then(({ notificationSoundService }) => {
+                      notificationSoundService.initOnUserGesture();
+                      notificationSoundService.playSuccess("soundbox-toggle-on");
+                    });
+                  }
+                }}
                 sx={{
                   borderRadius: "20px",
                   fontSize: "0.72rem",
@@ -2382,7 +2447,7 @@ export const RetailerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
     />
 
     {/* ── Mobile FAB + Quick Actions Sheet (xs / sm only) ─────────────────── */}
-    <MobileQuickActionsFAB bottomOffset={36} />
+    <MobileQuickActionsFAB bottomOffset={36} favorites={favorites} />
 
     {/* ── Locked Feature Dialog Modal ────────────────────────────────────────── */}
     <Dialog

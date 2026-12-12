@@ -672,10 +672,12 @@ export const retailerApi = {
             c.aadhaar_verified === true ||
             c.aadhaar_verification_status === "VERIFIED" ||
             c.aadhaarVerificationStatus === "VERIFIED" ||
-            c.aadhaar_status === "VERIFIED" ||
-            c.kyc_status === "VERIFIED" ||
-            c.kyc_status === "APPROVED" ||
-            c.kyc_level === "FULL_KYC"
+            c.aadhaar_status === "VERIFIED"
+          );
+          const isPanVerified = Boolean(
+            c.pan_verified === true ||
+            (String(c.verification_method || "").toUpperCase() === "PAN" &&
+              String(c.kyc_verification_status || "").toUpperCase() === "VERIFIED")
           );
           return {
             ...c,
@@ -683,18 +685,22 @@ export const retailerApi = {
             customer_number: c.customer_number || `CUST${c.mobile_number?.slice(-4) || '0000'}`,
             full_name: c.full_name || `${c.first_name || ''} ${c.last_name || ''}`.trim() || "Customer",
             mobile_number: c.mobile_number || query,
-            kyc_status: c.kyc_status || "VERIFIED",
-            kyc_level: c.kyc_level || "FULL_KYC",
-            risk_score: c.risk_score || 15,
+            kyc_status: c.kyc_status || "PENDING",
+            kyc_level: c.kyc_level || "MINIMUM_KYC",
+            risk_score: c.risk_score ?? 15,
             monthly_limit: c.monthly_limit || 200000.0,
             monthly_used: c.monthly_used || 0.0,
-            monthly_remaining: c.monthly_remaining || 200000.0,
+            monthly_remaining: c.monthly_remaining ?? 200000.0,
             aadhaar_verified: isAadhaarVerified,
-            aadhaar_verification_status: isAadhaarVerified ? "VERIFIED" : "PENDING",
-            aadhaarVerificationStatus: isAadhaarVerified ? "VERIFIED" : "PENDING",
+            pan_verified: isPanVerified,
+            verification_method: c.verification_method ?? null,
+            kyc_verification_status: c.kyc_verification_status || (isAadhaarVerified || isPanVerified ? "VERIFIED" : "NOT_VERIFIED"),
+            aadhaar_verification_status: isAadhaarVerified ? "VERIFIED" : (c.aadhaar_verification_status || "PENDING"),
+            aadhaarVerificationStatus: isAadhaarVerified ? "VERIFIED" : (c.aadhaar_verification_status || "PENDING"),
             aadhaar_status: isAadhaarVerified ? "VERIFIED" : "PENDING",
             aadhaar_masked: c.masked_aadhaar || c.aadhaar_masked || "",
-            pan_status: "VERIFIED",
+            masked_pan: c.masked_pan || "",
+            pan_status: isPanVerified ? "VERIFIED" : "NOT_VERIFIED",
             pin_status: "SET",
             last_transaction: "Today",
             onboarding_complete: true,
@@ -1045,6 +1051,58 @@ export const retailerApi = {
     }
   },
 
+  getBankVerificationConfig: async (): Promise<{
+    verification_method: "PENNY_LESS" | "PENNY_DROP";
+    verification_charge: number;
+    is_enabled: boolean;
+  }> => {
+    try {
+      const res = await apiClient.get("/beneficiaries/bank-verification-config");
+      const d = res.data?.data;
+      if (d) {
+        return {
+          verification_method: d.verification_method === "PENNY_DROP" ? "PENNY_DROP" : "PENNY_LESS",
+          verification_charge: Number(d.verification_charge ?? 3.54),
+          is_enabled: d.is_enabled !== false,
+        };
+      }
+    } catch {
+      // Fallback to default
+    }
+    return { verification_method: "PENNY_LESS", verification_charge: 3.54, is_enabled: true };
+  },
+
+  getBeneficiaryDirectory: async (params: {
+    customer_id: string;
+    search?: string;
+    status_filter?: string;
+    bank_name?: string;
+    from_date?: string;
+    to_date?: string;
+    page?: number;
+    page_size?: number;
+  }): Promise<{
+    items: any[];
+    total: number;
+    active_total: number;
+    page: number;
+    page_size: number;
+    total_pages: number;
+    available_banks: string[];
+  }> => {
+    const res = await apiClient.get("/beneficiaries/directory", { params });
+    const d = res.data?.data || {};
+    return {
+      items: Array.isArray(d.items) ? d.items : [],
+      total: Number(d.total ?? 0),
+      active_total: Number(d.active_total ?? 0),
+      page: Number(d.page ?? params.page ?? 1),
+      page_size: Number(d.page_size ?? params.page_size ?? 5),
+      total_pages: Number(d.total_pages ?? 1),
+      available_banks: Array.isArray(d.available_banks) ? d.available_banks : [],
+    };
+  },
+
   addAndVerifyEpic014Beneficiary: async (payload: {
     customer_id: string;
     account_number: string;
@@ -1160,10 +1218,7 @@ export const retailerApi = {
   // ── P0 SECURE BENEFICIARY SESSION & CONTEXT METHODS ──
   createBeneficiarySession: async (data: { customer_id?: string; customer_mobile?: string; customer_name?: string; referrer?: string }) => {
     try {
-      const res = await apiClient.post("/beneficiary/session", data);
-      if (res?.data?.session_token && typeof window !== "undefined") {
-        sessionStorage.setItem("p2p_ben_session_token", res.data.session_token);
-      }
+      const res = await apiClient.post("/beneficiaries/session", data);
       return res.data;
     } catch (err: any) {
       console.error("Failed to create beneficiary session:", err);
@@ -1174,12 +1229,9 @@ export const retailerApi = {
     }
   },
 
-  getBeneficiaryContext: async (sessionToken?: string) => {
+  getBeneficiaryContext: async () => {
     try {
-      const token = sessionToken || (typeof window !== "undefined" ? sessionStorage.getItem("p2p_ben_session_token") || "" : "");
-      const res = await apiClient.get("/beneficiary/context", {
-        headers: token ? { "X-Beneficiary-Session-Token": token } : {}
-      });
+      const res = await apiClient.get("/beneficiaries/context");
       return res.data;
     } catch {
       return null;
@@ -1200,20 +1252,11 @@ export const retailerApi = {
     }
   },
 
-  invalidateBeneficiarySession: async (sessionToken?: string) => {
+  invalidateBeneficiarySession: async () => {
     try {
-      const token = sessionToken || (typeof window !== "undefined" ? sessionStorage.getItem("p2p_ben_session_token") || "" : "");
-      const res = await apiClient.delete("/beneficiary/session", {
-        headers: token ? { "X-Beneficiary-Session-Token": token } : {}
-      });
-      if (typeof window !== "undefined") {
-        sessionStorage.removeItem("p2p_ben_session_token");
-      }
+      const res = await apiClient.delete("/beneficiaries/session");
       return res.data;
     } catch {
-      if (typeof window !== "undefined") {
-        sessionStorage.removeItem("p2p_ben_session_token");
-      }
       return { status: "SUCCESS", message: "Session invalidated" };
     }
   },

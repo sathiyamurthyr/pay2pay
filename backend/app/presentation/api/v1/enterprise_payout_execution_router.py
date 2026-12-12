@@ -1,14 +1,21 @@
 import uuid
 from typing import Optional, Dict, Any
-from fastapi import APIRouter, Depends, HTTPException, Header, Query
+from fastapi import APIRouter, Depends, HTTPException, Header, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from app.core.database import get_db
+from app.application.dependencies import get_current_token_payload, get_optional_current_user
 from app.core.exceptions import DomainException
 from app.application.enterprise_payout_execution_service import EnterprisePayoutExecutionService
+from app.application.menu_favorite_service import MenuFavoriteService
+from app.application.transaction_security_service import (
+    TransactionSecurityException,
+    TransactionSecurityService,
+)
 from app.infrastructure.db.enterprise_payout_models import EnterprisePayoutTransactionModel
+from app.infrastructure.db.models import RetailerModel
 
 router = APIRouter(prefix="/payout/execution", tags=["Enterprise Payout Execution"])
 
@@ -22,6 +29,8 @@ class PayoutExecutionRequest(BaseModel):
     amount: float = Field(..., gt=0.0, description="Payout Transfer Amount")
     mpin: str = Field(..., min_length=4, max_length=6, description="Retailer / Customer 4-6 digit MPIN")
     idempotency_key: Optional[str] = Field(None, description="Unique client idempotency key")
+    tx_auth_ref: Optional[str] = Field(None, description="Pre-approved Maker-Checker authorization reference")
+    device_id: Optional[str] = Field(None, description="Verified client device identifier")
     mode: str = Field("IMPS", description="Transfer Mode: IMPS, NEFT, RTGS, UPI")
 
 class ManualReversalRequest(BaseModel):
@@ -30,11 +39,44 @@ class ManualReversalRequest(BaseModel):
 @router.post("/initiate", summary="Execute Banking-Grade Step 1-8 Payout Flow")
 async def initiate_payout(
     req: PayoutExecutionRequest,
-    x_user_role: Optional[str] = Header("RETAILER", alias="X-User-Role"),
+    request: Request,
+    payload: dict = Depends(get_current_token_payload),
+    current_user: Optional[Any] = Depends(get_optional_current_user),
     db: AsyncSession = Depends(get_db)
 ):
+    identity = await MenuFavoriteService.resolve_authenticated_identity(
+        db=db, request=request, token_payload=payload, current_user=current_user
+    )
+    uid = identity.user_ref_id if identity.is_admin else (identity.retailer_ref_id or identity.user_ref_id)
+    # Enforce strict company & retailer ownership on payout execution
+    target_ret = (await db.execute(select(RetailerModel).where(RetailerModel.public_id == req.retailer_id))).scalars().first()
+    if not target_ret or int(target_ret.company_ref_id) != int(identity.company_ref_id):
+        raise HTTPException(status_code=403, detail="Cross-company or invalid retailer payout denied.")
+    if not identity.is_admin and int(target_ret.retailer_ref_id) != int(uid):
+        raise HTTPException(status_code=403, detail="Retailer cannot initiate payout for another retailer.")
+
     try:
         idem_key = req.idempotency_key or f"IDEM-{uuid.uuid4().hex[:16].upper()}"
+        auth_rec = await TransactionSecurityService.authorize_transaction(
+            db,
+            cmp_ref_id=int(identity.company_ref_id),
+            user_ref_id=int(uid),
+            actor_email=identity.actor_email,
+            actor_role="ADMIN" if identity.is_admin else "RETAILER",
+            is_admin=bool(identity.is_admin),
+            channel="PAYOUT",
+            amount=float(req.amount),
+            currency="INR",
+            beneficiary_ref=str(req.beneficiary_id),
+            destination_account=str(req.beneficiary_id),
+            tx_pin=req.mpin,
+            tx_auth_ref=req.tx_auth_ref,
+            idempotency_key=idem_key,
+            device_id=req.device_id,
+            session_id=payload.get("sid") or payload.get("jti"),
+            ip_address=request.client.host if request.client else None,
+            actor_sub=str(payload.get("sub") or ""),
+        )
         res = await EnterprisePayoutExecutionService.initiate_payout_execution(
             db=db,
             customer_id=req.customer_id,
@@ -45,11 +87,15 @@ async def initiate_payout(
             mpin=req.mpin,
             idempotency_key=idem_key,
             mode=req.mode,
-            user_role=x_user_role
+            user_role="ADMIN" if identity.is_admin else "RETAILER"
         )
         if not res.get("success") and not res.get("is_duplicate"):
             raise HTTPException(status_code=400, detail=res)
+        auth_rec.status = "EXECUTED"
+        await db.commit()
         return res
+    except TransactionSecurityException as tse:
+        raise HTTPException(status_code=tse.status_code, detail={"code": tse.code, "message": tse.message, **tse.details})
     except DomainException as de:
         raise HTTPException(status_code=400, detail=str(de))
     except Exception as e:
@@ -60,8 +106,14 @@ from sqlalchemy.orm import selectinload
 @router.get("/{transaction_id}/status", summary="Get Payout Transaction Details & Audit Trail")
 async def get_payout_status(
     transaction_id: uuid.UUID,
+    request: Request,
+    payload: dict = Depends(get_current_token_payload),
+    current_user: Optional[Any] = Depends(get_optional_current_user),
     db: AsyncSession = Depends(get_db)
 ):
+    identity = await MenuFavoriteService.resolve_authenticated_identity(
+        db=db, request=request, token_payload=payload, current_user=current_user
+    )
     stmt = select(EnterprisePayoutTransactionModel).options(
         selectinload(EnterprisePayoutTransactionModel.ledger_entries),
         selectinload(EnterprisePayoutTransactionModel.audit_logs)
@@ -72,6 +124,12 @@ async def get_payout_status(
     tx = res.scalars().first()
     if not tx:
         raise HTTPException(status_code=404, detail="Transaction not found.")
+    tx_ret = (await db.execute(select(RetailerModel).where(RetailerModel.public_id == tx.retailer_id))).scalars().first()
+    if tx_ret and int(tx_ret.company_ref_id) != int(identity.company_ref_id):
+        raise HTTPException(status_code=403, detail="Cross-company payout status access denied.")
+    uid = identity.user_ref_id if identity.is_admin else (identity.retailer_ref_id or identity.user_ref_id)
+    if not identity.is_admin and tx_ret and int(tx_ret.retailer_ref_id) != int(uid):
+        raise HTTPException(status_code=403, detail="Unauthorized payout status access.")
 
     ledger_list = []
     for l in tx.ledger_entries:

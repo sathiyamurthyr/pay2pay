@@ -1,8 +1,9 @@
 /**
- * Enterprise Web Audio API & SpeechSynthesis Engine for Retailer Payment Platform
- * Zero external audio files required. Synthesizes tones on-the-fly.
- * 100% reliable across all modern browsers with auto-unlock on user gesture.
+ * Enterprise Audio & SpeechSynthesis Facade
+ * Delegates notification chimes cleanly to the centralized NotificationSoundService.
  */
+
+import { notificationSoundService } from "@/services/notification-sound-service";
 
 export type SoundType =
   | "LOGIN_SUCCESS"
@@ -38,20 +39,16 @@ export class EnterpriseAudioEngine {
   }
 
   public static initAndResumeContext() {
-    try {
-      const ctx = this.getContext();
-      if (ctx && ctx.state === "suspended") {
-        ctx.resume().catch(() => {});
-      }
-    } catch {}
+    notificationSoundService.initOnUserGesture();
   }
 
   public static setMuted(muted: boolean) {
     this.isMuted = muted;
+    notificationSoundService.setEnabled(!muted);
   }
 
   public static getMuted(): boolean {
-    return this.isMuted;
+    return !notificationSoundService.isEnabled();
   }
 
   /**
@@ -173,79 +170,33 @@ export class EnterpriseAudioEngine {
   }
 
   /**
-   * 3. GENERAL SUCCESS — Crisp Bell Chime (A5 -> E6)
+   * 3. GENERAL SUCCESS — Delegated to centralized notificationSoundService
    */
-  public static playSuccessSound(volumePct: number = 80) {
-    if (this.isMuted) return;
-    const ctx = this.getContext();
-    if (!ctx) return;
-
-    try {
-      const now = ctx.currentTime;
-      const gain = ctx.createGain();
-      gain.gain.setValueAtTime((volumePct / 100) * 0.15, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
-      gain.connect(ctx.destination);
-
-      const osc = ctx.createOscillator();
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(880, now);
-      osc.frequency.exponentialRampToValueAtTime(1318.51, now + 0.15);
-      osc.connect(gain);
-      osc.start(now);
-      osc.stop(now + 0.35);
-    } catch {}
+  public static playSuccessSound(volumePct?: number) {
+    if (typeof volumePct === "number") {
+      notificationSoundService.setVolume(volumePct);
+    }
+    notificationSoundService.playSuccess();
   }
 
   /**
-   * 4. GENERAL ERROR — Soft Low Tone
+   * 4. GENERAL ERROR — Delegated to centralized notificationSoundService
    */
-  public static playErrorSound(volumePct: number = 85) {
-    if (this.isMuted) return;
-    const ctx = this.getContext();
-    if (!ctx) return;
-
-    try {
-      const now = ctx.currentTime;
-      const gain = ctx.createGain();
-      gain.gain.setValueAtTime((volumePct / 100) * 0.18, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
-      gain.connect(ctx.destination);
-
-      const osc = ctx.createOscillator();
-      osc.type = "sawtooth";
-      osc.frequency.setValueAtTime(260, now);
-      osc.frequency.exponentialRampToValueAtTime(180, now + 0.25);
-      osc.connect(gain);
-      osc.start(now);
-      osc.stop(now + 0.28);
-    } catch {}
+  public static playErrorSound(volumePct?: number) {
+    if (typeof volumePct === "number") {
+      notificationSoundService.setVolume(volumePct);
+    }
+    notificationSoundService.playError();
   }
 
   /**
-   * 5. WARNING — Dual Amber Alert Tones (D5 - D5)
+   * 5. WARNING — Delegated to centralized notificationSoundService
    */
-  public static playWarningSound(volumePct: number = 80) {
-    if (this.isMuted) return;
-    const ctx = this.getContext();
-    if (!ctx) return;
-
-    try {
-      const now = ctx.currentTime;
-      const gain = ctx.createGain();
-      gain.gain.setValueAtTime((volumePct / 100) * 0.14, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
-      gain.connect(ctx.destination);
-
-      [0.0, 0.14].forEach((offset) => {
-        const osc = ctx.createOscillator();
-        osc.type = "triangle";
-        osc.frequency.setValueAtTime(587.33, now + offset);
-        osc.connect(gain);
-        osc.start(now + offset);
-        osc.stop(now + offset + 0.1);
-      });
-    } catch {}
+  public static playWarningSound(volumePct?: number) {
+    if (typeof volumePct === "number") {
+      notificationSoundService.setVolume(volumePct);
+    }
+    notificationSoundService.playWarning();
   }
 
   /**
@@ -392,19 +343,5 @@ export class EnterpriseAudioEngine {
   }
 }
 
-// Global user gesture audio unlock listener
-if (typeof window !== "undefined") {
-  const unlockAudio = () => {
-    try {
-      EnterpriseAudioEngine.initAndResumeContext();
-      window.removeEventListener("click", unlockAudio);
-      window.removeEventListener("keydown", unlockAudio);
-      window.removeEventListener("touchstart", unlockAudio);
-    } catch {}
-  };
-  window.addEventListener("click", unlockAudio, { passive: true, once: true });
-  window.addEventListener("keydown", unlockAudio, { passive: true, once: true });
-  window.addEventListener("touchstart", unlockAudio, { passive: true, once: true });
-}
-
+// Gesture unlock listeners are managed centrally by NotificationSoundService
 export const soundSystem = EnterpriseAudioEngine;

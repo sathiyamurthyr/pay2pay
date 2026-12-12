@@ -97,10 +97,7 @@ class WalletBalanceAdjustmentService:
             r_uuid = uuid.UUID(str(retailer_id))
         except Exception:
             stmt = select(RetailerModel).where(
-                or_(
-                    RetailerModel.retailer_code == str(retailer_id).strip(),
-                    RetailerModel.mobile == str(retailer_id).strip()
-                )
+                RetailerModel.retailer_code == str(retailer_id).strip()
             )
             ret = (await db.execute(stmt)).scalars().first()
             r_uuid = ret.public_id if ret else None

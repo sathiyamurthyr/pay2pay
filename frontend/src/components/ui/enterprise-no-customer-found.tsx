@@ -9,49 +9,17 @@ import {
   Sparkles, Plus, AlertTriangle
 } from "lucide-react";
 import { MobileNumberInput } from "@/components/ui/mobile-number-input";
+import { notificationSoundService } from "@/services/notification-sound-service";
 
 // ─────────────────────────────────────────────────────────────────────────────
-// AUDIO HELPERS
+// AUDIO HELPERS (Delegated to centralized NotificationSoundService)
 // ─────────────────────────────────────────────────────────────────────────────
 
 const playNotificationTone = (type: "SOFT" | "SUCCESS" | "WARNING" | "ERROR" = "SOFT") => {
   if (typeof window === "undefined") return;
-  try {
-    const Ctx = window.AudioContext || (window as any).webkitAudioContext;
-    if (!Ctx) return;
-    const ctx = new Ctx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    const now = ctx.currentTime;
-
-    if (type === "SOFT") {
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(440, now);
-      osc.frequency.exponentialRampToValueAtTime(520, now + 0.1);
-      gain.gain.setValueAtTime(0.06, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
-      osc.start(now);
-      osc.stop(now + 0.25);
-    } else if (type === "SUCCESS") {
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(523.25, now);
-      osc.frequency.exponentialRampToValueAtTime(783.99, now + 0.18);
-      gain.gain.setValueAtTime(0.1, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
-      osc.start(now);
-      osc.stop(now + 0.28);
-    } else {
-      osc.type = "sawtooth";
-      osc.frequency.setValueAtTime(220, now);
-      osc.frequency.setValueAtTime(140, now + 0.12);
-      gain.gain.setValueAtTime(0.12, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
-      osc.start(now);
-      osc.stop(now + 0.3);
-    }
-  } catch (e) {}
+  if (type === "SUCCESS") notificationSoundService.playSuccess("cust-not-found-success");
+  else if (type === "WARNING" || type === "SOFT") notificationSoundService.playWarning("cust-not-found-warning");
+  else notificationSoundService.playError("cust-not-found-error");
 };
 
 const triggerVibration = (pattern: number | number[] = 20) => {

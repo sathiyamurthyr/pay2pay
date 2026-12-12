@@ -197,6 +197,205 @@ async def verify_mobile_otp(
     return {"status": "SUCCESS", "data": res}
 
 
+class PanVerifyReq(BaseModel):
+    pan_number: str = Field(..., min_length=10, max_length=10)
+    mobile_number: str = Field(..., min_length=10, max_length=15)
+    first_name: Optional[str] = None
+    last_name: Optional[str] = None
+    email: Optional[str] = None
+    retailer_id: Optional[str] = None
+    idempotency_key: Optional[str] = None
+    create_customer: bool = True
+    require_mobile_otp: bool = False
+
+
+class CompletePanRegistrationReq(BaseModel):
+    mobile_number: str = Field(..., min_length=10, max_length=15)
+    idempotency_key: str = Field(..., min_length=4)
+    email: Optional[str] = None
+
+
+class PanReconcileReq(BaseModel):
+    idempotency_key: str
+    first_name: Optional[str] = None
+    last_name: Optional[str] = None
+    email: Optional[str] = None
+
+
+def _resolve_portal_company_ref(request: Request, current_user: Optional[AdminUserModel], payload: Optional[dict]) -> int:
+    from app.core.company_resolver import resolve_request_company_ref
+    if current_user and getattr(current_user, "company_ref_id", None):
+        return int(current_user.company_ref_id)
+    if payload and payload.get("company_ref_id"):
+        try:
+            return int(payload["company_ref_id"])
+        except (ValueError, TypeError):
+            pass
+    return resolve_request_company_ref(request) or 1
+
+
+@router.get("/customer-verification/config")
+async def get_customer_verification_portal_config(
+    request: Request,
+    current_user: Optional[AdminUserModel] = Depends(get_optional_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Returns the authenticated company's configured customer identity verification method & charge."""
+    from app.application.customer_identity_verification_service import CustomerIdentityVerificationService
+    from app.core.security import decode_access_token
+
+    token = None
+    auth_header = request.headers.get("authorization") or request.headers.get("Authorization")
+    if auth_header and auth_header.startswith("Bearer "):
+        token = auth_header[7:].strip()
+    if not token:
+        token = (
+            request.cookies.get("p2p_access_token")
+            or request.cookies.get("pay2pay_access_token")
+            or request.cookies.get("pay2pay_auth_token")
+            or request.cookies.get("access_token")
+        )
+    payload = decode_access_token(token) if token else None
+    comp_ref = _resolve_portal_company_ref(request, current_user, payload)
+    cfg = await CustomerIdentityVerificationService.get_company_verification_config(db, comp_ref)
+    return {
+        "status": "SUCCESS",
+        "data": {
+            "verification_method": cfg["verification_method"],
+            "verification_charge": cfg["verification_charge"],
+            "is_enabled": cfg["is_enabled"],
+            "currency": cfg["currency"],
+        },
+    }
+
+
+@router.post("/pan/verify")
+async def verify_customer_pan(
+    req: PanVerifyReq,
+    request: Request,
+    tenant_id: uuid.UUID = Depends(get_optional_tenant_id),
+    current_user: Optional[AdminUserModel] = Depends(get_optional_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Verify customer PAN via Cashfree PAN API when company is configured for PAN verification."""
+    from app.application.customer_identity_verification_service import CustomerIdentityVerificationService
+    from app.core.security import decode_access_token
+    from fastapi import status
+
+    token = None
+    auth_header = request.headers.get("authorization") or request.headers.get("Authorization")
+    if auth_header and auth_header.startswith("Bearer "):
+        token = auth_header[7:].strip()
+    if not token:
+        token = (
+            request.cookies.get("p2p_access_token")
+            or request.cookies.get("pay2pay_access_token")
+            or request.cookies.get("pay2pay_auth_token")
+            or request.cookies.get("access_token")
+        )
+    payload = decode_access_token(token) if token else None
+    if payload:
+        roles = payload.get("roles") or []
+        if isinstance(roles, str):
+            roles = [roles]
+        role_claim = str(payload.get("role") or "").upper()
+        all_roles = [str(r).upper() for r in roles]
+        if role_claim and role_claim not in all_roles:
+            all_roles.append(role_claim)
+        disallowed = {"ADMIN", "SUPER_ADMIN", "PLATFORM_ADMIN", "DISTRIBUTOR", "SUPER_DISTRIBUTOR", "SD"}
+        if any(r in disallowed for r in all_roles) and not any(r == "RETAILER" for r in all_roles):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Paid PAN verification service is strictly restricted to Retailer accounts.",
+            )
+
+    comp_ref = _resolve_portal_company_ref(request, current_user, payload)
+    ret_identifier = (
+        req.retailer_id
+        or request.headers.get("x-retailer-code")
+        or request.headers.get("x-retailer-id")
+        or (payload.get("retailer_code") if payload else None)
+        or (payload.get("retailer_id") if payload else None)
+    )
+    res = await CustomerIdentityVerificationService.verify_customer_pan(
+        db=db,
+        company_ref_id=comp_ref,
+        tenant_id=tenant_id,
+        retailer_identifier=ret_identifier,
+        pan_number=req.pan_number,
+        mobile_number=req.mobile_number,
+        first_name=req.first_name,
+        last_name=req.last_name,
+        email=req.email,
+        idempotency_key=req.idempotency_key,
+        create_customer=req.create_customer,
+        require_mobile_otp=req.require_mobile_otp,
+    )
+    return {"status": "SUCCESS", "data": res}
+
+
+@router.post("/customer/complete-pan-registration")
+async def complete_pan_registration(
+    req: CompletePanRegistrationReq,
+    request: Request,
+    current_user: Optional[AdminUserModel] = Depends(get_optional_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Step 3: Complete customer registration after WhatsApp OTP + Cashfree PAN verification + Email entry."""
+    from app.application.customer_identity_verification_service import CustomerIdentityVerificationService
+    from app.core.security import decode_access_token
+
+    token = None
+    auth_header = request.headers.get("authorization") or request.headers.get("Authorization")
+    if auth_header and auth_header.startswith("Bearer "):
+        token = auth_header[7:].strip()
+    if not token:
+        token = (
+            request.cookies.get("p2p_access_token")
+            or request.cookies.get("pay2pay_access_token")
+            or request.cookies.get("pay2pay_auth_token")
+            or request.cookies.get("access_token")
+        )
+    payload = decode_access_token(token) if token else None
+    comp_ref = _resolve_portal_company_ref(request, current_user, payload)
+    res = await CustomerIdentityVerificationService.complete_pan_registration(
+        db=db,
+        company_ref_id=comp_ref,
+        mobile_number=req.mobile_number,
+        idempotency_key=req.idempotency_key,
+        email=req.email,
+    )
+    return {"status": "SUCCESS", "data": res}
+
+
+@router.post("/pan/reconcile")
+async def reconcile_customer_pan(
+    req: PanReconcileReq,
+    request: Request,
+    current_user: Optional[AdminUserModel] = Depends(get_optional_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Reconcile a timed-out PAN verification before retaining or refunding the charge."""
+    from app.application.customer_identity_verification_service import CustomerIdentityVerificationService
+    from app.core.security import decode_access_token
+
+    token = None
+    auth_header = request.headers.get("authorization") or request.headers.get("Authorization")
+    if auth_header and auth_header.startswith("Bearer "):
+        token = auth_header[7:].strip()
+    payload = decode_access_token(token) if token else None
+    comp_ref = _resolve_portal_company_ref(request, current_user, payload)
+    res = await CustomerIdentityVerificationService.reconcile_pan_verification(
+        db=db,
+        company_ref_id=comp_ref,
+        idempotency_key=req.idempotency_key,
+        first_name=req.first_name,
+        last_name=req.last_name,
+        email=req.email,
+    )
+    return {"status": "SUCCESS", "data": res}
+
+
 @router.get("/aadhaar/charge-preview")
 async def get_aadhaar_charge_preview(
     verification_context: str = Query(default="CUSTOMER_VERIFICATION", description="ONBOARDING or CUSTOMER_VERIFICATION"),
@@ -254,6 +453,20 @@ async def generate_aadhaar_otp(
                         detail="Paid Aadhaar verification service is strictly restricted to Retailer accounts."
                     )
 
+    override_charge = None
+    if ctx not in ("ONBOARDING", "ONBOARDING_VERIFICATION"):
+        from app.application.customer_identity_verification_service import CustomerIdentityVerificationService
+        comp_ref = _resolve_portal_company_ref(request, current_user, payload if token else None)
+        cfg = await CustomerIdentityVerificationService.get_company_verification_config(db, comp_ref)
+        if not cfg["is_enabled"]:
+            raise HTTPException(status_code=400, detail="Customer identity verification is disabled for this company.")
+        if cfg["verification_method"] != "AADHAAR":
+            raise HTTPException(
+                status_code=400,
+                detail="Aadhaar verification is not active for this company. PAN verification is configured.",
+            )
+        override_charge = float(cfg["verification_charge"])
+
     ret_identifier = (
         req.retailer_id
         or request.headers.get("x-retailer-code")
@@ -264,7 +477,8 @@ async def generate_aadhaar_otp(
     res = await AadhaarEkycWorkflowService.generate_otp(
         db, tenant_id, ret_identifier, req.customer_id, req.aadhaar_number,
         verification_context=ctx,
-        mobile_number=req.mobile_number
+        mobile_number=req.mobile_number,
+        override_total_charge=override_charge,
     )
     return {"status": "SUCCESS", "data": res}
 
@@ -294,6 +508,16 @@ async def verify_aadhaar_otp(
             request.cookies.get("access_token")
         )
     payload = decode_access_token(token) if token else None
+    ctx = (req.verification_context or "CUSTOMER_VERIFICATION").strip().upper()
+    if ctx not in ("ONBOARDING", "ONBOARDING_VERIFICATION"):
+        from app.application.customer_identity_verification_service import CustomerIdentityVerificationService
+        comp_ref = _resolve_portal_company_ref(request, current_user, payload)
+        cfg = await CustomerIdentityVerificationService.get_company_verification_config(db, comp_ref)
+        if not cfg["is_enabled"] or cfg["verification_method"] != "AADHAAR":
+            raise HTTPException(
+                status_code=400,
+                detail="Aadhaar verification is not active for this company. PAN verification is configured.",
+            )
 
     ret_identifier = (
         req.retailer_id
@@ -594,3 +818,117 @@ async def soft_delete_beneficiary_endpoint(
         reason=req.reason,
     )
     return res
+
+
+def _build_verify_url(request: Request, token: str) -> str:
+    host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "login.near4you.store").split(",")[0].strip()
+    scheme = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",")[0].strip()
+    if "localhost" not in host and "127.0.0.1" not in host:
+        scheme = "https"
+    return f"{scheme}://{host}/verify-customer/{token}"
+
+
+@router.get("/customer-card/verify/{token}")
+async def verify_customer_card_public(
+    token: str,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """Public rate-limited QR lookup endpoint. Returns only permitted non-sensitive fields."""
+    from app.application.customer_identity_card_service import CustomerIdentityCardService
+    from app.core.company_resolver import resolve_request_company_ref
+
+    raw_host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").lower()
+    comp_ref = resolve_request_company_ref(request) if ("localhost" not in raw_host and "127.0.0.1" not in raw_host) else None
+    data = await CustomerIdentityCardService.resolve_public_qr_token(
+        db=db,
+        token=token,
+        request_company_ref=comp_ref,
+        ip_address=request.client.host if request.client else "127.0.0.1",
+        user_agent=request.headers.get("user-agent"),
+    )
+    return {"status": "SUCCESS", "data": data}
+
+
+@router.get("/customer-card/qr/{token}")
+async def get_customer_card_qr_png(
+    token: str,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """Returns scannable PNG QR code for a verified customer identity card."""
+    from fastapi.responses import Response
+    from app.application.customer_identity_card_service import CustomerIdentityCardService
+
+    await CustomerIdentityCardService.resolve_public_qr_token(
+        db=db,
+        token=token,
+        ip_address=request.client.host if request.client else "127.0.0.1",
+    )
+    verify_url = _build_verify_url(request, token)
+    png_bytes = CustomerIdentityCardService.build_qr_png_bytes(verify_url)
+    return Response(content=png_bytes, media_type="image/png", headers={"Cache-Control": "private, max-age=300"})
+
+
+@router.get("/customer-card/download/png/{token}")
+async def download_customer_card_png(
+    token: str,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """Downloads high-resolution branded Digital Customer Identity Card as PNG."""
+    from fastapi.responses import Response
+    from app.application.customer_identity_card_service import CustomerIdentityCardService
+
+    card = await CustomerIdentityCardService.resolve_public_qr_token(
+        db=db,
+        token=token,
+        ip_address=request.client.host if request.client else "127.0.0.1",
+    )
+    verify_url = _build_verify_url(request, token)
+    png_bytes = CustomerIdentityCardService.build_card_png_bytes(card, verify_url)
+    filename = f"Customer_Card_{card['customer_number']}.png"
+    return Response(
+        content=png_bytes,
+        media_type="image/png",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/customer-card/download/pdf/{token}")
+async def download_customer_card_pdf(
+    token: str,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """Downloads branded Digital Customer Identity Card as PDF."""
+    from fastapi.responses import Response
+    from app.application.customer_identity_card_service import CustomerIdentityCardService
+
+    card = await CustomerIdentityCardService.resolve_public_qr_token(
+        db=db,
+        token=token,
+        ip_address=request.client.host if request.client else "127.0.0.1",
+    )
+    verify_url = _build_verify_url(request, token)
+    pdf_bytes = CustomerIdentityCardService.build_card_pdf_bytes(card, verify_url)
+    filename = f"Customer_Card_{card['customer_number']}.pdf"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.post("/customer-card/revoke/{token}")
+async def revoke_customer_card_token(
+    token: str,
+    request: Request,
+    current_user: AdminUserModel = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Revokes an issued customer QR verification token (company-isolated)."""
+    from app.application.customer_identity_card_service import CustomerIdentityCardService
+
+    comp_ref = _resolve_portal_company_ref(request, current_user, None)
+    return await CustomerIdentityCardService.revoke_qr_token(db, comp_ref, token)

@@ -6,82 +6,102 @@
 
 @layer base {
   :root {
-    /* ── Dynamic Company / Domain Brand Tokens (overridden by [data-company] & runtime branding) ── */
-    --brand-primary: #0F3B7D;
-    --brand-secondary: #D4AF37;
-    --brand-gradient: linear-gradient(135deg, #0F3B7D 0%, #164E9E 58%, #B89124 100%);
-    --brand-surface: #EFF6FF;
-    --brand-border: rgba(15, 59, 125, 0.25);
+    /* ── Neutral Structural & Semantic Fallback Tokens (No company-specific colors on :root) ── */
+    --company-primary: #334155;
+    --company-secondary: #475569;
+    --company-accent: #334155;
+    --company-background: #F8FAFC;
+    --company-surface: #FFFFFF;
+    --company-text: #0F172A;
+    --company-border: #E2E8F0;
+    --company-button: #334155;
+    --company-button-text: #FFFFFF;
 
-    /* ── Brand Palette Legacy Tokens (dynamically tied to active brand tokens) ── */
-    --color-burgundy: var(--brand-primary);
-    --color-burgundy-dark: var(--brand-secondary);
-    --color-burgundy-deep: var(--brand-primary);
-    --color-burgundy-warm: var(--brand-primary);
-    --color-burgundy-light: var(--brand-surface);
-    --color-burgundy-muted: var(--brand-secondary);
-    --color-gold: var(--brand-secondary);
-    --color-gold-dark: var(--brand-secondary);
+    --app-background: var(--company-background);
+    --surface-background: var(--company-surface);
+    --header-background: var(--company-surface);
+    --header-text: var(--company-text);
+    --input-background: #FFFFFF;
+    --input-text: var(--company-text);
+    --input-border: #CBD5E1;
+    --input-placeholder: #64748B;
+    --input-focus-border: var(--company-primary);
+
+    --brand-primary: var(--company-primary);
+    --brand-secondary: var(--company-secondary);
+    --brand-gradient: linear-gradient(135deg, var(--company-primary) 0%, var(--company-secondary) 100%);
+    --brand-surface: var(--company-background);
+    --brand-border: var(--company-border);
+
+    /* ── Brand Palette Legacy Tokens (dynamically tied to company-scoped tokens) ── */
+    --color-burgundy: var(--company-primary);
+    --color-burgundy-dark: var(--company-secondary);
+    --color-burgundy-deep: var(--company-primary);
+    --color-burgundy-warm: var(--company-primary);
+    --color-burgundy-light: var(--company-background);
+    --color-burgundy-muted: var(--company-secondary);
+    --color-gold: var(--company-secondary);
+    --color-gold-dark: var(--company-secondary);
     --color-gold-light: #FFF3C4;
     --color-gold-subtle: #FFF8DC;
-    --color-orange: var(--brand-secondary);
-    --color-orange-dark: var(--brand-secondary);
-    --color-orange-light: var(--brand-surface);
+    --color-orange: var(--company-secondary);
+    --color-orange-dark: var(--company-secondary);
+    --color-orange-light: var(--company-background);
     --color-orange-soft: #FFF3C4;
     --gradient-rich: var(--brand-gradient);
-    --gradient-rich-h: linear-gradient(to right, var(--brand-primary) 0%, var(--brand-secondary) 100%);
-    --gradient-soft: linear-gradient(135deg, var(--brand-primary) 0%, var(--brand-surface) 100%);
-    --gradient-deep: linear-gradient(135deg, var(--brand-primary) 0%, var(--brand-secondary) 100%);
-    --gradient-warm: linear-gradient(135deg, var(--brand-primary) 0%, var(--brand-secondary) 100%);
-    --gradient-subtle: linear-gradient(135deg, var(--brand-surface) 0%, #FFFFFF 100%);
-    --color-text-primary: #0F172A;
+    --gradient-rich-h: linear-gradient(to right, var(--company-primary) 0%, var(--company-secondary) 100%);
+    --gradient-soft: linear-gradient(135deg, var(--company-primary) 0%, var(--company-background) 100%);
+    --gradient-deep: linear-gradient(135deg, var(--company-primary) 0%, var(--company-secondary) 100%);
+    --gradient-warm: linear-gradient(135deg, var(--company-primary) 0%, var(--company-secondary) 100%);
+    --gradient-subtle: linear-gradient(135deg, var(--company-background) 0%, var(--company-surface) 100%);
+    --color-text-primary: var(--company-text);
     --color-text-secondary: #334155;
-    --color-border: #E2E8F0;
+    --color-border: var(--company-border);
     --color-border-dark: #CBD5E1;
-    --color-surface-subtle: #F8FAFC;
+    --color-surface-subtle: var(--company-background);
 
-    /* ── Centralized Semantic Design Tokens (Strict White System) ── */
-    --background-primary: #FFFFFF;
-    --background-secondary: #F8FAFC;
-    --surface: #FFFFFF;
-    --surface-elevated: #FFFFFF;
-    --border: #E2E8F0;
+    /* ── Centralized Semantic Design Tokens ── */
+    --background-primary: var(--company-background);
+    --background-secondary: var(--company-background);
+    --surface: var(--company-surface);
+    --surface-elevated: var(--company-surface);
+    --border: var(--company-border);
     --border-strong: #CBD5E1;
-    --text-primary: #0F172A;
+    --text-primary: var(--company-text);
     --text-secondary: #334155;
     --text-muted: #64748B;
-    --accent: var(--brand-primary);
-    --accent-hover: var(--brand-secondary);
-    --accent-gold: var(--brand-secondary);
-    --accent-orange: var(--brand-secondary);
+    --accent: var(--company-accent);
+    --accent-hover: var(--company-secondary);
+    --accent-gold: var(--company-secondary);
+    --accent-orange: var(--company-secondary);
     --success: #16A34A;
     --warning: #F59E0B;
     --danger: #DC2626;
-    --info: var(--brand-primary);
+    --info: var(--company-primary);
 
     /* Brand Primary */
-    --ent-primary: var(--brand-primary);
-    --ent-primary-hover: var(--brand-secondary);
-    --ent-primary-light: var(--brand-surface);
-    --ent-primary-text: var(--brand-primary);
+    --ent-primary: var(--company-primary);
+    --ent-primary-hover: var(--company-secondary);
+    --ent-primary-light: var(--company-background);
+    --ent-primary-text: var(--company-primary);
 
-    /* Sidebar - Strict White */
-    --ent-sidebar-bg: #FFFFFF;
-    --ent-sidebar-bg2: #F8FAFC;
-    --ent-sidebar-text: #0F172A;
+    /* Sidebar */
+    --ent-sidebar-bg: var(--company-surface);
+    --ent-sidebar-bg2: var(--company-background);
+    --ent-sidebar-text: var(--company-text);
     --ent-sidebar-text-muted: #64748B;
-    --ent-sidebar-active-bg: var(--brand-surface);
-    --ent-sidebar-active: var(--brand-primary);
-    --ent-sidebar-border: #E2E8F0;
-    --ent-sidebar-category: var(--brand-primary);
-    --ent-sidebar-hover: #F8FAFC;
+    --ent-sidebar-active-bg: var(--company-background);
+    --ent-sidebar-active: var(--company-primary);
+    --ent-sidebar-border: var(--company-border);
+    --ent-sidebar-category: var(--company-primary);
+    --ent-sidebar-hover: var(--company-background);
 
     /* Page & Surface */
-    --ent-bg: #FFFFFF;
-    --ent-surface: #FFFFFF;
-    --ent-surface-alt: #F8FAFC;
-    --ent-border: #E2E8F0;
-    --ent-divider: #E2E8F0;
+    --ent-bg: var(--company-background);
+    --ent-surface: var(--company-surface);
+    --ent-surface-alt: var(--company-background);
+    --ent-border: var(--company-border);
+    --ent-divider: var(--company-border);
     --radius: 0.5rem;
 
     /* Typography */
@@ -141,47 +161,29 @@
     --grid-primary-hover: var(--brand-secondary);
   }
 
-  /* ── SMSPay Domain Theme (Navy & Gold) ── */
-  :root[data-company="SMSPAY"] {
-    --brand-primary: #0F3B7D;
-    --brand-secondary: #D4AF37;
-    --brand-gradient: linear-gradient(135deg, #0F3B7D 0%, #164E9E 58%, #B89124 100%);
-    --brand-surface: #EFF6FF;
-    --brand-border: rgba(15, 59, 125, 0.28);
-    --grid-search-focus-shadow: rgba(15, 59, 125, 0.16);
-  }
-
-  /* ── Near4You Domain Theme (Burgundy & Gold) ── */
-  :root[data-company="NEAR4YOU"] {
-    --brand-primary: #A20A3A;
-    --brand-secondary: #EDC11E;
-    --brand-gradient: linear-gradient(135deg, #A20A3A 0%, #85072F 58%, #D4A915 100%);
-    --brand-surface: #FFF0F4;
-    --brand-border: rgba(162, 10, 58, 0.25);
-    --color-text-primary: #292329;
-    --color-text-secondary: #625B60;
-    --color-border: #E8E2E5;
-    --color-border-dark: #D8D0D4;
-    --color-surface-subtle: #FAF8F9;
-    --text-primary: #292329;
-    --text-secondary: #625B60;
-    --text-muted: #8A8288;
-    --border: #E8E2E5;
-    --border-strong: #D8D0D4;
-    --ent-text-primary: #292329;
-    --ent-text-secondary: #625B60;
-    --ent-border: #E8E2E5;
-    --grid-search-focus-shadow: rgba(162, 10, 58, 0.15);
-  }
-
-  /* ── Pay2Pay Domain Theme (Royal Blue) ── */
-  :root[data-company="PAY2PAY"] {
-    --brand-primary: #2563EB;
-    --brand-secondary: #1E40AF;
-    --brand-gradient: linear-gradient(135deg, #2563EB 0%, #1D4ED8 58%, #1E3A8A 100%);
-    --brand-surface: #EFF6FF;
-    --brand-border: rgba(37, 99, 235, 0.25);
-    --grid-search-focus-shadow: rgba(37, 99, 235, 0.16);
+  /* ── Company-Scoped Theme Root (Populated dynamically from authenticated company branding) ── */
+  [data-company-theme] {
+    --brand-primary: var(--company-primary);
+    --brand-secondary: var(--company-secondary);
+    --brand-gradient: linear-gradient(135deg, var(--company-primary) 0%, var(--company-secondary) 100%);
+    --brand-surface: var(--company-background);
+    --brand-border: var(--company-border);
+    --background-primary: var(--company-background);
+    --surface: var(--company-surface);
+    --surface-elevated: var(--company-surface);
+    --border: var(--company-border);
+    --text-primary: var(--company-text);
+    --accent: var(--company-accent);
+    --accent-hover: var(--company-secondary);
+    --ent-primary: var(--company-primary);
+    --ent-primary-hover: var(--company-secondary);
+    --ent-bg: var(--company-background);
+    --ent-surface: var(--company-surface);
+    --ent-border: var(--company-border);
+    --ent-text-primary: var(--company-text);
+    --grid-primary: var(--company-primary);
+    --grid-primary-hover: var(--company-secondary);
+    --grid-search-focus-border: var(--company-primary);
   }
 
   :root[data-theme="light"] {
@@ -294,7 +296,7 @@ td[class*="text-[#FAF8F9]"] {
 input:not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]):not([type="reset"]),
 select,
 textarea {
-  color: #0F172A;
+  color: var(--company-text, var(--text-primary, #0F172A));
 }
 
 input:not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]):not([type="reset"]).text-\[\#FFFFFF\],
@@ -318,46 +320,46 @@ textarea.text-\[\#FAF8F9\] {
   background-color: rgba(0, 0, 0, 0.6) !important;
 }
 
-/* ── Admin Portal Scoped Enterprise Theme (October 2026 Approved Baseline) ── */
+/* ── Admin Portal Scoped Layout (Inherits active company's --company-* tokens) ── */
 .admin-portal-theme,
 [data-portal="admin"] {
-  --background-primary: #F8FAFC;
-  --background-secondary: #F1F5F9;
-  --surface: #FFFFFF;
-  --surface-elevated: #FFFFFF;
-  --border: #E2E8F0;
+  --background-primary: var(--company-background, #F8FAFC);
+  --background-secondary: var(--company-background, #F1F5F9);
+  --surface: var(--company-surface, #FFFFFF);
+  --surface-elevated: var(--company-surface, #FFFFFF);
+  --border: var(--company-border, #E2E8F0);
   --border-strong: #CBD5E1;
-  --text-primary: #0F172A;
+  --text-primary: var(--company-text, #0F172A);
   --text-secondary: #334155;
   --text-muted: #64748B;
-  --accent: #2563EB;
-  --accent-hover: #1D4ED8;
+  --accent: var(--company-accent, var(--company-primary));
+  --accent-hover: var(--company-secondary);
   --success: #16A34A;
   --warning: #F59E0B;
   --danger: #DC2626;
-  --info: #3B82F6;
+  --info: var(--company-primary);
 
-  /* Enterprise Admin Tokens */
-  --ent-primary: #6C63FF;
-  --ent-primary-hover: #5B52E5;
-  --ent-primary-light: #EDE9FE;
-  --ent-primary-text: #4338CA;
+  /* Enterprise Admin Tokens mapped to active company theme */
+  --ent-primary: var(--company-primary);
+  --ent-primary-hover: var(--company-secondary);
+  --ent-primary-light: var(--company-background, #F8FAFC);
+  --ent-primary-text: var(--company-primary);
 
   --ent-sidebar-bg: #0F172A;
   --ent-sidebar-bg2: #0B101D;
   --ent-sidebar-text: #F8FAFC;
   --ent-sidebar-text-muted: #94A3B8;
-  --ent-sidebar-active-bg: rgba(37, 99, 235, 0.4);
-  --ent-sidebar-active: #FFFFFF;
+  --ent-sidebar-active-bg: var(--company-primary);
+  --ent-sidebar-active: var(--company-button-text, #FFFFFF);
   --ent-sidebar-border: rgba(255, 255, 255, 0.10);
   --ent-sidebar-category: #94A3B8;
   --ent-sidebar-hover: rgba(255, 255, 255, 0.08);
 
-  --ent-bg: #F8FAFC;
-  --ent-surface: #FFFFFF;
-  --ent-surface-alt: #F8FAFC;
-  --ent-border: #E2E8F0;
-  --ent-divider: #F1F5F9;
+  --ent-bg: var(--company-background, #F8FAFC);
+  --ent-surface: var(--company-surface, #FFFFFF);
+  --ent-surface-alt: var(--company-background, #F8FAFC);
+  --ent-border: var(--company-border, #E2E8F0);
+  --ent-divider: var(--company-border, #F1F5F9);
 
   --ent-text-primary: #0F172A;
   --ent-text-secondary: #334155;
@@ -403,9 +405,9 @@ textarea.text-\[\#FAF8F9\] {
   --grid-text-muted: #64748B;
   --grid-text-disabled: #94A3B8;
   --grid-search-border: #D1D5DB;
-  --grid-search-focus-border: #6C63FF;
-  --grid-primary: #6C63FF;
-  --grid-primary-hover: #5B52E5;
+  --grid-search-focus-border: var(--company-primary);
+  --grid-primary: var(--company-primary);
+  --grid-primary-hover: var(--company-secondary);
 }
 
 /* Custom scrollbar-none / no-scrollbar utility */
@@ -897,6 +899,18 @@ html {
     box-shadow: none !important;
   }
 
+  #bank-deposit-slip-printable {
+    display: block !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+  }
+
+  @page {
+    size: A4 landscape;
+    margin: 8mm;
+  }
+
   table, .ent-table {
     width: 100% !important;
     table-layout: auto !important;
@@ -941,4 +955,45 @@ html {
 
 .animate-shimmer {
   animation: shimmer 1.6s infinite ease-in-out;
+}
+
+@keyframes mr-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-4px); }
+  40% { transform: translateX(4px); }
+  60% { transform: translateX(-3px); }
+  80% { transform: translateX(3px); }
+}
+
+.mr-shake {
+  animation: mr-shake 0.3s ease-in-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-shake {
+    animation: none;
+  }
+}
+
+.recharge-confirm-modal {
+  width: min(540px, calc(100vw - 24px));
+  max-width: 540px;
+  max-height: calc(100dvh - 24px);
+  height: auto;
+  box-sizing: border-box;
+  overflow: hidden;
+  margin: auto;
+}
+
+@media (min-width: 640px) {
+  .recharge-confirm-modal {
+    width: min(520px, calc(100vw - 32px));
+    max-height: calc(100dvh - 32px);
+  }
+}
+
+.recharge-confirm-modal *,
+.recharge-confirm-modal *::before,
+.recharge-confirm-modal *::after {
+  box-sizing: border-box;
 }

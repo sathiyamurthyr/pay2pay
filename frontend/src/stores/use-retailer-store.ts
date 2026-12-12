@@ -2,6 +2,8 @@
 
 import { create } from "zustand";
 import apiClient from "@/lib/api";
+import { notificationSoundService } from "@/services/notification-sound-service";
+import { notificationEngine } from "@/services/notification-engine";
 import { retailerApi } from "@/services/retailer-api";
 
 export type KpiTheme = "classic-blue" | "royal-gold" | "emerald-green" | "purple" | "dark" | "corporate-white";
@@ -108,6 +110,7 @@ interface RetailerStoreState {
   syncBalance: (force?: boolean) => Promise<void>;
   refreshBalances: () => Promise<void>;
   toggleSoundbox: () => void;
+  setSoundboxEnabled: (enabled: boolean) => void;
   setUnreadNotifications: (count: number) => void;
   setActiveDrawer: (drawer: string | null) => void;
   setKpiTheme: (theme: KpiTheme) => void;
@@ -191,7 +194,7 @@ export const useRetailerStore = create<RetailerStoreState>((set, get) => {
     wallet: getInitialWalletState(),
     isSyncing: false,
     unreadNotifications: 0,
-    soundboxEnabled: true,
+    soundboxEnabled: notificationSoundService.isEnabled(),
     activeDrawer: null,
     kpiTheme: getInitialTheme(),
 
@@ -348,7 +351,18 @@ export const useRetailerStore = create<RetailerStoreState>((set, get) => {
       }
     },
 
-    toggleSoundbox: () => set((state) => ({ soundboxEnabled: !state.soundboxEnabled })),
+    toggleSoundbox: () =>
+      set((state) => {
+        const next = !state.soundboxEnabled;
+        notificationSoundService.setEnabled(next);
+        notificationEngine.updateSettings({ soundEnabled: next });
+        return { soundboxEnabled: next };
+      }),
+    setSoundboxEnabled: (enabled: boolean) => {
+      notificationSoundService.setEnabled(enabled);
+      notificationEngine.updateSettings({ soundEnabled: enabled });
+      set({ soundboxEnabled: enabled });
+    },
     setUnreadNotifications: (count) => set({ unreadNotifications: count }),
     setActiveDrawer: (drawer) => set({ activeDrawer: drawer }),
     setKpiTheme: (theme) => {

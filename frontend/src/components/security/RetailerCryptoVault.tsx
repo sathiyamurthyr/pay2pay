@@ -93,21 +93,21 @@ export const RetailerCryptoVault: React.FC = () => {
   };
 
   return (
-    <div className="rounded-2xl border border-neutral-800 bg-neutral-950/70 p-6 backdrop-blur-xl shadow-2xl">
+    <div className="rounded-2xl border border-[var(--company-border,#E2E8F0)] bg-[var(--company-surface,#FFFFFF)] text-[var(--company-text,#0F172A)] p-4 sm:p-5 shadow-sm">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-neutral-800/80">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400">
-            <Lock className="w-5 h-5" />
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-[var(--company-border,#E2E8F0)]">
+        <div className="flex items-center gap-2.5">
+          <div className="w-9 h-9 rounded-xl bg-[var(--brand-surface,#F8FAFC)] border border-[var(--company-border,#E2E8F0)] flex items-center justify-center text-[var(--company-primary)] shrink-0">
+            <Lock className="w-4 h-4" />
           </div>
           <div>
-            <h2 className="text-lg font-bold text-white flex items-center gap-2">
+            <h2 className="text-base sm:text-lg font-bold text-[var(--company-text,#0F172A)] flex items-center gap-2 flex-wrap">
               Retailer Security & Data Vault
-              <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
                 AES-256-GCM
               </span>
             </h2>
-            <p className="text-xs text-neutral-400">
+            <p className="text-xs text-slate-600 mt-0.5">
               End-to-end authenticated envelope encryption with per-retailer HKDF key isolation.
             </p>
           </div>
@@ -117,7 +117,7 @@ export const RetailerCryptoVault: React.FC = () => {
           type="button"
           onClick={fetchRecords}
           disabled={isLoading}
-          className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-medium bg-neutral-900 border border-neutral-700/60 text-neutral-300 hover:text-white hover:border-neutral-600 transition"
+          className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-[var(--company-background,#F8FAFC)] border border-[var(--company-border,#E2E8F0)] text-[var(--company-text,#0F172A)] hover:border-[var(--company-primary)] transition self-start sm:self-auto"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? "animate-spin" : ""}`} />
           <span>Refresh Vault</span>
@@ -125,26 +125,26 @@ export const RetailerCryptoVault: React.FC = () => {
       </div>
 
       {/* Encryption Action Card */}
-      <form onSubmit={handleEncryptSubmit} className="mt-6 p-4 rounded-xl border border-neutral-800/80 bg-neutral-900/50">
-        <div className="flex items-center justify-between mb-4">
-          <span className="text-xs font-semibold uppercase tracking-wider text-neutral-300 flex items-center gap-1.5">
-            <KeyRound className="w-4 h-4 text-amber-400" />
+      <form onSubmit={handleEncryptSubmit} className="mt-3.5 p-4 sm:p-[18px] rounded-xl border border-[var(--company-border,#E2E8F0)] bg-[var(--company-background,#F8FAFC)]">
+        <div className="flex items-center justify-between mb-2.5">
+          <span className="text-xs font-semibold uppercase tracking-wider text-[var(--company-text,#0F172A)] flex items-center gap-1.5">
+            <KeyRound className="w-4 h-4 text-[var(--company-primary)]" />
             Encrypt New Sensitive Business Record
           </span>
-          <span className="text-[11px] text-neutral-500 font-mono">
+          <span className="text-[11px] text-slate-500 font-mono">
             Zero Plaintext in Logs
           </span>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
           <div>
-            <label className="block text-xs font-medium text-neutral-400 mb-1">
+            <label className="block text-xs font-medium text-slate-700 mb-1.5">
               Resource Type
             </label>
             <select
               value={resourceType}
               onChange={(e) => setResourceType(e.target.value)}
-              className="w-full rounded-lg border border-neutral-800 bg-neutral-950 px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-500/50"
+              className="w-full h-10 rounded-lg border border-[var(--company-border,#E2E8F0)] bg-[var(--company-surface,#FFFFFF)] px-3 text-xs text-[var(--company-text,#0F172A)] focus:outline-none focus:border-[var(--company-primary)]"
             >
               <option value="CUSTOMER_DATA">CUSTOMER_DATA (PII)</option>
               <option value="INVOICE">INVOICE (Financial)</option>
@@ -154,7 +154,7 @@ export const RetailerCryptoVault: React.FC = () => {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-neutral-400 mb-1">
+            <label className="block text-xs font-medium text-slate-700 mb-1.5">
               Resource Identifier (Optional)
             </label>
             <input
@@ -162,54 +162,54 @@ export const RetailerCryptoVault: React.FC = () => {
               placeholder="e.g. ORD_902523 or INV_442"
               value={resourceId}
               onChange={(e) => setResourceId(e.target.value)}
-              className="w-full rounded-lg border border-neutral-800 bg-neutral-950 px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-500/50"
+              className="w-full h-10 rounded-lg border border-[var(--company-border,#E2E8F0)] bg-[var(--company-surface,#FFFFFF)] px-3 text-xs text-[var(--company-text,#0F172A)] placeholder:text-slate-400 focus:outline-none focus:border-[var(--company-primary)]"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-neutral-400 mb-1">
+            <label className="block text-xs font-medium text-slate-700 mb-1.5">
               Customer Phone (Sensitive PII)
             </label>
             <input
               type="text"
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
-              className="w-full rounded-lg border border-neutral-800 bg-neutral-950 px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-500/50"
+              className="w-full h-10 rounded-lg border border-[var(--company-border,#E2E8F0)] bg-[var(--company-surface,#FFFFFF)] px-3 text-xs text-[var(--company-text,#0F172A)] focus:outline-none focus:border-[var(--company-primary)]"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-neutral-400 mb-1">
+            <label className="block text-xs font-medium text-slate-700 mb-1.5">
               Settlement Amount (₹)
             </label>
             <input
               type="text"
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
-              className="w-full rounded-lg border border-neutral-800 bg-neutral-950 px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-500/50"
+              className="w-full h-10 rounded-lg border border-[var(--company-border,#E2E8F0)] bg-[var(--company-surface,#FFFFFF)] px-3 text-xs text-[var(--company-text,#0F172A)] focus:outline-none focus:border-[var(--company-primary)]"
             />
           </div>
 
           <div className="sm:col-span-2">
-            <label className="block text-xs font-medium text-neutral-400 mb-1">
+            <label className="block text-xs font-medium text-slate-700 mb-1.5">
               Private Notes / Margin Negotiations
             </label>
             <textarea
               rows={2}
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              className="w-full rounded-lg border border-neutral-800 bg-neutral-950 px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-500/50 resize-none"
+              className="w-full h-[60px] rounded-lg border border-[var(--company-border,#E2E8F0)] bg-[var(--company-surface,#FFFFFF)] px-3 py-2 text-xs text-[var(--company-text,#0F172A)] focus:outline-none focus:border-[var(--company-primary)] resize-none"
             />
           </div>
         </div>
 
-        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 mt-4 pt-4 border-t border-neutral-800">
-          <label className="flex items-center gap-2 cursor-pointer text-xs text-neutral-300">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 mt-3 pt-3 border-t border-[var(--company-border,#E2E8F0)]">
+          <label className="flex items-center gap-2 cursor-pointer text-xs text-slate-700">
             <input
               type="checkbox"
               checked={saveToDb}
               onChange={(e) => setSaveToDb(e.target.checked)}
-              className="rounded border-neutral-700 bg-neutral-900 text-amber-500 focus:ring-0"
+              className="rounded border-[var(--company-border,#E2E8F0)] bg-[var(--company-surface,#FFFFFF)] text-[var(--company-primary)] focus:ring-0"
             />
             <span>Persist Encrypted Record to Database</span>
           </label>
@@ -217,7 +217,7 @@ export const RetailerCryptoVault: React.FC = () => {
           <button
             type="submit"
             disabled={isCreating}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold bg-gradient-to-r from-amber-500 to-amber-600 text-neutral-950 hover:brightness-110 transition shadow-lg shadow-amber-500/20"
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold bg-[var(--company-button)] text-[var(--company-button-text)] hover:brightness-110 transition shadow-sm"
           >
             <Lock className="w-3.5 h-3.5" />
             <span>{isCreating ? "Encrypting & Storing..." : "Encrypt & Protect"}</span>
@@ -226,10 +226,10 @@ export const RetailerCryptoVault: React.FC = () => {
 
         {statusMessage && (
           <div
-            className={`mt-3 p-3 rounded-xl text-xs font-medium flex items-center gap-2 ${
+            className={`mt-2.5 p-2.5 rounded-xl text-xs font-medium flex items-center gap-2 ${
               statusMessage.type === "success"
-                ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
-                : "bg-rose-500/10 text-rose-400 border border-rose-500/20"
+                ? "bg-emerald-50 text-emerald-800 border border-emerald-200"
+                : "bg-rose-50 text-rose-800 border border-rose-200"
             }`}
           >
             {statusMessage.type === "success" ? (
@@ -243,41 +243,41 @@ export const RetailerCryptoVault: React.FC = () => {
       </form>
 
       {/* Records Table / Vault View */}
-      <div className="mt-8">
-        <div className="flex items-center justify-between mb-3">
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-300 flex items-center gap-2">
-            <FileText className="w-4 h-4 text-emerald-400" />
+      <div className="mt-4">
+        <div className="flex items-center justify-between mb-2">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+            <FileText className="w-4 h-4 text-emerald-600" />
             Protected Encrypted Vault Records ({records.length})
           </h3>
-          <span className="text-[11px] text-neutral-500">
+          <span className="text-[11px] text-slate-500">
             Authenticated Retailer Session Active
           </span>
         </div>
 
         {records.length === 0 ? (
-          <div className="p-8 text-center rounded-xl border border-dashed border-neutral-800 text-neutral-500 text-xs">
+          <div className="py-4 px-4 text-center rounded-xl border border-dashed border-[var(--company-border,#E2E8F0)] text-slate-500 text-xs">
             {isLoading ? "Loading protected records..." : "No encrypted records stored yet. Create your first encrypted record above."}
           </div>
         ) : (
-          <div className="space-y-3">
+          <div className="space-y-2">
             {records.map((rec) => {
               const isUnmasked = !!unmaskedMap[rec.id];
               return (
                 <div
                   key={rec.id}
-                  className="p-4 rounded-xl border border-neutral-800/90 bg-neutral-900/60 hover:border-neutral-700/80 transition"
+                  className="p-3 rounded-xl border border-[var(--company-border,#E2E8F0)] bg-[var(--company-background,#F8FAFC)] hover:border-[var(--company-primary)] transition"
                 >
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-neutral-800">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-[var(--company-border,#E2E8F0)]">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/10 text-amber-400 border border-amber-500/20">
+                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[var(--brand-surface,#EFF6FF)] text-[var(--company-primary)] border border-[var(--company-border,#E2E8F0)]">
                         {rec.resource_type}
                       </span>
                       {rec.resource_id && (
-                        <span className="text-xs font-mono text-neutral-300 font-medium">
+                        <span className="text-xs font-mono text-[var(--company-text,#0F172A)] font-medium">
                           ID: {rec.resource_id}
                         </span>
                       )}
-                      <span className="inline-flex items-center gap-1 text-[10px] text-emerald-400">
+                      <span className="inline-flex items-center gap-1 text-[10px] text-emerald-700">
                         <ShieldCheck className="w-3 h-3" />
                         <span>AES-256-GCM Verified</span>
                       </span>
@@ -286,7 +286,7 @@ export const RetailerCryptoVault: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => toggleUnmask(rec.id)}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-neutral-800 text-neutral-200 hover:bg-neutral-700 hover:text-white transition self-start sm:self-auto"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-[var(--company-surface,#FFFFFF)] border border-[var(--company-border,#E2E8F0)] text-[var(--company-text,#0F172A)] hover:border-[var(--company-primary)] transition self-start sm:self-auto"
                     >
                       {isUnmasked ? (
                         <>
@@ -305,38 +305,38 @@ export const RetailerCryptoVault: React.FC = () => {
                   {/* Body Content */}
                   <div className="mt-3">
                     {isUnmasked ? (
-                      <div className="p-3 rounded-lg bg-neutral-950 border border-neutral-800 text-xs font-mono space-y-1">
+                      <div className="p-3 rounded-lg bg-[var(--company-surface,#FFFFFF)] border border-[var(--company-border,#E2E8F0)] text-xs font-mono space-y-1">
                         {rec.decrypted_data ? (
-                          <pre className="text-emerald-400 overflow-x-auto whitespace-pre-wrap">
+                          <pre className="text-emerald-800 overflow-x-auto whitespace-pre-wrap">
                             {typeof rec.decrypted_data === "object"
                               ? JSON.stringify(rec.decrypted_data, null, 2)
                               : String(rec.decrypted_data)}
                           </pre>
                         ) : (
-                          <span className="text-rose-400">
+                          <span className="text-rose-700">
                             {rec.decryption_error || "Decryption failed"}
                           </span>
                         )}
                       </div>
                     ) : (
                       <div className="space-y-1.5 font-mono text-xs">
-                        <div className="flex items-center gap-2 text-neutral-500">
-                          <span className="text-[11px] uppercase tracking-wider text-neutral-600">IV (96-bit):</span>
+                        <div className="flex items-center gap-2 text-slate-600">
+                          <span className="text-[11px] uppercase tracking-wider text-slate-500">IV (96-bit):</span>
                           <span className="truncate">{rec.encrypted_envelope?.iv || "••••••••••••"}</span>
                         </div>
-                        <div className="flex items-center gap-2 text-neutral-500">
-                          <span className="text-[11px] uppercase tracking-wider text-neutral-600">Ciphertext:</span>
+                        <div className="flex items-center gap-2 text-slate-600">
+                          <span className="text-[11px] uppercase tracking-wider text-slate-500">Ciphertext:</span>
                           <span className="truncate">{rec.encrypted_envelope?.ciphertext || "••••••••••••••••••••••••••••••••"}</span>
                         </div>
-                        <div className="flex items-center gap-2 text-neutral-500">
-                          <span className="text-[11px] uppercase tracking-wider text-neutral-600">Tag (128-bit):</span>
+                        <div className="flex items-center gap-2 text-slate-600">
+                          <span className="text-[11px] uppercase tracking-wider text-slate-500">Tag (128-bit):</span>
                           <span className="truncate">{rec.encrypted_envelope?.tag || "••••••••••••••••"}</span>
                         </div>
                       </div>
                     )}
                   </div>
 
-                  <div className="mt-2 text-[10px] text-neutral-600">
+                  <div className="mt-2 text-[10px] text-slate-500">
                     Created at: {rec.created_at ? new Date(rec.created_at).toLocaleString() : "—"}
                   </div>
                 </div>

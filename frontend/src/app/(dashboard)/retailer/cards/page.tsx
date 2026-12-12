@@ -4,16 +4,19 @@ export const dynamic = "force-dynamic";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { AlertBanner } from "@/components/common/AlertBanner";
 import {
   Alert,
   Box,
   Button,
+  Checkbox,
   Chip,
   CircularProgress,
   Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
+  FormControlLabel,
   Grid,
   IconButton,
   InputAdornment,
@@ -45,7 +48,9 @@ import AccessTimeIcon from "@mui/icons-material/AccessTime";
 import CheckCircleIcon from "@mui/icons-material/CheckCircle";
 import WarningIcon from "@mui/icons-material/Warning";
 import ReceiptIcon from "@mui/icons-material/Receipt";
+import PaymentIcon from "@mui/icons-material/Payment";
 import { useCompanyBranding } from "@/hooks/useCompanyBranding";
+import { BankLogoBadge, CardNetworkBadge, getBrandThemeTokens, resolveBankTheme } from "@/components/retailer/BankBrandBadge";
 import {
   RetailerCardsDashboardResponse,
   RetailerSavedCard,
@@ -65,10 +70,11 @@ const DAYS_OF_MONTH = Array.from({ length: 31 }, (_, i) => i + 1);
 
 export default function RetailerCreditCardManagementPage() {
   const branding = useCompanyBranding();
-  const primaryGreen = "#16A34A";
-  const darkGreen = "#15803D";
-  const softGreenBg = "#ECFDF5";
-  const softGreenBorder = "#BBF7D0";
+  const brand = getBrandThemeTokens(branding);
+  const primaryGreen = brand.primary;
+  const darkGreen = brand.dark;
+  const softGreenBg = brand.softBg;
+  const softGreenBorder = brand.softBorder;
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -95,7 +101,10 @@ export default function RetailerCreditCardManagementPage() {
   const [editBankName, setEditBankName] = useState("");
   const [editGenDay, setEditGenDay] = useState<number>(1);
   const [editDueDay, setEditDueDay] = useState<number>(15);
+  const [editBillAmount, setEditBillAmount] = useState<string>("0");
   const [savingEdit, setSavingEdit] = useState(false);
+
+  const [selectedCardIds, setSelectedCardIds] = useState<number[]>([]);
 
   const [deleteTarget, setDeleteTarget] = useState<RetailerSavedCard | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -133,6 +142,7 @@ export default function RetailerCreditCardManagementPage() {
     setEditBankName(card.bank_name);
     setEditGenDay(card.bill_gen_day);
     setEditDueDay(card.bill_due_day);
+    setEditBillAmount(String(card.bill_amount || 0));
   };
 
   const handleSaveEdit = async () => {
@@ -153,6 +163,7 @@ export default function RetailerCreditCardManagementPage() {
         bank_name: editBankName.trim(),
         bill_gen_day: editGenDay,
         bill_due_day: editDueDay,
+        bill_amount: Number(editBillAmount || 0),
       });
       setSuccessMsg(`Updated card ${editTarget.masked_card_no}.`);
       setEditTarget(null);
@@ -208,6 +219,37 @@ export default function RetailerCreditCardManagementPage() {
     }
   }, [dashboard, sectionTab]);
 
+  const unpaidVisibleIds = useMemo(
+    () => rowsToDisplay.filter((c) => !c.is_paid_current_cycle).map((c) => c.ref_id),
+    [rowsToDisplay]
+  );
+
+  const allUnpaidSelected =
+    unpaidVisibleIds.length > 0 && unpaidVisibleIds.every((id) => selectedCardIds.includes(id));
+
+  const toggleSelectAllUnpaid = (checked: boolean) => {
+    if (checked) {
+      setSelectedCardIds(Array.from(new Set([...selectedCardIds, ...unpaidVisibleIds])));
+    } else {
+      const visibleSet = new Set(unpaidVisibleIds);
+      setSelectedCardIds(selectedCardIds.filter((id) => !visibleSet.has(id)));
+    }
+  };
+
+  const toggleSelectCard = (cardRefId: number) => {
+    setSelectedCardIds((prev) =>
+      prev.includes(cardRefId) ? prev.filter((id) => id !== cardRefId) : [...prev, cardRefId]
+    );
+  };
+
+  const formatINR = (amt: number) =>
+    new Intl.NumberFormat("en-IN", {
+      style: "currency",
+      currency: "INR",
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(Number.isFinite(amt) ? amt : 0);
+
   const summary = dashboard?.summary || {
     total_cards: 0,
     bills_generated_today_count: 0,
@@ -247,42 +289,42 @@ export default function RetailerCreditCardManagementPage() {
   };
 
   return (
-    <Box sx={{ maxWidth: 1460, mx: "auto", pb: 5 }}>
+    <Box sx={{ maxWidth: 1460, mx: "auto", pb: 1, overflow: "hidden" }}>
       {/* Header Banner */}
       <Paper
         elevation={0}
         sx={{
-          p: { xs: 2.5, md: 3 },
-          mb: 3,
-          borderRadius: "18px",
-          background: "linear-gradient(135deg, #FFFFFF 0%, #ECFDF5 100%)",
+          p: { xs: 1.5, md: 2 },
+          mb: 1.5,
+          borderRadius: "16px",
+          background: `linear-gradient(135deg, #FFFFFF 0%, ${softGreenBg} 100%)`,
           border: `1px solid ${softGreenBorder}`,
           display: "flex",
           flexDirection: { xs: "column", sm: "row" },
           alignItems: { xs: "flex-start", sm: "center" },
           justifyContent: "space-between",
-          gap: 2,
+          gap: 1.5,
         }}
       >
-        <Stack direction="row" spacing={2} alignItems="center">
+        <Stack direction="row" spacing={1.5} alignItems="center">
           <Box
             sx={{
-              width: 52,
-              height: 52,
-              borderRadius: "14px",
+              width: 42,
+              height: 42,
+              borderRadius: "12px",
               bgcolor: primaryGreen,
               color: "#FFFFFF",
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
-              boxShadow: "0 8px 20px rgba(22, 163, 74, 0.22)",
+              boxShadow: "0 6px 14px rgba(15, 23, 42, 0.16)",
             }}
           >
-            <CreditCardIcon sx={{ fontSize: 28 }} />
+            <CreditCardIcon sx={{ fontSize: 22 }} />
           </Box>
           <Box>
             <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
-              <Typography variant="h5" sx={{ fontWeight: 800, color: "#0F172A", letterSpacing: "-0.02em" }}>
+              <Typography variant="h6" sx={{ fontWeight: 800, color: "#0F172A", letterSpacing: "-0.02em" }}>
                 Credit Card Management
               </Typography>
               {branding?.company_name && (
@@ -290,23 +332,60 @@ export default function RetailerCreditCardManagementPage() {
                   size="small"
                   label={branding.company_name}
                   sx={{
+                    height: 20,
                     bgcolor: softGreenBg,
                     color: darkGreen,
                     border: `1px solid ${softGreenBorder}`,
                     fontWeight: 700,
-                    fontSize: "11px",
+                    fontSize: "10px",
                   }}
                 />
               )}
             </Stack>
-            <Typography variant="body2" sx={{ color: "#475569", mt: 0.4 }}>
-              Track Bills Generated Today, Bills Due Today, Upcoming Cycles &amp; Overdue Credit Card Bills.
-              {dashboard?.reference_date ? ` Server Date (IST): ${dashboard.reference_date}` : ""}
+            <Typography variant="caption" sx={{ color: "#475569", display: "block" }}>
+              Track Bills Generated Today, Due Today, Upcoming Cycles &amp; Overdue Bills
+              {dashboard?.reference_date ? ` • IST: ${dashboard.reference_date}` : ""}
             </Typography>
           </Box>
         </Stack>
 
-        <Stack direction="row" spacing={1.5} alignItems="center">
+        <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap">
+          <FormControlLabel
+            control={
+              <Checkbox
+                checked={allUnpaidSelected}
+                onChange={(e) => toggleSelectAllUnpaid(e.target.checked)}
+                disabled={unpaidVisibleIds.length === 0}
+                sx={{ color: primaryGreen, "&.Mui-checked": { color: primaryGreen } }}
+              />
+            }
+            label={
+              <Typography variant="body2" fontWeight={700} color="#0F172A">
+                Select All Unpaid Bills
+              </Typography>
+            }
+          />
+          {selectedCardIds.length > 0 && (
+            <Button
+              component={Link}
+              href={`/retailer/cards/pay?cards=${selectedCardIds.join(",")}`}
+              variant="contained"
+              startIcon={<PaymentIcon />}
+              sx={{
+                borderRadius: "12px",
+                textTransform: "none",
+                fontWeight: 800,
+                px: 2.2,
+                py: 1.05,
+                bgcolor: "#0F172A",
+                color: "#FFFFFF",
+                boxShadow: "0 8px 18px rgba(15, 23, 42, 0.25)",
+                "&:hover": { bgcolor: "#1E293B" },
+              }}
+            >
+              Pay Selected Bills ({selectedCardIds.length})
+            </Button>
+          )}
           <Button
             variant="outlined"
             onClick={loadDashboard}
@@ -346,25 +425,21 @@ export default function RetailerCreditCardManagementPage() {
       </Paper>
 
       {error && (
-        <Alert severity="error" onClose={() => setError(null)} sx={{ mb: 2.5, borderRadius: "12px" }}>
-          {error}
-        </Alert>
+        <AlertBanner severity="error" message={error} onClose={() => setError(null)} sx={{ mb: 2.5 }} />
       )}
       {successMsg && (
-        <Alert severity="success" onClose={() => setSuccessMsg(null)} sx={{ mb: 2.5, borderRadius: "12px" }}>
-          {successMsg}
-        </Alert>
+        <AlertBanner severity="success" message={successMsg} onClose={() => setSuccessMsg(null)} sx={{ mb: 2.5 }} />
       )}
 
       {/* 6 Required Dashboard Summary Cards */}
-      <Grid container spacing={2} sx={{ mb: 3 }}>
+      <Grid container spacing={1.5} sx={{ mb: 1.5 }}>
         {[
           {
             label: "Total Registered Cards",
             value: summary.total_cards,
             color: primaryGreen,
             border: softGreenBorder,
-            icon: <CreditCardIcon sx={{ fontSize: 18, color: primaryGreen }} />,
+            icon: <CreditCardIcon sx={{ fontSize: 16, color: primaryGreen }} />,
             tab: "all" as SectionTab,
           },
           {
@@ -372,7 +447,7 @@ export default function RetailerCreditCardManagementPage() {
             value: summary.bills_generated_today_count,
             color: "#0F172A",
             border: "#CBD5E1",
-            icon: <ReceiptIcon sx={{ fontSize: 18, color: "#0284C7" }} />,
+            icon: <ReceiptIcon sx={{ fontSize: 16, color: "#0284C7" }} />,
             tab: "generated_today" as SectionTab,
           },
           {
@@ -380,23 +455,23 @@ export default function RetailerCreditCardManagementPage() {
             value: summary.bills_due_today_count,
             color: "#C2410C",
             border: summary.bills_due_today_count > 0 ? "#FDBA74" : "#E2E8F0",
-            icon: <CalendarTodayIcon sx={{ fontSize: 18, color: "#EA580C" }} />,
+            icon: <CalendarTodayIcon sx={{ fontSize: 16, color: "#EA580C" }} />,
             tab: "due_today" as SectionTab,
           },
           {
-            label: "Upcoming Bills (Next 7 Days)",
+            label: "Upcoming (Next 7 Days)",
             value: summary.upcoming_7_days_count,
             color: "#1D4ED8",
             border: "#BFDBFE",
-            icon: <AccessTimeIcon sx={{ fontSize: 18, color: "#2563EB" }} />,
+            icon: <AccessTimeIcon sx={{ fontSize: 16, color: "#2563EB" }} />,
             tab: "upcoming_due" as SectionTab,
           },
           {
-            label: "Upcoming Bills (Next 30 Days)",
+            label: "Upcoming (Next 30 Days)",
             value: summary.upcoming_30_days_count,
             color: "#1E40AF",
             border: "#BFDBFE",
-            icon: <AccessTimeIcon sx={{ fontSize: 18, color: "#1D4ED8" }} />,
+            icon: <AccessTimeIcon sx={{ fontSize: 16, color: "#1D4ED8" }} />,
             tab: "upcoming_due" as SectionTab,
           },
           {
@@ -404,31 +479,31 @@ export default function RetailerCreditCardManagementPage() {
             value: summary.overdue_bills_count,
             color: "#B91C1C",
             border: summary.overdue_bills_count > 0 ? "#FCA5A5" : "#E2E8F0",
-            icon: <WarningIcon sx={{ fontSize: 18, color: "#DC2626" }} />,
+            icon: <WarningIcon sx={{ fontSize: 16, color: "#DC2626" }} />,
             tab: "overdue" as SectionTab,
           },
         ].map((kpi) => (
-          <Grid key={kpi.label} size={{ xs: 12, sm: 6, md: 4, lg: 2 }}>
+          <Grid key={kpi.label} size={{ xs: 6, sm: 4, md: 2 }}>
             <Paper
               elevation={0}
               onClick={() => setSectionTab(kpi.tab)}
               sx={{
-                p: 2,
-                borderRadius: "14px",
+                p: 1.35,
+                borderRadius: "12px",
                 bgcolor: "#FFFFFF",
                 border: `1px solid ${kpi.border}`,
                 cursor: "pointer",
                 transition: "transform 0.15s ease",
-                "&:hover": { transform: "translateY(-2px)" },
+                "&:hover": { transform: "translateY(-1px)" },
               }}
             >
               <Stack direction="row" justifyContent="space-between" alignItems="center">
-                <Typography variant="caption" sx={{ fontWeight: 700, color: "#64748B", lineHeight: 1.2 }}>
+                <Typography variant="caption" sx={{ fontWeight: 700, color: "#64748B", lineHeight: 1.15, fontSize: "11px" }}>
                   {kpi.label}
                 </Typography>
                 {kpi.icon}
               </Stack>
-              <Typography variant="h4" sx={{ fontWeight: 800, color: kpi.color, mt: 1 }}>
+              <Typography variant="h5" sx={{ fontWeight: 800, color: kpi.color, mt: 0.4 }}>
                 {kpi.value}
               </Typography>
             </Paper>
@@ -448,7 +523,7 @@ export default function RetailerCreditCardManagementPage() {
         }}
       >
         {/* Section Tabs */}
-        <Box sx={{ px: { xs: 2, md: 3 }, pt: 1.5, borderBottom: "1px solid #E2E8F0" }}>
+        <Box sx={{ px: { xs: 1.5, md: 2.5 }, pt: 0.5, borderBottom: "1px solid #E2E8F0" }}>
           <Tabs
             value={sectionTab}
             onChange={(_e, v: SectionTab) => {
@@ -456,10 +531,11 @@ export default function RetailerCreditCardManagementPage() {
               setPage(0);
             }}
             variant="scrollable"
-            scrollButtons="auto"
+            scrollButtons={false}
             TabIndicatorProps={{ style: { backgroundColor: primaryGreen, height: 3 } }}
             sx={{
-              "& .MuiTab-root": { textTransform: "none", fontWeight: 700, fontSize: "13px", color: "#64748B" },
+              minHeight: 38,
+              "& .MuiTab-root": { textTransform: "none", fontWeight: 700, fontSize: "12.5px", color: "#64748B", minHeight: 38, py: 0.5 },
               "& .Mui-selected": { color: `${darkGreen} !important` },
             }}
           >
@@ -473,7 +549,7 @@ export default function RetailerCreditCardManagementPage() {
         </Box>
 
         {/* Dashboard Filters */}
-        <Box sx={{ px: { xs: 2, md: 3 }, py: 2, bgcolor: "#F8FAFC", borderBottom: "1px solid #E2E8F0" }}>
+        <Box sx={{ px: { xs: 1.5, md: 2.5 }, py: 1.25, bgcolor: "#F8FAFC", borderBottom: "1px solid #E2E8F0" }}>
           <Grid container spacing={1.5} alignItems="center">
             <Grid size={{ xs: 12, sm: 6, md: 3 }}>
               <TextField
@@ -640,18 +716,22 @@ export default function RetailerCreditCardManagementPage() {
           </Box>
         ) : (
           <>
-            <TableContainer>
-              <Table size="medium">
+            <TableContainer sx={{ scrollbarWidth: "none", "&::-webkit-scrollbar": { display: "none" } }}>
+              <Table size="small">
                 <TableHead>
                   <TableRow sx={{ bgcolor: "#F8FAFC" }}>
-                    <TableCell sx={{ fontWeight: 700, color: "#475569", fontSize: "12px" }}>Cardholder Name</TableCell>
-                    <TableCell sx={{ fontWeight: 700, color: "#475569", fontSize: "12px" }}>Mobile Number</TableCell>
-                    <TableCell sx={{ fontWeight: 700, color: "#475569", fontSize: "12px" }}>Masked Card Number</TableCell>
-                    <TableCell sx={{ fontWeight: 700, color: "#475569", fontSize: "12px" }}>Card Type</TableCell>
-                    <TableCell sx={{ fontWeight: 700, color: "#475569", fontSize: "12px" }}>Bank Name</TableCell>
-                    <TableCell sx={{ fontWeight: 700, color: "#475569", fontSize: "12px" }}>Bill Generation Date</TableCell>
-                    <TableCell sx={{ fontWeight: 700, color: "#475569", fontSize: "12px" }}>Bill Due Date</TableCell>
-                    <TableCell sx={{ fontWeight: 700, color: "#475569", fontSize: "12px" }}>Next Bill Gen Date</TableCell>
+                    <TableCell padding="checkbox">
+                      <Checkbox
+                        checked={allUnpaidSelected}
+                        onChange={(e) => toggleSelectAllUnpaid(e.target.checked)}
+                        disabled={unpaidVisibleIds.length === 0}
+                        inputProps={{ "aria-label": "Select All Unpaid Bills" }}
+                        sx={{ color: primaryGreen, "&.Mui-checked": { color: primaryGreen } }}
+                      />
+                    </TableCell>
+                    <TableCell sx={{ fontWeight: 700, color: "#475569", fontSize: "12px" }}>Card</TableCell>
+                    <TableCell sx={{ fontWeight: 700, color: "#475569", fontSize: "12px" }}>Bill Amount</TableCell>
+                    <TableCell sx={{ fontWeight: 700, color: "#475569", fontSize: "12px" }}>Due Date</TableCell>
                     <TableCell sx={{ fontWeight: 700, color: "#475569", fontSize: "12px" }}>Status</TableCell>
                     <TableCell align="right" sx={{ fontWeight: 700, color: "#475569", fontSize: "12px" }}>Actions</TableCell>
                   </TableRow>
@@ -666,76 +746,135 @@ export default function RetailerCreditCardManagementPage() {
                           card.bill_status === "OVERDUE"
                             ? "rgba(254, 226, 226, 0.35)"
                             : card.bill_status === "DUE_TODAY"
-                            ? "rgba(255, 237, 213, 0.45)"
-                            : "inherit",
+                              ? "rgba(255, 237, 213, 0.45)"
+                              : "inherit",
                       }}
                     >
-                      <TableCell>
-                        <Typography variant="body2" sx={{ fontWeight: 700, color: "#0F172A" }}>
-                          {card.card_name}
-                        </Typography>
-                      </TableCell>
-                      <TableCell>
-                        <Typography variant="body2" sx={{ fontFamily: "monospace", color: "#334155" }}>
-                          {card.mobile_no}
-                        </Typography>
-                      </TableCell>
-                      <TableCell>
-                        <Chip
-                          size="small"
-                          label={card.masked_card_no}
-                          sx={{
-                            fontFamily: "monospace",
-                            fontWeight: 700,
-                            bgcolor: "#F1F5F9",
-                            color: "#0F172A",
-                            border: "1px solid #CBD5E1",
-                          }}
+                      <TableCell padding="checkbox">
+                        <Checkbox
+                          checked={selectedCardIds.includes(card.ref_id)}
+                          onChange={() => toggleSelectCard(card.ref_id)}
+                          disabled={card.is_paid_current_cycle}
+                          inputProps={{ "aria-label": `Select ${card.masked_card_no}` }}
+                          sx={{ color: primaryGreen, "&.Mui-checked": { color: primaryGreen } }}
                         />
                       </TableCell>
                       <TableCell>
-                        <Chip
-                          size="small"
-                          label={card.card_type}
-                          sx={{
-                            fontWeight: 700,
-                            bgcolor: softGreenBg,
-                            color: darkGreen,
-                            border: `1px solid ${softGreenBorder}`,
-                          }}
-                        />
+                        <Stack direction="row" spacing={1.5} alignItems="center">
+                          <Tooltip title={card.bank_name}>
+                            <Box>
+                              <BankLogoBadge bankName={card.bank_name} shortCode={card.bank_short_code} size="md" />
+                            </Box>
+                          </Tooltip>
+                          <Box>
+                            <Stack direction="row" spacing={1} alignItems="center">
+                              <Typography variant="body2" sx={{ fontWeight: 800, color: "#0F172A" }}>
+                                {card.card_name}
+                              </Typography>
+                              <CardNetworkBadge cardType={card.card_type} compact />
+                            </Stack>
+                            <Typography variant="caption" sx={{ fontFamily: "monospace", color: "#64748B", fontWeight: 700, display: "block" }}>
+                              {card.masked_card_no || `•••• ${card.card_last4}`}
+                            </Typography>
+                            {(card.masked_mobile || card.mobile_no) && (
+                              <Typography variant="caption" sx={{ color: "#94A3B8", fontSize: "11px" }}>
+                                Mobile: {card.masked_mobile || card.mobile_no}
+                              </Typography>
+                            )}
+                          </Box>
+                        </Stack>
                       </TableCell>
                       <TableCell>
-                        <Typography variant="body2" sx={{ fontWeight: 600, color: "#1E293B" }}>
-                          {card.bank_name}
+                        <Typography variant="body2" sx={{ fontWeight: 800, color: "#0F172A" }}>
+                          {formatINR(card.bill_amount)}
                         </Typography>
+                        {Number(card.min_amount_due || 0) > 0 && (
+                          <Typography variant="caption" sx={{ color: "#64748B", display: "block" }}>
+                            Min Due: {formatINR(card.min_amount_due)}
+                          </Typography>
+                        )}
                       </TableCell>
                       <TableCell>
-                        <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                          {ordinalDay(card.bill_gen_day)} monthly
+                        <Typography variant="body2" sx={{ fontWeight: 700, color: "#0F172A", whiteSpace: "nowrap" }}>
+                          {card.latest_due_date || card.next_bill_due_date}
                         </Typography>
                         <Typography variant="caption" sx={{ color: "#64748B" }}>
-                          {card.bill_generation_date}
+                          {card.last_fetched_at
+                            ? `Fetched ${new Date(card.last_fetched_at).toLocaleDateString("en-IN")}`
+                            : `Gen ${ordinalDay(card.bill_gen_day)} • Due ${ordinalDay(card.bill_due_day)}`}
                         </Typography>
                       </TableCell>
                       <TableCell>
-                        <Typography variant="body2" sx={{ fontWeight: 700, color: "#0F172A" }}>
-                          {ordinalDay(card.bill_due_day)} monthly
-                        </Typography>
-                        <Typography variant="caption" sx={{ color: "#64748B" }}>
-                          Next: {card.next_bill_due_date}
-                        </Typography>
+                        <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap">
+                          {renderStatusChip(card)}
+                          <Chip
+                            size="small"
+                            label={card.is_active !== false ? "Active" : "Inactive"}
+                            sx={{
+                              height: 20,
+                              fontSize: "10px",
+                              fontWeight: 700,
+                              bgcolor: card.is_active !== false ? "#DCFCE7" : "#F1F5F9",
+                              color: card.is_active !== false ? "#166534" : "#64748B",
+                            }}
+                          />
+                          {card.is_paid_current_cycle && (
+                            <Chip
+                              size="small"
+                              label="PAID"
+                              sx={{
+                                height: 20,
+                                fontSize: "10px",
+                                fontWeight: 800,
+                                bgcolor: softGreenBg,
+                                color: darkGreen,
+                              }}
+                            />
+                          )}
+                        </Stack>
                       </TableCell>
-                      <TableCell>
-                        <Typography variant="body2" sx={{ fontWeight: 600, color: "#0F172A" }}>
-                          {card.next_bill_generation_date}
-                        </Typography>
-                        <Typography variant="caption" sx={{ color: "#64748B" }}>
-                          {card.is_generated_today ? "Generated Today" : `In ${card.days_until_generation}d`}
-                        </Typography>
-                      </TableCell>
-                      <TableCell>{renderStatusChip(card)}</TableCell>
                       <TableCell align="right" sx={{ whiteSpace: "nowrap" }}>
+                        {card.has_saved_card_ref && (
+                          <Button
+                            component={Link}
+                            href={`/retailer/cc-bill-pay?saved_card_ref_id=${card.ref_id}`}
+                            size="small"
+                            variant="outlined"
+                            startIcon={<RefreshIcon sx={{ fontSize: 15 }} />}
+                            sx={{
+                              mr: 0.75,
+                              borderRadius: "8px",
+                              textTransform: "none",
+                              fontWeight: 700,
+                              fontSize: "12px",
+                              borderColor: primaryGreen,
+                              color: primaryGreen,
+                              "&:hover": { bgcolor: softGreenBg, borderColor: darkGreen },
+                            }}
+                          >
+                            Fetch Latest Bill
+                          </Button>
+                        )}
+                        {!card.is_paid_current_cycle && !card.has_saved_card_ref && (
+                          <Button
+                            component={Link}
+                            href={`/retailer/cards/pay?card=${card.ref_id}`}
+                            size="small"
+                            variant="contained"
+                            startIcon={<PaymentIcon sx={{ fontSize: 15 }} />}
+                            sx={{
+                              mr: 0.75,
+                              borderRadius: "8px",
+                              textTransform: "none",
+                              fontWeight: 800,
+                              fontSize: "12px",
+                              bgcolor: primaryGreen,
+                              "&:hover": { bgcolor: darkGreen },
+                            }}
+                          >
+                            Pay Now
+                          </Button>
+                        )}
                         <Tooltip title="View details">
                           <IconButton size="small" onClick={() => setViewTarget(card)} aria-label="View card">
                             <VisibilityIcon fontSize="small" sx={{ color: "#0284C7" }} />
@@ -781,44 +920,103 @@ export default function RetailerCreditCardManagementPage() {
         )}
       </Paper>
 
-      {/* View Card Dialog */}
+      {/* View Card Dialog — Realistic Virtual Credit Card + Billing Timeline */}
       <Dialog open={Boolean(viewTarget)} onClose={() => setViewTarget(null)} maxWidth="sm" fullWidth>
-        <DialogTitle sx={{ fontWeight: 800 }}>Credit Card Details</DialogTitle>
+        <DialogTitle sx={{ fontWeight: 800 }}>Credit Card &amp; Billing Overview</DialogTitle>
         <DialogContent dividers>
           {viewTarget && (
-            <Stack spacing={1.5}>
-              <Stack direction="row" justifyContent="space-between">
-                <Typography variant="body2" color="text.secondary">Cardholder Name</Typography>
-                <Typography variant="body2" fontWeight={700}>{viewTarget.card_name}</Typography>
-              </Stack>
-              <Stack direction="row" justifyContent="space-between">
-                <Typography variant="body2" color="text.secondary">Mobile Number</Typography>
-                <Typography variant="body2" fontWeight={700}>{viewTarget.mobile_no}</Typography>
-              </Stack>
-              <Stack direction="row" justifyContent="space-between">
-                <Typography variant="body2" color="text.secondary">Masked Card Number</Typography>
-                <Typography variant="body2" fontWeight={700} fontFamily="monospace">{viewTarget.masked_card_no}</Typography>
-              </Stack>
-              <Stack direction="row" justifyContent="space-between">
-                <Typography variant="body2" color="text.secondary">Card Type</Typography>
-                <Typography variant="body2" fontWeight={700}>{viewTarget.card_type}</Typography>
-              </Stack>
-              <Stack direction="row" justifyContent="space-between">
-                <Typography variant="body2" color="text.secondary">Bank Name</Typography>
-                <Typography variant="body2" fontWeight={700}>{viewTarget.bank_name}</Typography>
-              </Stack>
-              <Stack direction="row" justifyContent="space-between">
-                <Typography variant="body2" color="text.secondary">Next Bill Generation Date</Typography>
-                <Typography variant="body2" fontWeight={700}>{viewTarget.next_bill_generation_date}</Typography>
-              </Stack>
-              <Stack direction="row" justifyContent="space-between">
-                <Typography variant="body2" color="text.secondary">Next Bill Due Date</Typography>
-                <Typography variant="body2" fontWeight={700}>{viewTarget.next_bill_due_date}</Typography>
-              </Stack>
-              <Stack direction="row" justifyContent="space-between" alignItems="center">
-                <Typography variant="body2" color="text.secondary">Status</Typography>
-                {renderStatusChip(viewTarget)}
-              </Stack>
+            <Stack spacing={2.5}>
+              <Box
+                sx={{
+                  p: 3,
+                  borderRadius: "18px",
+                  background: resolveBankTheme(viewTarget.bank_name, viewTarget.bank_short_code).cardGradient,
+                  color: "#FFFFFF",
+                  boxShadow: "0 14px 30px rgba(15, 23, 42, 0.22)",
+                  position: "relative",
+                  overflow: "hidden",
+                }}
+              >
+                <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2.5 }}>
+                  <Stack direction="row" spacing={1.25} alignItems="center">
+                    <BankLogoBadge bankName={viewTarget.bank_name} shortCode={viewTarget.bank_short_code} size="md" />
+                    <Box>
+                      <Typography variant="subtitle2" sx={{ fontWeight: 800, color: "#FFFFFF" }}>
+                        {viewTarget.bank_name}
+                      </Typography>
+                      <Typography variant="caption" sx={{ color: "rgba(255,255,255,0.75)" }}>
+                        {viewTarget.card_type}
+                      </Typography>
+                    </Box>
+                  </Stack>
+                  {renderStatusChip(viewTarget)}
+                </Stack>
+
+                <Box sx={{ mb: 2 }}>
+                  <svg width="36" height="26" viewBox="0 0 36 26" aria-hidden="true">
+                    <rect x="1" y="1" width="34" height="24" rx="5" fill="#FDE68A" stroke="#F59E0B" strokeWidth="1.5" />
+                    <path d="M12 1 V25 M24 1 V25 M1 13 H35" stroke="#B45309" strokeWidth="1" opacity="0.6" />
+                  </svg>
+                </Box>
+
+                <Typography variant="h6" sx={{ fontFamily: "monospace", fontWeight: 800, letterSpacing: "0.14em", mb: 2.5 }}>
+                  {viewTarget.masked_card_no}
+                </Typography>
+
+                <Stack direction="row" justifyContent="space-between" alignItems="flex-end">
+                  <Box>
+                    <Typography variant="caption" sx={{ color: "rgba(255,255,255,0.7)", display: "block" }}>
+                      CARDHOLDER
+                    </Typography>
+                    <Typography variant="body2" sx={{ fontWeight: 800 }}>
+                      {viewTarget.card_name.toUpperCase()}
+                    </Typography>
+                    <Typography variant="caption" sx={{ color: "rgba(255,255,255,0.8)", fontFamily: "monospace" }}>
+                      +91 {viewTarget.mobile_no}
+                    </Typography>
+                  </Box>
+                  <Box sx={{ bgcolor: "rgba(255,255,255,0.92)", px: 1.2, py: 0.6, borderRadius: "8px", color: "#0F172A" }}>
+                    <CardNetworkBadge cardType={viewTarget.card_type} />
+                  </Box>
+                </Stack>
+              </Box>
+
+              <Grid container spacing={1.5}>
+                <Grid size={{ xs: 6 }}>
+                  <Paper elevation={0} sx={{ p: 1.5, borderRadius: "12px", bgcolor: "#F8FAFC", border: "1px solid #E2E8F0" }}>
+                    <Typography variant="caption" color="text.secondary" fontWeight={700}>Bill Generation Date</Typography>
+                    <Typography variant="body2" fontWeight={800} sx={{ mt: 0.3 }}>
+                      {ordinalDay(viewTarget.bill_gen_day)} monthly ({viewTarget.bill_generation_date})
+                    </Typography>
+                  </Paper>
+                </Grid>
+                <Grid size={{ xs: 6 }}>
+                  <Paper elevation={0} sx={{ p: 1.5, borderRadius: "12px", bgcolor: "#F8FAFC", border: "1px solid #E2E8F0" }}>
+                    <Typography variant="caption" color="text.secondary" fontWeight={700}>Next Bill Generation</Typography>
+                    <Typography variant="body2" fontWeight={800} sx={{ mt: 0.3 }}>
+                      {viewTarget.next_bill_generation_date}
+                    </Typography>
+                  </Paper>
+                </Grid>
+                <Grid size={{ xs: 6 }}>
+                  <Paper elevation={0} sx={{ p: 1.5, borderRadius: "12px", bgcolor: "#F8FAFC", border: "1px solid #E2E8F0" }}>
+                    <Typography variant="caption" color="text.secondary" fontWeight={700}>Bill Due Date</Typography>
+                    <Typography variant="body2" fontWeight={800} sx={{ mt: 0.3 }}>
+                      {ordinalDay(viewTarget.bill_due_day)} monthly ({viewTarget.next_bill_due_date})
+                    </Typography>
+                  </Paper>
+                </Grid>
+                <Grid size={{ xs: 6 }}>
+                  <Paper elevation={0} sx={{ p: 1.5, borderRadius: "12px", bgcolor: softGreenBg, border: `1px solid ${softGreenBorder}` }}>
+                    <Typography variant="caption" color="text.secondary" fontWeight={700}>Cycle Payment</Typography>
+                    <Typography variant="body2" fontWeight={800} color={darkGreen} sx={{ mt: 0.3 }}>
+                      {viewTarget.last_paid_cycle === viewTarget.current_cycle_key
+                        ? `Paid (${viewTarget.current_cycle_key})`
+                        : viewTarget.status_label}
+                    </Typography>
+                  </Paper>
+                </Grid>
+              </Grid>
             </Stack>
           )}
         </DialogContent>
@@ -884,6 +1082,14 @@ export default function RetailerCreditCardManagementPage() {
                 <MenuItem key={d} value={d}>{ordinalDay(d)} of month</MenuItem>
               ))}
             </TextField>
+            <TextField
+              fullWidth
+              type="number"
+              label="Current Bill Amount (₹)"
+              value={editBillAmount}
+              onChange={(e) => setEditBillAmount(e.target.value)}
+              inputProps={{ min: 0, step: "0.01" }}
+            />
           </Stack>
         </DialogContent>
         <DialogActions sx={{ px: 3, pb: 2 }}>

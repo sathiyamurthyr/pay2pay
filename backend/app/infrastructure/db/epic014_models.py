@@ -3,7 +3,7 @@ import uuid
 from datetime import datetime
 from typing import Optional
 from sqlalchemy import (
-    BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, Float, JSON
+    BigInteger, Boolean, DateTime, ForeignKey, Identity, Index, Integer, String, Text, UniqueConstraint, Float, JSON, text
 )
 from sqlalchemy.dialects.postgresql import JSONB as PG_JSONB, UUID
 JSONB = JSON
@@ -15,7 +15,15 @@ from app.domain.entities.base import BaseEntity, EnterpriseBaseMixin
 class BeneficiaryMasterModel(BaseEntity, EnterpriseBaseMixin):
     __tablename__ = "beneficiary_master"
     __table_args__ = (
-        UniqueConstraint("account_number", "ifsc_code", name="uq_bene_master_acc_ifsc"),
+        Index(
+            "uq_bene_master_acc_ifsc",
+            "account_number",
+            "ifsc_code",
+            unique=True,
+            postgresql_where=text(
+                "is_active = true AND is_deleted = false AND COALESCE(status, 'ACTIVE') NOT IN ('INACTIVE', 'SOFT_DELETED', 'DELETED', 'MERGED')"
+            ),
+        ),
         {"extend_existing": True},
     )
 
@@ -165,6 +173,59 @@ class CashfreeApiLogModel(BaseEntity, EnterpriseBaseMixin):
     utr: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     name_at_bank: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
     account_status: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+
+
+class BankVerificationModel(BaseEntity, EnterpriseBaseMixin):
+    """Persistent audit & state-machine history for Cashfree BAV V2 Penny-less verification."""
+    __tablename__ = "bank_verification"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "idempotency_key", name="uq_bank_verif_tenant_idem"),
+        {"extend_existing": True},
+    )
+
+    bank_verification_ref_id: Mapped[Optional[int]] = mapped_column(
+        BigInteger, Identity(always=False), nullable=True, unique=True, index=True
+    )
+    ref_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True, index=True)
+    verification_id: Mapped[str] = mapped_column(String(80), nullable=False, unique=True, index=True)
+    idempotency_key: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
+    beneficiary_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True, index=True)
+    company_ref_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True, index=True)
+    provider: Mapped[str] = mapped_column(String(40), nullable=False, default="CASHFREE_BAV_V2_PENNYLESS")
+    provider_ref_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True, index=True)
+    account_number_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    account_number_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    account_number_masked: Mapped[str] = mapped_column(String(32), nullable=False)
+    ifsc_code: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    expected_name: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+    bank_returned_name: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+    account_existence_status: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    verification_status: Mapped[str] = mapped_column(String(30), nullable=False, default="INITIATED", index=True)
+    name_match_result: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    name_match_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    provider_error_code: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
+    provider_message: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    verified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    response_summary_json: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+
+
+class BankVerificationWebhookInboxModel(BaseEntity, EnterpriseBaseMixin):
+    """Durable idempotent inbox for signed Cashfree Secure ID BAV V2 webhook events."""
+    __tablename__ = "bank_verification_webhook_inbox"
+    __table_args__ = {"extend_existing": True}
+
+    bank_verification_webhook_inbox_ref_id: Mapped[Optional[int]] = mapped_column(
+        BigInteger, Identity(always=False), nullable=True, unique=True, index=True
+    )
+    ref_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True, index=True)
+    event_key: Mapped[str] = mapped_column(String(160), nullable=False, unique=True, index=True)
+    event_type: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
+    provider_ref_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True, index=True)
+    verification_id: Mapped[Optional[str]] = mapped_column(String(80), nullable=True, index=True)
+    signature_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    processing_status: Mapped[str] = mapped_column(String(30), nullable=False, default="RECEIVED")
+    payload_masked: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+    processed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 from sqlalchemy import event

@@ -1177,5 +1177,101 @@ Thank you,
             failure_reason
         )
 
+    def send_customer_registration_email_sync(
+        self,
+        recipient_email: str,
+        customer_name: str,
+        masked_mobile: str,
+        customer_number: str,
+        company_name: str = "Near4You",
+        company_logo_url: str = "https://login.near4you.store/branding/logo.svg",
+        support_email: str = "support@near4you.store",
+        support_phone: str = "",
+        primary_color: str = "#A20A3A",
+    ) -> Dict[str, Any]:
+        """Send non-blocking registration confirmation email from no-reply@sathus.in."""
+        if not recipient_email or "@" not in recipient_email:
+            return {"status": "SKIPPED", "delivered": False, "detail": "No valid recipient email."}
+
+        smtp_server = self.smtp_server if self.smtp_server is not None else getattr(settings, "SMTP_SERVER", "smtp.gmail.com")
+        smtp_port = self.smtp_port if self.smtp_port is not None else getattr(settings, "SMTP_PORT", 587)
+        smtp_username = self.smtp_username if self.smtp_username is not None else getattr(settings, "SMTP_USERNAME", "")
+        smtp_password = (self.smtp_password if self.smtp_password is not None else getattr(settings, "SMTP_PASSWORD", "")).strip()
+        sender_email = "no-reply@sathus.in"
+        brand_label = company_name or "Near4You"
+
+        msg = MIMEMultipart("alternative")
+        msg["Subject"] = f"Welcome to {brand_label} – Customer Registration Successful"
+        msg["From"] = f"{brand_label} <{sender_email}>"
+        msg["To"] = recipient_email
+
+        support_line = f"{support_email}" + (f" | {support_phone}" if support_phone else "")
+        plain_text = (
+            f"Welcome to {brand_label}!\n\n"
+            f"Dear {customer_name},\n\n"
+            f"Your customer registration is complete.\n"
+            f"Customer ID: {customer_number}\n"
+            f"Registered Mobile: {masked_mobile}\n"
+            f"Registered Email: {recipient_email}\n\n"
+            f"Support: {support_line}\n"
+        )
+        html_body = f"""
+        <html><body style="font-family: 'Plus Jakarta Sans', Arial, sans-serif; background:#FAF8F9; padding:24px; color:#292329;">
+          <div style="max-width:560px; margin:0 auto; background:#FFFFFF; border:1px solid #E8E2E5; border-radius:14px; overflow:hidden;">
+            <div style="background:{primary_color}; padding:20px 24px; color:#FFFFFF; display:flex; align-items:center;">
+              <img src="{company_logo_url}" alt="{brand_label}" style="height:32px; margin-right:12px; background:#FFFFFF; border-radius:6px; padding:3px;" />
+              <div>
+                <div style="font-size:18px; font-weight:800;">{brand_label}</div>
+                <div style="font-size:12px; opacity:0.9;">Customer Registration Confirmation</div>
+              </div>
+            </div>
+            <div style="padding:24px;">
+              <p style="margin:0 0 12px; font-size:15px;">Dear <strong>{customer_name}</strong>,</p>
+              <p style="margin:0 0 18px; font-size:14px; color:#475569;">Your customer profile has been verified and registered successfully.</p>
+              <table style="width:100%; border-collapse:collapse; font-size:13px; background:#FAF8F9; border:1px solid #E8E2E5; border-radius:8px;">
+                <tr><td style="padding:10px 14px; color:#64748B;">Customer Reference</td><td style="padding:10px 14px; font-weight:700;">{customer_number}</td></tr>
+                <tr><td style="padding:10px 14px; color:#64748B;">Verified Name</td><td style="padding:10px 14px; font-weight:700;">{customer_name}</td></tr>
+                <tr><td style="padding:10px 14px; color:#64748B;">Mobile Number</td><td style="padding:10px 14px; font-weight:700;">{masked_mobile}</td></tr>
+                <tr><td style="padding:10px 14px; color:#64748B;">Email Address</td><td style="padding:10px 14px; font-weight:700;">{recipient_email}</td></tr>
+              </table>
+              <p style="margin:20px 0 0; font-size:12px; color:#64748B;">Need help? Contact {support_line}</p>
+            </div>
+          </div>
+        </body></html>
+        """
+        msg.attach(MIMEText(plain_text, "plain"))
+        msg.attach(MIMEText(html_body, "html"))
+
+        if not smtp_username or not smtp_password:
+            logger.info(f"[EMAIL SIMULATED] Registration confirmation for {customer_number} ({recipient_email})")
+            return {"status": "SIMULATED", "delivered": False, "recipient": recipient_email}
+
+        try:
+            with smtplib.SMTP(smtp_server, int(smtp_port), timeout=10.0) as server:
+                server.ehlo()
+                server.starttls()
+                server.ehlo()
+                server.login(smtp_username, smtp_password)
+                server.send_message(msg)
+            return {"status": "SENT", "delivered": True, "recipient": recipient_email, "provider": "SMTP_587"}
+        except Exception as ex587:
+            try:
+                with smtplib.SMTP_SSL(smtp_server, 465, timeout=10.0) as ssl_server:
+                    ssl_server.ehlo()
+                    ssl_server.login(smtp_username, smtp_password)
+                    ssl_server.send_message(msg)
+                return {"status": "SENT", "delivered": True, "recipient": recipient_email, "provider": "SMTP_465"}
+            except Exception as ex465:
+                logger.warning(f"[REGISTRATION EMAIL FAILED] {customer_number}: {ex587} / {ex465}")
+                return {"status": "FAILED", "delivered": False, "detail": str(ex465)}
+
+    async def send_customer_registration_email(self, **kwargs) -> Dict[str, Any]:
+        """Async wrapper for registration confirmation email."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = asyncio.get_event_loop()
+        return await loop.run_in_executor(None, lambda: self.send_customer_registration_email_sync(**kwargs))
+
 email_service = EmailService()
 

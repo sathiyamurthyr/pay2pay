@@ -97,18 +97,27 @@ export function CustomerResultCard({ customer, onChangeCustomer, returnTo }: Cus
                 size="small"
                 sx={{ height: 22, fontSize: "11px", fontWeight: 700, bgcolor: "#eaf6ef", color: "#1e8e5a" }}
               />
-              {/* Dynamic Aadhaar status chip */}
-              {aadhaarVerified ? (
+              {/* Dynamic Identity Verification Status Chip */}
+              {(customer as any).pan_verified === true ||
+              (String((customer as any).verification_method || "").toUpperCase() === "PAN" &&
+                String((customer as any).kyc_verification_status || "").toUpperCase() === "VERIFIED") ? (
+                <Chip
+                  icon={<CheckCircleIcon sx={{ fontSize: "13px !important", color: "#1e8e5a !important" }} />}
+                  label="✓ PAN Verified"
+                  size="small"
+                  sx={{ height: 22, fontSize: "11px", fontWeight: 700, bgcolor: "#eaf6ef", color: "#1e8e5a" }}
+                />
+              ) : aadhaarVerified ? (
                 <Chip
                   icon={<FingerprintIcon sx={{ fontSize: "13px !important", color: "#1e8e5a !important" }} />}
-                  label="Aadhaar Verified"
+                  label="✓ Aadhaar Verified"
                   size="small"
                   sx={{ height: 22, fontSize: "11px", fontWeight: 700, bgcolor: "#eaf6ef", color: "#1e8e5a" }}
                 />
               ) : (
                 <Chip
                   icon={<WarningAmberIcon sx={{ fontSize: "13px !important", color: "#92400e !important" }} />}
-                  label="Aadhaar Pending"
+                  label="KYC Pending"
                   size="small"
                   sx={{ height: 22, fontSize: "11px", fontWeight: 700, bgcolor: "#fef3c7", color: "#92400e" }}
                 />

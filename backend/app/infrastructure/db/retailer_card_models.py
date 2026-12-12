@@ -20,6 +20,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    Numeric,
     String,
     Text,
     UniqueConstraint,
@@ -86,10 +87,24 @@ class RetailerCreditCardModel(Base):
     bank_name: Mapped[str] = mapped_column(String(200), nullable=False)
     bank_short_code: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
 
-    # Billing cycle days of month (1..31)
+    # Billing cycle days of month (1..31) & current bill amount
     bill_gen_day: Mapped[int] = mapped_column(Integer, nullable=False)
     bill_due_day: Mapped[int] = mapped_column(Integer, nullable=False)
+    bill_amount: Mapped[float] = mapped_column(Numeric(12, 2), nullable=False, default=0.00)
     last_paid_cycle: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)  # e.g. "2026-11"
+
+    # BBPS Integration & Encrypted Card Reference (never plaintext PAN)
+    biller_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True, index=True)
+    biller_ref_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    vendor_ref_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    category_ref_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    service_ref_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    encrypted_card_ref: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    latest_bill_number: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    latest_bill_date: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    latest_due_date: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    min_amount_due: Mapped[Optional[float]] = mapped_column(Numeric(12, 2), nullable=True, default=0.00)
+    last_fetched_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="ACTIVE")
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, index=True)

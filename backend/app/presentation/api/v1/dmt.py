@@ -1,10 +1,10 @@
 """EPIC-024 — Domestic Money Transfer (DMT) Transaction Engine — API Router"""
 import uuid
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.application.dependencies import get_db, get_current_user
+from app.application.dependencies import get_db, get_current_user, get_current_token_payload
 from app.infrastructure.db.models import AdminUserModel
 from app.application.dtos import APIResponse
 from app.application.dmt_service import DmtService
@@ -45,11 +45,55 @@ async def calculate_charges(
 @router.post("/transfers", response_model=APIResponse, status_code=201)
 async def create_transfer(
     req: DmtTransferCreateRequest,
+    request: Request,
+    x_tx_pin: Optional[str] = Header(None, alias="X-Tx-Pin"),
+    x_tx_auth_ref: Optional[str] = Header(None, alias="X-Tx-Auth-Ref"),
+    x_idempotency_key: Optional[str] = Header(None, alias="X-Idempotency-Key"),
+    x_device_id: Optional[str] = Header(None, alias="X-Device-Id"),
+    payload: dict = Depends(get_current_token_payload),
     db: AsyncSession = Depends(get_db),
     current_user: AdminUserModel = Depends(get_current_user)
 ):
-    """Initiate and process a Domestic Money Transfer (IMPS/NEFT/RTGS)."""
+    """Initiate and process a Domestic Money Transfer (IMPS/NEFT/RTGS) through the Transaction Security Gateway."""
+    from app.application.menu_favorite_service import MenuFavoriteService
+    from app.application.transaction_security_service import (
+        TransactionSecurityException,
+        TransactionSecurityService,
+    )
+
+    identity = await MenuFavoriteService.resolve_authenticated_identity(
+        db=db, request=request, token_payload=payload, current_user=current_user
+    )
+    uid = identity.user_ref_id if identity.is_admin else (identity.retailer_ref_id or identity.user_ref_id)
+    try:
+        auth_rec = await TransactionSecurityService.authorize_transaction(
+            db,
+            cmp_ref_id=int(identity.company_ref_id),
+            user_ref_id=int(uid),
+            actor_email=identity.actor_email,
+            actor_role="ADMIN" if identity.is_admin else "RETAILER",
+            is_admin=bool(identity.is_admin),
+            channel="DMT",
+            amount=float(getattr(req, "amount", 0.0)),
+            currency="INR",
+            beneficiary_ref=str(getattr(req, "beneficiary_id", "")),
+            destination_account=str(getattr(req, "beneficiary_id", "")),
+            tx_pin=x_tx_pin or getattr(req, "mpin", None) or getattr(req, "tx_pin", None),
+            tx_auth_ref=x_tx_auth_ref,
+            idempotency_key=x_idempotency_key or getattr(req, "idempotency_key", None),
+            device_id=x_device_id,
+            session_id=payload.get("sid") or payload.get("jti"),
+            ip_address=request.client.host if request.client else None,
+            actor_sub=str(payload.get("sub") or ""),
+        )
+    except TransactionSecurityException as tse:
+        raise HTTPException(
+            status_code=tse.status_code,
+            detail={"code": tse.code, "message": tse.message, **tse.details},
+        )
     txn = await DmtService.create_transfer(db, req)
+    auth_rec.status = "EXECUTED"
+    await db.commit()
     return APIResponse(message="Transfer processed successfully", data=txn.model_dump(mode="json"))
 
 
