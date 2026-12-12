@@ -3498,8 +3498,15 @@ class MobileRechargeService:
 
                 if debit_d <= Decimal("0.00"):
                     continue
-                if principal_d <= Decimal("0.00"):
-                    principal_d = _d2(getattr(row_obj, "recharge_amount", 0))
+                stored_principal_d = _d2(getattr(row_obj, "recharge_amount", 0))
+                stored_fee_d = _d2(getattr(row_obj, "service_fee", 0))
+                if principal_d <= Decimal("0.00") or (
+                    fee_d == Decimal("0.00")
+                    and stored_fee_d > Decimal("0.00")
+                    and stored_principal_d > Decimal("0.00")
+                    and principal_d > stored_principal_d
+                ):
+                    principal_d = stored_principal_d
                 status_up = str(getattr(row_obj, "status", "") or "").upper()
                 net_debit_d = (
                     _d2(getattr(row_obj, "total_debit_amount", 0))
