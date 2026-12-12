@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Link from "next/link";
 import {
   Box,
@@ -59,6 +59,7 @@ import OpenInNewIcon from "@mui/icons-material/OpenInNew";
 
 import { useCompanyBranding } from "@/hooks/useCompanyBranding";
 import { useRetailerStore } from "@/stores/use-retailer-store";
+import apiClient from "@/lib/api";
 
 export const formatToIstYmd = (dateObj: Date = new Date()): string => {
   return new Intl.DateTimeFormat("en-CA", {
@@ -346,6 +347,9 @@ export const RetailerTransactionReport: React.FC = () => {
   const [snackbarOpen, setSnackbarOpen] = useState<boolean>(false);
   const [snackbarMsg, setSnackbarMsg] = useState<string>("");
 
+  const fetchAbortRef = useRef<AbortController | null>(null);
+  const detailAbortRef = useRef<AbortController | null>(null);
+
   const showToast = (msg: string) => {
     setSnackbarMsg(msg);
     setSnackbarOpen(true);
@@ -359,115 +363,123 @@ export const RetailerTransactionReport: React.FC = () => {
   };
 
   // Fetch Report Data directly from live Backend API
-  const fetchData = useCallback(async () => {
+  const fetchData = useCallback(async (overrideDates?: { from?: string; to?: string }) => {
+    fetchAbortRef.current?.abort();
+    const controller = new AbortController();
+    fetchAbortRef.current = controller;
+
     setIsLoading(true);
     try {
-      const q = new URLSearchParams({
-        page: (page + 1).toString(),
-        limit: rowsPerPage.toString(),
+      const effFrom = overrideDates?.from !== undefined ? overrideDates.from : fromDate;
+      const effTo = overrideDates?.to !== undefined ? overrideDates.to : toDate;
+      const params: Record<string, string | number> = {
+        page: page + 1,
+        limit: rowsPerPage,
+      };
+
+      if (effFrom) params.from_date = effFrom;
+      if (effTo) params.to_date = effTo;
+      if (globalSearch.trim()) params.search = globalSearch.trim();
+      if (serviceFilter !== "ALL") params.service = serviceFilter;
+      if (statusFilter !== "ALL") params.status = statusFilter;
+      if (creditDebitFilter !== "ALL") params.entry_type = creditDebitFilter;
+
+      const res = await apiClient.get("/transactions/report", {
+        params,
+        headers: {
+          "Cache-Control": "no-cache, no-store, must-revalidate",
+          Pragma: "no-cache",
+        },
+        signal: controller.signal,
       });
 
-      if (fromDate) q.append("from_date", fromDate);
-      if (toDate) q.append("to_date", toDate);
-      if (globalSearch.trim()) q.append("search", globalSearch.trim());
-      if (serviceFilter !== "ALL") q.append("service", serviceFilter);
-      if (statusFilter !== "ALL") q.append("status", statusFilter);
-      if (creditDebitFilter !== "ALL") q.append("entry_type", creditDebitFilter);
+      if (controller.signal.aborted) return;
 
-      const token = typeof window !== "undefined" ? (
-        document.cookie.split("; ").find(r => 
-          r.startsWith("p2p_access_token=") || 
-          r.startsWith("pay2pay_access_token=") ||
-          r.startsWith("pay2pay_auth_token=") ||
-          r.startsWith("access_token=")
-        )?.split("=")[1] || ""
-      ) : "";
+      const json = res.data || {};
+      const rawItems: TransactionReportItem[] = Array.isArray(json.data)
+        ? json.data
+        : Array.isArray(json.items)
+        ? json.items
+        : Array.isArray(json)
+        ? json
+        : Array.isArray(json.data?.items)
+        ? json.data.items
+        : [];
 
-      const headers: Record<string, string> = {};
-      if (token && token.trim().length > 10) {
-        headers["Authorization"] = `Bearer ${token.trim()}`;
-      }
+      const total = json.pagination?.total_records ?? json.total_records ?? rawItems.length;
 
-      const res = await fetch(`/api/v1/transactions/report?${q.toString()}`, {
-        headers,
-        credentials: "include",
-        cache: "no-store",
-      });
+      setItems(rawItems);
+      setTotalRecords(total);
 
-      if (res.ok) {
-        const json = await res.json();
-        const rawItems: TransactionReportItem[] = Array.isArray(json.data)
-          ? json.data
-          : Array.isArray(json.items)
-          ? json.items
-          : Array.isArray(json)
-          ? json
-          : Array.isArray(json.data?.items)
-          ? json.data.items
-          : [];
-
-        const total = json.pagination?.total_records ?? json.total_records ?? rawItems.length;
-
-        setItems(rawItems);
-        setTotalRecords(total);
-
-        if (json.summary) {
-          setSummary(json.summary);
-        } else {
-          let totVol = 0, totCr = 0, totDr = 0, succCount = 0;
-          rawItems.forEach((r: any) => {
-            const amt = Number(r.amount ?? r.txn_amt ?? 0);
-            const opBal = Number(r.opening_bal ?? r.pre_bal ?? r.previous_balance ?? 0);
-            const clBal = Number(r.closing_bal ?? r.cls_bal ?? r.current_balance ?? 0);
-            const entry = (r.entry || r.entry_type || r.cr_dr || r.type || "").toUpperCase();
-            const isCredit = entry === "CR" || entry === "CREDIT" || (r.cr_amt || r.cr || 0) > 0 || (clBal > opBal && amt > 0);
-            const isSuccess = ["SUCCESS", "COMPLETED", "SETTLED"].includes((r.status || "").toUpperCase());
-            if (isSuccess) {
-              if (isCredit) {
-                totCr += (r.cr_amt || r.cr || amt);
-              } else {
-                totDr += (r.dr_amt || r.dr || amt);
-              }
-              totVol += amt;
-              succCount++;
-            }
-          });
-          const failedCount = rawItems.filter((r: any) => ["FAILED", "REJECTED", "TIMEOUT"].includes((r.status || "").toUpperCase())).length;
-          const pendingCount = rawItems.filter((r: any) => ["PENDING", "PROCESSING", "INITIATED"].includes((r.status || "").toUpperCase())).length;
-          const reversedCount = rawItems.filter((r: any) => ["REVERSED", "REFUNDED"].includes((r.status || "").toUpperCase())).length;
-          setSummary({
-            total_transactions: total,
-            total_volume: totVol,
-            total_credit: totCr,
-            total_debit: totDr,
-            successful_transactions: succCount,
-            pending_transactions: pendingCount,
-            failed_transactions: failedCount,
-            reversed_transactions: reversedCount,
-            success_rate: total > 0 ? Math.round((succCount / total) * 100) : 0,
-          });
-        }
-        setLastUpdatedTime(new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }));
+      if (json.summary) {
+        setSummary(json.summary);
       } else {
-        const errJson = await res.json().catch(() => null);
-        const errMsg = errJson?.detail?.message || errJson?.message || "Failed to load transactions for selected date range";
-        showToast(errMsg);
-        setItems([]);
-        setTotalRecords(0);
+        let totVol = 0, totCr = 0, totDr = 0, succCount = 0;
+        rawItems.forEach((r: TransactionReportItem) => {
+          const amt = Number(r.amount ?? r.txn_amt ?? 0);
+          const opBal = Number(r.opening_bal ?? r.pre_bal ?? r.previous_balance ?? 0);
+          const clBal = Number(r.closing_bal ?? r.cls_bal ?? r.current_balance ?? 0);
+          const entry = (r.entry || r.entry_type || r.cr_dr || r.type || "").toUpperCase();
+          const isCredit = entry === "CR" || entry === "CREDIT" || (r.cr_amt || r.cr || 0) > 0 || (clBal > opBal && amt > 0);
+          const isSuccess = ["SUCCESS", "COMPLETED", "SETTLED"].includes((r.status || "").toUpperCase());
+          if (isSuccess) {
+            if (isCredit) {
+              totCr += (r.cr_amt || r.cr || amt);
+            } else {
+              totDr += (r.dr_amt || r.dr || amt);
+            }
+            totVol += amt;
+            succCount++;
+          }
+        });
+        const failedCount = rawItems.filter((r: TransactionReportItem) => ["FAILED", "REJECTED", "TIMEOUT"].includes((r.status || "").toUpperCase())).length;
+        const pendingCount = rawItems.filter((r: TransactionReportItem) => ["PENDING", "PROCESSING", "INITIATED"].includes((r.status || "").toUpperCase())).length;
+        const reversedCount = rawItems.filter((r: TransactionReportItem) => ["REVERSED", "REFUNDED"].includes((r.status || "").toUpperCase())).length;
+        setSummary({
+          total_transactions: total,
+          total_volume: totVol,
+          total_credit: totCr,
+          total_debit: totDr,
+          successful_transactions: succCount,
+          pending_transactions: pendingCount,
+          failed_transactions: failedCount,
+          reversed_transactions: reversedCount,
+        });
       }
-    } catch (err) {
+      setLastUpdatedTime(new Date().toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" }));
+    } catch (err: unknown) {
+      const errObj = err as { name?: string; message?: string; response?: { data?: { detail?: { message?: string }; message?: string } } };
+      if (errObj?.name === "CanceledError" || errObj?.name === "AbortError") return;
+      const errMsg =
+        errObj?.response?.data?.detail?.message ||
+        errObj?.response?.data?.message ||
+        errObj?.message ||
+        "Failed to load transactions for selected date range";
+      showToast(errMsg);
       console.error("Failed to fetch transaction report:", err);
       setItems([]);
       setTotalRecords(0);
     } finally {
-      setIsLoading(false);
-      setIsRefreshing(false);
+      if (!controller.signal.aborted) {
+        setIsLoading(false);
+        setIsRefreshing(false);
+      }
     }
   }, [page, rowsPerPage, serviceFilter, statusFilter, creditDebitFilter, fromDate, toDate, globalSearch]);
 
   useEffect(() => {
-    fetchData();
+    const timer = setTimeout(() => {
+      void fetchData();
+    }, 0);
+    return () => clearTimeout(timer);
   }, [fetchData]);
+
+  useEffect(() => {
+    return () => {
+      fetchAbortRef.current?.abort();
+      detailAbortRef.current?.abort();
+    };
+  }, []);
 
   // Prevent background page scrolling and double scrollbars when drawer is open
   useEffect(() => {
@@ -484,41 +496,38 @@ export const RetailerTransactionReport: React.FC = () => {
   }, [drawerOpen]);
 
   const openDetailsDrawer = useCallback(async (item: TransactionReportItem) => {
+    detailAbortRef.current?.abort();
+    const controller = new AbortController();
+    detailAbortRef.current = controller;
+
     setSelectedTxn(item);
     setTxnDetails(null);
     setDrawerOpen(true);
     setIsLoadingDetails(true);
 
     try {
-      const token = typeof window !== "undefined" ? (
-        document.cookie.split("; ").find(r => 
-          r.startsWith("p2p_access_token=") || 
-          r.startsWith("pay2pay_access_token=") ||
-          r.startsWith("pay2pay_auth_token=") ||
-          r.startsWith("access_token=")
-        )?.split("=")[1] || ""
-      ) : "";
-
-      const headers: Record<string, string> = {};
-      if (token && token.trim().length > 10) {
-        headers["Authorization"] = `Bearer ${token.trim()}`;
-      }
-
-      const res = await fetch(`/api/v1/transactions/${encodeURIComponent(item.txn_id)}`, {
-        headers,
-        credentials: "include",
+      const res = await apiClient.get(`/transactions/${encodeURIComponent(item.txn_id)}`, {
+        headers: {
+          "Cache-Control": "no-cache, no-store, must-revalidate",
+          Pragma: "no-cache",
+        },
+        signal: controller.signal,
       });
 
-      if (res.ok) {
-        const json = await res.json();
-        if (json.success && json.data) {
-          setTxnDetails(json.data);
-        }
+      if (controller.signal.aborted) return;
+      const json = res.data;
+      if (json?.success && json?.data) {
+        setTxnDetails(json.data);
       }
-    } catch (e) {
-      console.warn("Could not fetch full transaction details:", e);
+    } catch (e: unknown) {
+      const errObj = e as { name?: string };
+      if (errObj?.name !== "CanceledError" && errObj?.name !== "AbortError") {
+        console.warn("Could not fetch full transaction details:", e);
+      }
     } finally {
-      setIsLoadingDetails(false);
+      if (!controller.signal.aborted) {
+        setIsLoadingDetails(false);
+      }
     }
   }, []);
 
@@ -1804,7 +1813,16 @@ export const RetailerTransactionReport: React.FC = () => {
               <IconButton
                 onClick={() => {
                   setIsRefreshing(true);
-                  fetchData();
+                  if (activePreset === "TODAY") {
+                    const todayNow = formatToIstYmd();
+                    setFromDate(todayNow);
+                    setToDate(todayNow);
+                    setCustomFrom(todayNow);
+                    setCustomTo(todayNow);
+                    void fetchData({ from: todayNow, to: todayNow });
+                  } else {
+                    void fetchData();
+                  }
                 }}
                 disabled={isLoading || isRefreshing}
                 sx={{
