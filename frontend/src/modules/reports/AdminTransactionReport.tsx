@@ -35,12 +35,8 @@ import {
 } from "@mui/material";
 
 // Icons
-import SearchIcon from "@mui/icons-material/Search";
-import FileDownloadIcon from "@mui/icons-material/FileDownload";
-import RefreshIcon from "@mui/icons-material/Refresh";
 import CloseIcon from "@mui/icons-material/Close";
 import ReceiptIcon from "@mui/icons-material/Receipt";
-import ClearIcon from "@mui/icons-material/Clear";
 import VisibilityIcon from "@mui/icons-material/Visibility";
 import ContentCopyIcon from "@mui/icons-material/ContentCopy";
 import CheckCircleIcon from "@mui/icons-material/CheckCircle";
@@ -48,16 +44,24 @@ import CancelIcon from "@mui/icons-material/Cancel";
 import AccessTimeIcon from "@mui/icons-material/AccessTime";
 import ArrowDownwardIcon from "@mui/icons-material/ArrowDownward";
 import ArrowUpwardIcon from "@mui/icons-material/ArrowUpward";
-import FilterListIcon from "@mui/icons-material/FilterList";
 import SwapHorizIcon from "@mui/icons-material/SwapHoriz";
 import LayersIcon from "@mui/icons-material/Layers";
 import CheckIcon from "@mui/icons-material/Check";
 import ErrorOutlinedIcon from "@mui/icons-material/ErrorOutlined";
 import ReplayIcon from "@mui/icons-material/Replay";
-import CalendarMonthIcon from "@mui/icons-material/CalendarMonth";
 import AssessmentIcon from "@mui/icons-material/Assessment";
+import TableChartIcon from "@mui/icons-material/TableChart";
+import PrintIcon from "@mui/icons-material/Print";
 
 import { useCompanyBranding } from "@/hooks/useCompanyBranding";
+import {
+  GlobalAdminReportHeader,
+  computePresetDateRange,
+  formatToIstYmd,
+  type ReportDatePresetKey,
+  type ReportTableDensity,
+  type ReportToggleableColumn,
+} from "@/components/reports/GlobalAdminReportHeader";
 import {
   AdminTransactionReportAPI,
   AdminTransactionItem,
@@ -78,6 +82,24 @@ const formatINR = (val: number | undefined | null): string => {
   }).format(val);
 };
 
+const TXN_REPORT_COLUMNS: ReportToggleableColumn[] = [
+  { id: "date_time", label: "Date / Time" },
+  { id: "txn_id", label: "Txn ID" },
+  { id: "company", label: "Company" },
+  { id: "user_store", label: "User / Store" },
+  { id: "user_type", label: "User Type" },
+  { id: "vendor", label: "Vendor" },
+  { id: "transaction_source", label: "Txn Source" },
+  { id: "service_name", label: "Service" },
+  { id: "entry_type", label: "Type" },
+  { id: "cr", label: "CR (₹)" },
+  { id: "dr", label: "DR (₹)" },
+  { id: "opening_balance", label: "Opening Bal (₹)" },
+  { id: "closing_balance", label: "Closing Bal (₹)" },
+  { id: "status", label: "Status" },
+  { id: "service_reference", label: "Service Ref" },
+];
+
 export default function AdminTransactionReport() {
   const branding = useCompanyBranding();
   const brandPrimary =
@@ -87,6 +109,7 @@ export default function AdminTransactionReport() {
       : branding?.company_code === "PAY2PAY"
       ? "#2563EB"
       : "#0F3B7D");
+  const brandSecondary = branding?.secondary_colour || "#EA580C";
 
   // Data States
   const [items, setItems] = useState<AdminTransactionItem[]>([]);
@@ -111,6 +134,9 @@ export default function AdminTransactionReport() {
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
   const [fromDate, setFromDate] = useState<string>("");
   const [toDate, setToDate] = useState<string>("");
+  const [datePreset, setDatePreset] = useState<ReportDatePresetKey>("ALL");
+  const [customFrom, setCustomFrom] = useState<string>("");
+  const [customTo, setCustomTo] = useState<string>("");
   const [minAmount, setMinAmount] = useState<string>("");
   const [maxAmount, setMaxAmount] = useState<string>("");
   const [search, setSearch] = useState<string>("");
@@ -128,6 +154,10 @@ export default function AdminTransactionReport() {
   const [summaryLoading, setSummaryLoading] = useState<boolean>(true);
   const [exporting, setExporting] = useState<boolean>(false);
   const [showAdvancedFilters, setShowAdvancedFilters] = useState<boolean>(false);
+  const [density, setDensity] = useState<ReportTableDensity>("medium");
+  const [hiddenColumns, setHiddenColumns] = useState<Set<string>>(() => new Set());
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [lastUpdatedTime, setLastUpdatedTime] = useState<string>("Just now");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<{ open: boolean; message: string; severity: "success" | "error" | "info" }>({
     open: false,
@@ -219,6 +249,15 @@ export default function AdminTransactionReport() {
       if (res.success && res.data) {
         setItems(res.data.items || []);
         setTotalRecords(res.data.pagination?.total || 0);
+        setLastUpdatedTime(
+          new Date().toLocaleTimeString("en-IN", {
+            timeZone: "Asia/Kolkata",
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+            hour12: true,
+          })
+        );
       }
     } catch (err: any) {
       console.error("Error fetching transactions", err);
@@ -334,39 +373,96 @@ export default function AdminTransactionReport() {
     setTransactionSource("ALL");
     setTransactionType("ALL");
     setStatusFilter("ALL");
+    setDatePreset("ALL");
     setFromDate("");
     setToDate("");
+    setCustomFrom("");
+    setCustomTo("");
     setMinAmount("");
     setMaxAmount("");
     setSearch("");
+    setDebouncedSearch("");
     setPage(0);
   };
 
-  // Date Presets
-  const applyDatePreset = (preset: "today" | "yesterday" | "week" | "month") => {
-    const now = new Date();
-    let from = new Date();
-    let to = new Date();
+  // Date Presets (Global Header Sections)
+  const handleDatePresetSelect = (preset: ReportDatePresetKey) => {
+    const { from, to } = computePresetDateRange(preset);
+    setDatePreset(preset);
+    setFromDate(from);
+    setToDate(to);
+    setCustomFrom(from);
+    setCustomTo(to);
+    setPage(0);
+  };
 
-    if (preset === "today") {
-      from = now;
-      to = now;
-    } else if (preset === "yesterday") {
-      from.setDate(now.getDate() - 1);
-      to.setDate(now.getDate() - 1);
-    } else if (preset === "week") {
-      from.setDate(now.getDate() - 7);
-      to = now;
-    } else if (preset === "month") {
-      from.setDate(now.getDate() - 30);
-      to = now;
+  const handleApplyCustomDates = () => {
+    let f = customFrom?.trim() || "";
+    let t = customTo?.trim() || "";
+    const today = formatToIstYmd();
+
+    if (!f && !t) {
+      handleDatePresetSelect("ALL");
+      return;
     }
-
-    const formatDateStr = (d: Date) => d.toISOString().split("T")[0];
-    setFromDate(formatDateStr(from));
-    setToDate(formatDateStr(to));
+    if (!f && t) {
+      f = t;
+      setCustomFrom(t);
+    } else if (f && !t) {
+      t = today;
+      setCustomTo(today);
+    }
+    if (f > t) {
+      setToastMsg({
+        open: true,
+        message: "From Date cannot be later than To Date.",
+        severity: "error",
+      });
+      return;
+    }
+    setFromDate(f);
+    setToDate(t);
+    setDatePreset("CUSTOM");
     setPage(0);
   };
+
+  const handleApplyFilters = () => {
+    setDebouncedSearch(search);
+    setPage(0);
+    if (debouncedSearch === search && page === 0) {
+      void fetchData();
+      void fetchSummary();
+    }
+  };
+
+  const toggleColumn = (colId: string) => {
+    setHiddenColumns((prev) => {
+      const next = new Set(prev);
+      if (next.has(colId)) next.delete(colId);
+      else next.add(colId);
+      return next;
+    });
+  };
+
+  const toggleFullscreen = () => {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen().catch(() => {});
+      setIsFullscreen(true);
+    } else {
+      document.exitFullscreen().catch(() => {});
+      setIsFullscreen(false);
+    }
+  };
+
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => document.removeEventListener("fullscreenchange", onFsChange);
+  }, []);
+
+  const visibleColSpan = 1 + TXN_REPORT_COLUMNS.filter((c) => !hiddenColumns.has(c.id)).length;
+  const rowDensityPadding = density === "compact" ? 0.7 : density === "comfortable" ? 1.8 : 1.2;
+  const rowDensityHeight = density === "compact" ? 40 : density === "comfortable" ? 58 : 50;
 
   // Active filters count
   const activeFiltersCount = useMemo(() => {
@@ -485,381 +581,286 @@ export default function AdminTransactionReport() {
       }}
     >
       {/* ─────────────────────────────────────────────────────────────
-          1. HEADER SECTION
+          GLOBAL ADMIN REPORT HEADER (TITLE, KPIs, DATE RANGE, FILTERS, TOOLBAR)
       ───────────────────────────────────────────────────────────── */}
-      <Box sx={{ mb: 2.5 }}>
-        <Stack
-          direction={{ xs: "column", sm: "row" }}
-          justifyContent="space-between"
-          alignItems={{ xs: "flex-start", sm: "center" }}
-          spacing={2}
-        >
-          <Box>
-            <Stack direction="row" alignItems="center" spacing={1.5}>
-              <Box
+      <GlobalAdminReportHeader
+        title="Enterprise Transaction Report"
+        subtitle="Centralized Single-Source-of-Truth Financial Ledger across Companies, User Types, Vendors & Services"
+        icon={<ReceiptIcon sx={{ fontSize: 22 }} />}
+        brandPrimary={brandPrimary}
+        brandSecondary={brandSecondary}
+        lastUpdatedTime={lastUpdatedTime}
+        summaryCards={
+          <Grid container spacing={2} sx={{ mb: 2.5 }}>
+            {/* Card 1: Total Volume & Count */}
+            <Grid item xs={12} sm={6} lg={3}>
+              <Paper
+                elevation={0}
                 sx={{
-                  width: 40,
-                  height: 40,
-                  borderRadius: "12px",
-                  background:
-                    "linear-gradient(135deg, rgba(5, 150, 105, 0.15) 0%, rgba(4, 120, 87, 0.25) 100%)",
-                  border: "1px solid rgba(5, 150, 105, 0.3)",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  color: "#059669",
-                  flexShrink: 0,
+                  p: 2,
+                  borderRadius: "14px",
+                  bgcolor: "#FFFFFF",
+                  border: "1px solid #E5E7EB",
+                  boxShadow: "0 2px 10px rgba(0,0,0,0.03)",
+                  transition: "all 0.2s ease-in-out",
+                  "&:hover": { transform: "translateY(-2px)", borderColor: "#059669" },
                 }}
               >
-                <ReceiptIcon sx={{ fontSize: 22 }} />
-              </Box>
-              <Box>
-                <Typography
-                  variant="h5"
-                  sx={{ fontWeight: 900, color: "#111827", letterSpacing: "-0.5px" }}
-                >
-                  Enterprise Transaction Report
+                <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1 }}>
+                  <Typography
+                    sx={{
+                      color: "#059669",
+                      fontWeight: 800,
+                      fontSize: "11px",
+                      textTransform: "uppercase",
+                      letterSpacing: "0.8px",
+                    }}
+                  >
+                    Total Transactions
+                  </Typography>
+                  <Box
+                    sx={{
+                      width: 28,
+                      height: 28,
+                      borderRadius: "8px",
+                      bgcolor: "rgba(5, 150, 105, 0.1)",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      color: "#059669",
+                    }}
+                  >
+                    <LayersIcon sx={{ fontSize: 16 }} />
+                  </Box>
+                </Stack>
+                {summaryLoading ? (
+                  <Skeleton variant="text" width="65%" height={36} />
+                ) : (
+                  <Typography
+                    sx={{
+                      fontWeight: 900,
+                      fontSize: { xs: "20px", md: "24px" },
+                      lineHeight: 1.1,
+                      color: "#111827",
+                      mb: 0.4,
+                    }}
+                  >
+                    {(summary?.total_count || 0).toLocaleString()}
+                  </Typography>
+                )}
+                <Typography sx={{ color: "#6B7280", fontSize: "11.5px", fontWeight: 600 }}>
+                  Vol: <strong style={{ color: "#111827" }}>{formatINR(summary?.total_amount)}</strong>
                 </Typography>
-                <Typography variant="caption" sx={{ color: "#6B7280", fontWeight: 600 }}>
-                  Centralized Single-Source-of-Truth Financial Ledger across Companies, User Types, Vendors & Services
+              </Paper>
+            </Grid>
+
+            {/* Card 2: Total Credit (CR) */}
+            <Grid item xs={12} sm={6} lg={3}>
+              <Paper
+                elevation={0}
+                sx={{
+                  p: 2,
+                  borderRadius: "14px",
+                  bgcolor: "#FFFFFF",
+                  border: "1px solid #E5E7EB",
+                  borderLeft: "4px solid #10B981",
+                  boxShadow: "0 2px 10px rgba(0,0,0,0.03)",
+                  transition: "all 0.2s ease-in-out",
+                  "&:hover": { transform: "translateY(-2px)" },
+                }}
+              >
+                <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1 }}>
+                  <Typography
+                    sx={{
+                      color: "#10B981",
+                      fontWeight: 800,
+                      fontSize: "11px",
+                      textTransform: "uppercase",
+                      letterSpacing: "0.8px",
+                    }}
+                  >
+                    Total Credit (CR)
+                  </Typography>
+                  <Box
+                    sx={{
+                      width: 28,
+                      height: 28,
+                      borderRadius: "8px",
+                      bgcolor: "rgba(16, 185, 129, 0.1)",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      color: "#10B981",
+                    }}
+                  >
+                    <ArrowDownwardIcon sx={{ fontSize: 16 }} />
+                  </Box>
+                </Stack>
+                {summaryLoading ? (
+                  <Skeleton variant="text" width="65%" height={36} />
+                ) : (
+                  <Typography
+                    sx={{
+                      fontWeight: 900,
+                      fontSize: { xs: "20px", md: "24px" },
+                      lineHeight: 1.1,
+                      color: "#10B981",
+                      mb: 0.4,
+                    }}
+                  >
+                    {formatINR(summary?.total_credit)}
+                  </Typography>
+                )}
+                <Typography sx={{ color: "#6B7280", fontSize: "11.5px", fontWeight: 600 }}>
+                  Inflow across all wallets
                 </Typography>
-              </Box>
-            </Stack>
-          </Box>
+              </Paper>
+            </Grid>
 
-          <Stack direction="row" spacing={1.2} alignItems="center" flexWrap="wrap">
-            <Button
-              variant="outlined"
-              size="small"
-              startIcon={
-                <RefreshIcon
-                  sx={{
-                    fontSize: 16,
-                    animation: loading ? "spin 0.8s linear infinite" : "none",
-                  }}
-                />
-              }
-              onClick={() => {
-                fetchData();
-                fetchSummary();
-              }}
-              sx={{
-                height: "38px",
-                px: 1.8,
-                color: "#059669",
-                borderColor: "#D1D5DB",
-                bgcolor: "#FFFFFF",
-                fontSize: "12px",
-                fontWeight: 700,
-                textTransform: "none",
-                borderRadius: "8px",
-                "&:hover": { borderColor: "#059669", bgcolor: "rgba(5, 150, 105, 0.06)" },
-              }}
-            >
-              Refresh
-            </Button>
+            {/* Card 3: Total Debit (DR) */}
+            <Grid item xs={12} sm={6} lg={3}>
+              <Paper
+                elevation={0}
+                sx={{
+                  p: 2,
+                  borderRadius: "14px",
+                  bgcolor: "#FFFFFF",
+                  border: "1px solid #E5E7EB",
+                  borderLeft: "4px solid #EF4444",
+                  boxShadow: "0 2px 10px rgba(0,0,0,0.03)",
+                  transition: "all 0.2s ease-in-out",
+                  "&:hover": { transform: "translateY(-2px)" },
+                }}
+              >
+                <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1 }}>
+                  <Typography
+                    sx={{
+                      color: "#EF4444",
+                      fontWeight: 800,
+                      fontSize: "11px",
+                      textTransform: "uppercase",
+                      letterSpacing: "0.8px",
+                    }}
+                  >
+                    Total Debit (DR)
+                  </Typography>
+                  <Box
+                    sx={{
+                      width: 28,
+                      height: 28,
+                      borderRadius: "8px",
+                      bgcolor: "rgba(239, 68, 68, 0.1)",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      color: "#EF4444",
+                    }}
+                  >
+                    <ArrowUpwardIcon sx={{ fontSize: 16 }} />
+                  </Box>
+                </Stack>
+                {summaryLoading ? (
+                  <Skeleton variant="text" width="65%" height={36} />
+                ) : (
+                  <Typography
+                    sx={{
+                      fontWeight: 900,
+                      fontSize: { xs: "20px", md: "24px" },
+                      lineHeight: 1.1,
+                      color: "#EF4444",
+                      mb: 0.4,
+                    }}
+                  >
+                    {formatINR(summary?.total_debit)}
+                  </Typography>
+                )}
+                <Typography sx={{ color: "#6B7280", fontSize: "11.5px", fontWeight: 600 }}>
+                  Outflow &amp; Service Consumption
+                </Typography>
+              </Paper>
+            </Grid>
 
-            <Button
-              variant="contained"
-              size="small"
-              startIcon={exporting ? <CircularProgress size={16} color="inherit" /> : <FileDownloadIcon sx={{ fontSize: 16 }} />}
-              onClick={handleExportCSV}
-              disabled={exporting || loading}
-              sx={{
-                height: "38px",
-                px: 2,
-                bgcolor: "#059669",
-                color: "#FFFFFF",
-                fontSize: "12.5px",
-                fontWeight: 800,
-                textTransform: "none",
-                borderRadius: "8px",
-                boxShadow: "0 2px 6px rgba(5, 150, 105, 0.25)",
-                "&:hover": { bgcolor: "#047857" },
-              }}
-            >
-              Export CSV
-            </Button>
-          </Stack>
-        </Stack>
-      </Box>
-
-      {/* ─────────────────────────────────────────────────────────────
-          2. DYNAMIC SUMMARY KPI CARDS
-      ───────────────────────────────────────────────────────────── */}
-      <Grid container spacing={2} sx={{ mb: 2.5 }}>
-        {/* Card 1: Total Volume & Count */}
-        <Grid item xs={12} sm={6} lg={3}>
-          <Paper
-            elevation={0}
-            sx={{
-              p: 2,
-              borderRadius: "14px",
-              bgcolor: "#FFFFFF",
-              border: "1px solid #E5E7EB",
-              boxShadow: "0 2px 10px rgba(0,0,0,0.03)",
-              transition: "all 0.2s ease-in-out",
-              "&:hover": { transform: "translateY(-2px)", borderColor: "#059669" },
-            }}
-          >
-            <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1 }}>
-              <Typography
+            {/* Card 4: Net Movement */}
+            <Grid item xs={12} sm={6} lg={3}>
+              <Paper
+                elevation={0}
                 sx={{
-                  color: "#059669",
-                  fontWeight: 800,
-                  fontSize: "11px",
-                  textTransform: "uppercase",
-                  letterSpacing: "0.8px",
+                  p: 2,
+                  borderRadius: "14px",
+                  bgcolor: "#FFFFFF",
+                  border: "1px solid #E5E7EB",
+                  borderLeft: "4px solid #2563EB",
+                  boxShadow: "0 2px 10px rgba(0,0,0,0.03)",
+                  transition: "all 0.2s ease-in-out",
+                  "&:hover": { transform: "translateY(-2px)" },
                 }}
               >
-                Total Transactions
-              </Typography>
-              <Box
-                sx={{
-                  width: 28,
-                  height: 28,
-                  borderRadius: "8px",
-                  bgcolor: "rgba(5, 150, 105, 0.1)",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  color: "#059669",
-                }}
-              >
-                <LayersIcon sx={{ fontSize: 16 }} />
-              </Box>
-            </Stack>
-            {summaryLoading ? (
-              <Skeleton variant="text" width="65%" height={36} />
-            ) : (
-              <Typography
-                sx={{
-                  fontWeight: 900,
-                  fontSize: { xs: "20px", md: "24px" },
-                  lineHeight: 1.1,
-                  color: "#111827",
-                  mb: 0.4,
-                }}
-              >
-                {(summary?.total_count || 0).toLocaleString()}
-              </Typography>
-            )}
-            <Typography sx={{ color: "#6B7280", fontSize: "11.5px", fontWeight: 600 }}>
-              Vol: <strong style={{ color: "#111827" }}>{formatINR(summary?.total_amount)}</strong>
-            </Typography>
-          </Paper>
-        </Grid>
-
-        {/* Card 2: Total Credit (CR) */}
-        <Grid item xs={12} sm={6} lg={3}>
-          <Paper
-            elevation={0}
-            sx={{
-              p: 2,
-              borderRadius: "14px",
-              bgcolor: "#FFFFFF",
-              border: "1px solid #E5E7EB",
-              borderLeft: "4px solid #10B981",
-              boxShadow: "0 2px 10px rgba(0,0,0,0.03)",
-              transition: "all 0.2s ease-in-out",
-              "&:hover": { transform: "translateY(-2px)" },
-            }}
-          >
-            <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1 }}>
-              <Typography
-                sx={{
-                  color: "#10B981",
-                  fontWeight: 800,
-                  fontSize: "11px",
-                  textTransform: "uppercase",
-                  letterSpacing: "0.8px",
-                }}
-              >
-                Total Credit (CR)
-              </Typography>
-              <Box
-                sx={{
-                  width: 28,
-                  height: 28,
-                  borderRadius: "8px",
-                  bgcolor: "rgba(16, 185, 129, 0.1)",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  color: "#10B981",
-                }}
-              >
-                <ArrowDownwardIcon sx={{ fontSize: 16 }} />
-              </Box>
-            </Stack>
-            {summaryLoading ? (
-              <Skeleton variant="text" width="65%" height={36} />
-            ) : (
-              <Typography
-                sx={{
-                  fontWeight: 900,
-                  fontSize: { xs: "20px", md: "24px" },
-                  lineHeight: 1.1,
-                  color: "#10B981",
-                  mb: 0.4,
-                }}
-              >
-                {formatINR(summary?.total_credit)}
-              </Typography>
-            )}
-            <Typography sx={{ color: "#6B7280", fontSize: "11.5px", fontWeight: 600 }}>
-              Inflow across all wallets
-            </Typography>
-          </Paper>
-        </Grid>
-
-        {/* Card 3: Total Debit (DR) */}
-        <Grid item xs={12} sm={6} lg={3}>
-          <Paper
-            elevation={0}
-            sx={{
-              p: 2,
-              borderRadius: "14px",
-              bgcolor: "#FFFFFF",
-              border: "1px solid #E5E7EB",
-              borderLeft: "4px solid #EF4444",
-              boxShadow: "0 2px 10px rgba(0,0,0,0.03)",
-              transition: "all 0.2s ease-in-out",
-              "&:hover": { transform: "translateY(-2px)" },
-            }}
-          >
-            <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1 }}>
-              <Typography
-                sx={{
-                  color: "#EF4444",
-                  fontWeight: 800,
-                  fontSize: "11px",
-                  textTransform: "uppercase",
-                  letterSpacing: "0.8px",
-                }}
-              >
-                Total Debit (DR)
-              </Typography>
-              <Box
-                sx={{
-                  width: 28,
-                  height: 28,
-                  borderRadius: "8px",
-                  bgcolor: "rgba(239, 68, 68, 0.1)",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  color: "#EF4444",
-                }}
-              >
-                <ArrowUpwardIcon sx={{ fontSize: 16 }} />
-              </Box>
-            </Stack>
-            {summaryLoading ? (
-              <Skeleton variant="text" width="65%" height={36} />
-            ) : (
-              <Typography
-                sx={{
-                  fontWeight: 900,
-                  fontSize: { xs: "20px", md: "24px" },
-                  lineHeight: 1.1,
-                  color: "#EF4444",
-                  mb: 0.4,
-                }}
-              >
-                {formatINR(summary?.total_debit)}
-              </Typography>
-            )}
-            <Typography sx={{ color: "#6B7280", fontSize: "11.5px", fontWeight: 600 }}>
-              Outflow &amp; Service Consumption
-            </Typography>
-          </Paper>
-        </Grid>
-
-        {/* Card 4: Net Movement */}
-        <Grid item xs={12} sm={6} lg={3}>
-          <Paper
-            elevation={0}
-            sx={{
-              p: 2,
-              borderRadius: "14px",
-              bgcolor: "#FFFFFF",
-              border: "1px solid #E5E7EB",
-              borderLeft: "4px solid #2563EB",
-              boxShadow: "0 2px 10px rgba(0,0,0,0.03)",
-              transition: "all 0.2s ease-in-out",
-              "&:hover": { transform: "translateY(-2px)" },
-            }}
-          >
-            <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1 }}>
-              <Typography
-                sx={{
-                  color: "#2563EB",
-                  fontWeight: 800,
-                  fontSize: "11px",
-                  textTransform: "uppercase",
-                  letterSpacing: "0.8px",
-                }}
-              >
-                Net Movement (CR - DR)
-              </Typography>
-              <Box
-                sx={{
-                  width: 28,
-                  height: 28,
-                  borderRadius: "8px",
-                  bgcolor: "rgba(37, 99, 235, 0.1)",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  color: "#2563EB",
-                }}
-              >
-                <SwapHorizIcon sx={{ fontSize: 16 }} />
-              </Box>
-            </Stack>
-            {summaryLoading ? (
-              <Skeleton variant="text" width="65%" height={36} />
-            ) : (
-              <Typography
-                sx={{
-                  fontWeight: 900,
-                  fontSize: { xs: "20px", md: "24px" },
-                  lineHeight: 1.1,
-                  color: (summary?.net_movement || 0) >= 0 ? "#059669" : "#DC2626",
-                  mb: 0.4,
-                }}
-              >
-                {formatINR(summary?.net_movement)}
-              </Typography>
-            )}
-            <Typography sx={{ color: "#6B7280", fontSize: "11.5px", fontWeight: 600 }}>
-              Success: <b style={{ color: "#059669" }}>{summary?.successful_count || 0}</b> · Failed: <b style={{ color: "#DC2626" }}>{summary?.failed_count || 0}</b> · Rev: <b style={{ color: "#7C3AED" }}>{summary?.reversed_count || 0}</b>
-            </Typography>
-          </Paper>
-        </Grid>
-      </Grid>
-
-      {/* ─────────────────────────────────────────────────────────────
-          3. DYNAMIC FILTER TOOLBAR & CONTROLS
-      ───────────────────────────────────────────────────────────── */}
-      <Paper
-        elevation={0}
-        sx={{
-          bgcolor: "#FFFFFF",
-          border: "1px solid #E2E8F0",
-          boxShadow: "0 2px 8px rgba(0, 0, 0, 0.04)",
-          borderRadius: "14px",
-          p: { xs: 1.5, sm: 2 },
-          mb: 2,
-        }}
-      >
-        {/* Row 1: Primary Dropdown Filters */}
-        <Grid container spacing={1.5} alignItems="center">
-          {/* Company Filter */}
-          <Grid item xs={12} sm={6} md={2.4}>
-            <FormControl fullWidth size="small">
-              <InputLabel sx={{ color: "#475569", fontSize: "12.5px", fontWeight: 600 }}>Company</InputLabel>
+                <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1 }}>
+                  <Typography
+                    sx={{
+                      color: "#2563EB",
+                      fontWeight: 800,
+                      fontSize: "11px",
+                      textTransform: "uppercase",
+                      letterSpacing: "0.8px",
+                    }}
+                  >
+                    Net Movement (CR - DR)
+                  </Typography>
+                  <Box
+                    sx={{
+                      width: 28,
+                      height: 28,
+                      borderRadius: "8px",
+                      bgcolor: "rgba(37, 99, 235, 0.1)",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      color: "#2563EB",
+                    }}
+                  >
+                    <SwapHorizIcon sx={{ fontSize: 16 }} />
+                  </Box>
+                </Stack>
+                {summaryLoading ? (
+                  <Skeleton variant="text" width="65%" height={36} />
+                ) : (
+                  <Typography
+                    sx={{
+                      fontWeight: 900,
+                      fontSize: { xs: "20px", md: "24px" },
+                      lineHeight: 1.1,
+                      color: (summary?.net_movement || 0) >= 0 ? "#059669" : "#DC2626",
+                      mb: 0.4,
+                    }}
+                  >
+                    {formatINR(summary?.net_movement)}
+                  </Typography>
+                )}
+                <Typography sx={{ color: "#6B7280", fontSize: "11.5px", fontWeight: 600 }}>
+                  Success: <b style={{ color: "#059669" }}>{summary?.successful_count || 0}</b> · Failed:{" "}
+                  <b style={{ color: "#DC2626" }}>{summary?.failed_count || 0}</b> · Rev:{" "}
+                  <b style={{ color: "#7C3AED" }}>{summary?.reversed_count || 0}</b>
+                </Typography>
+              </Paper>
+            </Grid>
+          </Grid>
+        }
+        datePreset={datePreset}
+        fromDate={fromDate}
+        toDate={toDate}
+        customFrom={customFrom}
+        customTo={customTo}
+        onCustomFromChange={setCustomFrom}
+        onCustomToChange={setCustomTo}
+        onDatePresetSelect={handleDatePresetSelect}
+        onApplyCustomDates={handleApplyCustomDates}
+        dateRangeRecordCount={totalRecords}
+        filterControls={
+          <>
+            {/* 1. Company Filter (Strict preservation) */}
+            <FormControl size="small" sx={{ minWidth: { xs: "100%", sm: 170 }, flex: { xs: "1 1 100%", sm: "1 1 170px" } }}>
+              <InputLabel sx={{ color: "#475569", fontSize: "12px", fontWeight: 700 }}>Company</InputLabel>
               <Select
                 value={companyId}
                 label="Company"
@@ -868,12 +869,15 @@ export default function AdminTransactionReport() {
                   setPage(0);
                 }}
                 sx={{
-                  bgcolor: "#F9FAFB",
-                  color: "#111827",
-                  fontSize: "12.5px",
-                  fontWeight: 600,
-                  borderRadius: "8px",
-                  ".MuiOutlinedInput-notchedOutline": { borderColor: "#CBD5E1" },
+                  height: 36,
+                  bgcolor: companyId !== "ALL" ? `${brandPrimary}0D` : "#FFFFFF",
+                  color: companyId !== "ALL" ? brandPrimary : "#374151",
+                  fontSize: "12px",
+                  fontWeight: 700,
+                  borderRadius: "20px",
+                  ".MuiOutlinedInput-notchedOutline": {
+                    borderColor: companyId !== "ALL" ? brandPrimary : "#D1D5DB",
+                  },
                   "&:hover .MuiOutlinedInput-notchedOutline": { borderColor: brandPrimary },
                   "&.Mui-focused .MuiOutlinedInput-notchedOutline": { borderColor: brandPrimary },
                 }}
@@ -886,12 +890,10 @@ export default function AdminTransactionReport() {
                 ))}
               </Select>
             </FormControl>
-          </Grid>
 
-          {/* User Type Filter */}
-          <Grid item xs={12} sm={6} md={2.4}>
-            <FormControl fullWidth size="small">
-              <InputLabel sx={{ color: "#475569", fontSize: "12.5px", fontWeight: 600 }}>User Type</InputLabel>
+            {/* 2. User Type Filter (Strict preservation) */}
+            <FormControl size="small" sx={{ minWidth: { xs: "100%", sm: 155 }, flex: { xs: "1 1 100%", sm: "1 1 155px" } }}>
+              <InputLabel sx={{ color: "#475569", fontSize: "12px", fontWeight: 700 }}>User Type</InputLabel>
               <Select
                 value={userType}
                 label="User Type"
@@ -900,12 +902,15 @@ export default function AdminTransactionReport() {
                   setPage(0);
                 }}
                 sx={{
-                  bgcolor: "#F9FAFB",
-                  color: "#111827",
-                  fontSize: "12.5px",
-                  fontWeight: 600,
-                  borderRadius: "8px",
-                  ".MuiOutlinedInput-notchedOutline": { borderColor: "#CBD5E1" },
+                  height: 36,
+                  bgcolor: userType !== "ALL" ? `${brandPrimary}0D` : "#FFFFFF",
+                  color: userType !== "ALL" ? brandPrimary : "#374151",
+                  fontSize: "12px",
+                  fontWeight: 700,
+                  borderRadius: "20px",
+                  ".MuiOutlinedInput-notchedOutline": {
+                    borderColor: userType !== "ALL" ? brandPrimary : "#D1D5DB",
+                  },
                   "&:hover .MuiOutlinedInput-notchedOutline": { borderColor: brandPrimary },
                   "&.Mui-focused .MuiOutlinedInput-notchedOutline": { borderColor: brandPrimary },
                 }}
@@ -918,12 +923,10 @@ export default function AdminTransactionReport() {
                 ))}
               </Select>
             </FormControl>
-          </Grid>
 
-          {/* Service Filter */}
-          <Grid item xs={12} sm={6} md={2.4}>
-            <FormControl fullWidth size="small">
-              <InputLabel sx={{ color: "#475569", fontSize: "12.5px", fontWeight: 600 }}>Service</InputLabel>
+            {/* 3. Service Filter (Strict preservation) */}
+            <FormControl size="small" sx={{ minWidth: { xs: "100%", sm: 165 }, flex: { xs: "1 1 100%", sm: "1 1 165px" } }}>
+              <InputLabel sx={{ color: "#475569", fontSize: "12px", fontWeight: 700 }}>Service</InputLabel>
               <Select
                 value={serviceName}
                 label="Service"
@@ -932,12 +935,15 @@ export default function AdminTransactionReport() {
                   setPage(0);
                 }}
                 sx={{
-                  bgcolor: "#F9FAFB",
-                  color: "#111827",
-                  fontSize: "12.5px",
-                  fontWeight: 600,
-                  borderRadius: "8px",
-                  ".MuiOutlinedInput-notchedOutline": { borderColor: "#CBD5E1" },
+                  height: 36,
+                  bgcolor: serviceName !== "ALL" ? `${brandPrimary}0D` : "#FFFFFF",
+                  color: serviceName !== "ALL" ? brandPrimary : "#374151",
+                  fontSize: "12px",
+                  fontWeight: 700,
+                  borderRadius: "20px",
+                  ".MuiOutlinedInput-notchedOutline": {
+                    borderColor: serviceName !== "ALL" ? brandPrimary : "#D1D5DB",
+                  },
                   "&:hover .MuiOutlinedInput-notchedOutline": { borderColor: brandPrimary },
                   "&.Mui-focused .MuiOutlinedInput-notchedOutline": { borderColor: brandPrimary },
                 }}
@@ -950,12 +956,10 @@ export default function AdminTransactionReport() {
                 ))}
               </Select>
             </FormControl>
-          </Grid>
 
-          {/* Transaction Source Filter */}
-          <Grid item xs={12} sm={6} md={2.4}>
-            <FormControl fullWidth size="small">
-              <InputLabel sx={{ color: "#475569", fontSize: "12.5px", fontWeight: 600 }}>Txn Source</InputLabel>
+            {/* 4. Transaction Source Filter (Strict preservation) */}
+            <FormControl size="small" sx={{ minWidth: { xs: "100%", sm: 155 }, flex: { xs: "1 1 100%", sm: "1 1 155px" } }}>
+              <InputLabel sx={{ color: "#475569", fontSize: "12px", fontWeight: 700 }}>Txn Source</InputLabel>
               <Select
                 value={transactionSource}
                 label="Txn Source"
@@ -964,12 +968,15 @@ export default function AdminTransactionReport() {
                   setPage(0);
                 }}
                 sx={{
-                  bgcolor: "#F9FAFB",
-                  color: "#111827",
-                  fontSize: "12.5px",
-                  fontWeight: 600,
-                  borderRadius: "8px",
-                  ".MuiOutlinedInput-notchedOutline": { borderColor: "#CBD5E1" },
+                  height: 36,
+                  bgcolor: transactionSource !== "ALL" ? `${brandPrimary}0D` : "#FFFFFF",
+                  color: transactionSource !== "ALL" ? brandPrimary : "#374151",
+                  fontSize: "12px",
+                  fontWeight: 700,
+                  borderRadius: "20px",
+                  ".MuiOutlinedInput-notchedOutline": {
+                    borderColor: transactionSource !== "ALL" ? brandPrimary : "#D1D5DB",
+                  },
                   "&:hover .MuiOutlinedInput-notchedOutline": { borderColor: brandPrimary },
                   "&.Mui-focused .MuiOutlinedInput-notchedOutline": { borderColor: brandPrimary },
                 }}
@@ -982,12 +989,10 @@ export default function AdminTransactionReport() {
                 ))}
               </Select>
             </FormControl>
-          </Grid>
 
-          {/* Status Filter */}
-          <Grid item xs={12} sm={6} md={2.4}>
-            <FormControl fullWidth size="small">
-              <InputLabel sx={{ color: "#475569", fontSize: "12.5px", fontWeight: 600 }}>Status</InputLabel>
+            {/* 5. Status Filter (Strict preservation) */}
+            <FormControl size="small" sx={{ minWidth: { xs: "100%", sm: 150 }, flex: { xs: "1 1 100%", sm: "1 1 150px" } }}>
+              <InputLabel sx={{ color: "#475569", fontSize: "12px", fontWeight: 700 }}>Status</InputLabel>
               <Select
                 value={statusFilter}
                 label="Status"
@@ -996,12 +1001,15 @@ export default function AdminTransactionReport() {
                   setPage(0);
                 }}
                 sx={{
-                  bgcolor: "#F9FAFB",
-                  color: "#111827",
-                  fontSize: "12.5px",
-                  fontWeight: 600,
-                  borderRadius: "8px",
-                  ".MuiOutlinedInput-notchedOutline": { borderColor: "#CBD5E1" },
+                  height: 36,
+                  bgcolor: statusFilter !== "ALL" ? `${brandPrimary}0D` : "#FFFFFF",
+                  color: statusFilter !== "ALL" ? brandPrimary : "#374151",
+                  fontSize: "12px",
+                  fontWeight: 700,
+                  borderRadius: "20px",
+                  ".MuiOutlinedInput-notchedOutline": {
+                    borderColor: statusFilter !== "ALL" ? brandPrimary : "#D1D5DB",
+                  },
                   "&:hover .MuiOutlinedInput-notchedOutline": { borderColor: brandPrimary },
                   "&.Mui-focused .MuiOutlinedInput-notchedOutline": { borderColor: brandPrimary },
                 }}
@@ -1014,208 +1022,17 @@ export default function AdminTransactionReport() {
                 ))}
               </Select>
             </FormControl>
-          </Grid>
-        </Grid>
-
-        {/* Row 2: Search Box & Date Shortcuts */}
-        <Grid container spacing={1.5} alignItems="center" sx={{ mt: 1 }}>
-          {/* Universal Search */}
-          <Grid item xs={12} md={5}>
-            <TextField
-              fullWidth
-              size="small"
-              placeholder="Search by Txn ID, Ref ID, Narration, User Name or Company..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              InputProps={{
-                startAdornment: (
-                  <InputAdornment position="start">
-                    <SearchIcon sx={{ color: brandPrimary, fontSize: 18 }} />
-                  </InputAdornment>
-                ),
-                endAdornment: search ? (
-                  <InputAdornment position="end">
-                    <IconButton size="small" onClick={() => setSearch("")} sx={{ color: "#6B7280" }}>
-                      <ClearIcon fontSize="small" />
-                    </IconButton>
-                  </InputAdornment>
-                ) : null,
-                sx: {
-                  bgcolor: "#F9FAFB",
-                  borderRadius: "8px",
-                  fontSize: "12.5px",
-                  height: "38px",
-                  color: "#111827",
-                  ".MuiOutlinedInput-notchedOutline": { borderColor: "#CBD5E1" },
-                  "&:hover .MuiOutlinedInput-notchedOutline": { borderColor: brandPrimary },
-                },
-              }}
-            />
-          </Grid>
-
-          {/* Quick Date Presets */}
-          <Grid item xs={12} md={5}>
-            <Stack
-              direction="row"
-              spacing={0.8}
-              alignItems="center"
-              sx={{
-                overflowX: "auto",
-                scrollbarWidth: "thin",
-                scrollbarColor: "#CBD5E1 transparent",
-                "&::-webkit-scrollbar": { height: "4px" },
-                "&::-webkit-scrollbar-thumb": { bgcolor: "#CBD5E1", borderRadius: "4px" },
-                py: 0.3,
-              }}
-            >
-              <Stack direction="row" alignItems="center" spacing={0.5} sx={{ color: brandPrimary, mr: 0.5, flexShrink: 0 }}>
-                <CalendarMonthIcon sx={{ fontSize: 16 }} />
-                <Typography sx={{ fontSize: "11px", color: "#0F172A", fontWeight: 800, textTransform: "uppercase", letterSpacing: "0.5px" }}>
-                  Dates:
-                </Typography>
-              </Stack>
-              <Button
-                size="small"
-                variant="outlined"
-                onClick={() => applyDatePreset("today")}
-                sx={{
-                  px: 1.5,
-                  py: 0.4,
-                  borderRadius: "999px",
-                  color: "#475569",
-                  bgcolor: "#F8FAFC",
-                  borderColor: "#E2E8F0",
-                  fontSize: "11.5px",
-                  fontWeight: 600,
-                  minWidth: "auto",
-                  whiteSpace: "nowrap",
-                  textTransform: "none",
-                  "&:hover": { bgcolor: "#F1F5F9", color: "#0F172A", borderColor: "#CBD5E1" },
-                }}
-              >
-                Today
-              </Button>
-              <Button
-                size="small"
-                variant="outlined"
-                onClick={() => applyDatePreset("yesterday")}
-                sx={{
-                  px: 1.5,
-                  py: 0.4,
-                  borderRadius: "999px",
-                  color: "#475569",
-                  bgcolor: "#F8FAFC",
-                  borderColor: "#E2E8F0",
-                  fontSize: "11.5px",
-                  fontWeight: 600,
-                  minWidth: "auto",
-                  whiteSpace: "nowrap",
-                  textTransform: "none",
-                  "&:hover": { bgcolor: "#F1F5F9", color: "#0F172A", borderColor: "#CBD5E1" },
-                }}
-              >
-                Yesterday
-              </Button>
-              <Button
-                size="small"
-                variant="outlined"
-                onClick={() => applyDatePreset("week")}
-                sx={{
-                  px: 1.5,
-                  py: 0.4,
-                  borderRadius: "999px",
-                  color: "#475569",
-                  bgcolor: "#F8FAFC",
-                  borderColor: "#E2E8F0",
-                  fontSize: "11.5px",
-                  fontWeight: 600,
-                  minWidth: "auto",
-                  whiteSpace: "nowrap",
-                  textTransform: "none",
-                  "&:hover": { bgcolor: "#F1F5F9", color: "#0F172A", borderColor: "#CBD5E1" },
-                }}
-              >
-                Last 7 Days
-              </Button>
-              <Button
-                size="small"
-                variant="outlined"
-                onClick={() => applyDatePreset("month")}
-                sx={{
-                  px: 1.5,
-                  py: 0.4,
-                  borderRadius: "999px",
-                  color: "#475569",
-                  bgcolor: "#F8FAFC",
-                  borderColor: "#E2E8F0",
-                  fontSize: "11.5px",
-                  fontWeight: 600,
-                  minWidth: "auto",
-                  whiteSpace: "nowrap",
-                  textTransform: "none",
-                  "&:hover": { bgcolor: "#F1F5F9", color: "#0F172A", borderColor: "#CBD5E1" },
-                }}
-              >
-                Last 30 Days
-              </Button>
-            </Stack>
-          </Grid>
-
-          {/* Toggle Advanced Filters & Reset */}
-          <Grid item xs={12} md={2}>
-            <Stack direction="row" spacing={1} justifyContent={{ xs: "flex-start", md: "flex-end" }} alignItems="center">
-              <Button
-                size="small"
-                variant="outlined"
-                startIcon={<FilterListIcon sx={{ fontSize: 16 }} />}
-                onClick={() => setShowAdvancedFilters(!showAdvancedFilters)}
-                sx={{
-                  borderRadius: "20px",
-                  height: 34,
-                  px: 1.5,
-                  color: showAdvancedFilters ? brandPrimary : "#374151",
-                  borderColor: showAdvancedFilters ? brandPrimary : "#D1D5DB",
-                  bgcolor: showAdvancedFilters ? `${brandPrimary}10` : "#FFFFFF",
-                  textTransform: "none",
-                  fontWeight: 700,
-                  fontSize: "12px",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                {showAdvancedFilters ? "Hide" : "More"} ({activeFiltersCount})
-              </Button>
-
-              {activeFiltersCount > 0 && (
-                <Button
-                  size="small"
-                  variant="outlined"
-                  onClick={handleResetFilters}
-                  sx={{
-                    borderRadius: "20px",
-                    height: 34,
-                    px: 1.5,
-                    color: "#DC2626",
-                    borderColor: "rgba(239, 68, 68, 0.35)",
-                    bgcolor: "rgba(239, 68, 68, 0.04)",
-                    textTransform: "none",
-                    fontWeight: 700,
-                    fontSize: "12px",
-                    "&:hover": { bgcolor: "rgba(239, 68, 68, 0.1)", borderColor: "#DC2626" },
-                  }}
-                >
-                  Reset
-                </Button>
-              )}
-            </Stack>
-          </Grid>
-        </Grid>
-
-        {/* Row 3: Collapsible Advanced Filters */}
-        <Collapse in={showAdvancedFilters}>
-          <Divider sx={{ my: 1.5, borderColor: "#E2E8F0" }} />
+          </>
+        }
+        moreFiltersOpen={showAdvancedFilters}
+        onToggleMoreFilters={() => setShowAdvancedFilters((prev) => !prev)}
+        moreFiltersLabel={`${showAdvancedFilters ? "Hide" : "More Filters"} (${activeFiltersCount})`}
+        onResetFilters={handleResetFilters}
+        showResetButton={true}
+        advancedFilters={
           <Grid container spacing={1.5} alignItems="center">
             {/* User Typeahead Autocomplete */}
-            <Grid item xs={12} sm={6} md={3}>
+            <Grid item xs={12} sm={6} md={4}>
               <Autocomplete
                 size="small"
                 options={userSearchOptions}
@@ -1245,7 +1062,7 @@ export default function AdminTransactionReport() {
             </Grid>
 
             {/* Vendor Filter */}
-            <Grid item xs={12} sm={6} md={2}>
+            <Grid item xs={12} sm={6} md={4}>
               <FormControl fullWidth size="small">
                 <InputLabel sx={{ color: "#475569", fontSize: "12.5px", fontWeight: 600 }}>Vendor</InputLabel>
                 <Select
@@ -1275,7 +1092,7 @@ export default function AdminTransactionReport() {
             </Grid>
 
             {/* Txn Type Filter (CR/DR) */}
-            <Grid item xs={12} sm={6} md={2}>
+            <Grid item xs={12} sm={6} md={4}>
               <FormControl fullWidth size="small">
                 <InputLabel sx={{ color: "#475569", fontSize: "12.5px", fontWeight: 600 }}>CR / DR</InputLabel>
                 <Select
@@ -1300,53 +1117,48 @@ export default function AdminTransactionReport() {
                 </Select>
               </FormControl>
             </Grid>
-
-            {/* From Date */}
-            <Grid item xs={12} sm={6} md={2.5}>
-              <TextField
-                fullWidth
-                size="small"
-                type="date"
-                label="From Date"
-                value={fromDate}
-                onChange={(e) => {
-                  setFromDate(e.target.value);
-                  setPage(0);
-                }}
-                InputLabelProps={{ shrink: true, sx: { color: "#475569", fontSize: "12px", fontWeight: 700 } }}
-                sx={{
-                  bgcolor: "#F8FAFC",
-                  borderRadius: "8px",
-                  input: { color: "#0F172A", fontSize: "12.5px" },
-                  ".MuiOutlinedInput-notchedOutline": { borderColor: "#CBD5E1" },
-                }}
-              />
-            </Grid>
-
-            {/* To Date */}
-            <Grid item xs={12} sm={6} md={2.5}>
-              <TextField
-                fullWidth
-                size="small"
-                type="date"
-                label="To Date"
-                value={toDate}
-                onChange={(e) => {
-                  setToDate(e.target.value);
-                  setPage(0);
-                }}
-                InputLabelProps={{ shrink: true, sx: { color: "#475569", fontSize: "12px", fontWeight: 700 } }}
-                sx={{
-                  bgcolor: "#F8FAFC",
-                  borderRadius: "8px",
-                  input: { color: "#0F172A", fontSize: "12.5px" },
-                  ".MuiOutlinedInput-notchedOutline": { borderColor: "#CBD5E1" },
-                }}
-              />
-            </Grid>
           </Grid>
-        </Collapse>
-      </Paper>
+        }
+        searchValue={search}
+        searchPlaceholder="Search by Txn ID, Ref ID, Narration, User Name or Company..."
+        onSearchChange={setSearch}
+        onSearchClear={() => {
+          setSearch("");
+          setDebouncedSearch("");
+          setPage(0);
+        }}
+        onApplyFilters={handleApplyFilters}
+        applyDisabled={loading}
+        density={density}
+        onDensityChange={setDensity}
+        columns={TXN_REPORT_COLUMNS}
+        hiddenColumns={hiddenColumns}
+        onToggleColumn={toggleColumn}
+        exportActions={[
+          {
+            id: "csv",
+            label: "Export to CSV / Excel",
+            icon: <TableChartIcon sx={{ fontSize: 17, color: "#059669" }} />,
+            onClick: handleExportCSV,
+            disabled: exporting || loading,
+          },
+          {
+            id: "print",
+            label: "Print Report",
+            icon: <PrintIcon sx={{ fontSize: 17, color: "#2563EB" }} />,
+            onClick: () => window.print(),
+          },
+        ]}
+        exportDisabled={exporting || loading}
+        onRefresh={() => {
+          fetchData();
+          fetchSummary();
+        }}
+        refreshing={loading || summaryLoading}
+        isFullscreen={isFullscreen}
+        onToggleFullscreen={toggleFullscreen}
+        totalRecords={totalRecords}
+      />
 
       {/* ─────────────────────────────────────────────────────────────
           4. AUTHORITATIVE MASTER TRANSACTION TABLE
@@ -1377,51 +1189,81 @@ export default function AdminTransactionReport() {
           <Table stickyHeader size="small" sx={{ minWidth: 1480 }}>
             <TableHead>
               <TableRow sx={{ bgcolor: "#F9FAFB", borderBottom: "1px solid #E5E7EB" }}>
-                <TableCell sx={{ bgcolor: "#F9FAFB", color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, pl: 2, minWidth: 145, whiteSpace: "nowrap", borderBottom: "1px solid #E5E7EB" }}>
-                  Date / Time
-                </TableCell>
-                <TableCell sx={{ bgcolor: "#F9FAFB", color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, minWidth: 150, whiteSpace: "nowrap", borderBottom: "1px solid #E5E7EB" }}>
-                  Txn ID
-                </TableCell>
-                <TableCell sx={{ bgcolor: "#F9FAFB", color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, minWidth: 120, whiteSpace: "nowrap", borderBottom: "1px solid #E5E7EB" }}>
-                  Company
-                </TableCell>
-                <TableCell sx={{ bgcolor: "#F9FAFB", color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, minWidth: 155, whiteSpace: "nowrap", borderBottom: "1px solid #E5E7EB" }}>
-                  User / Store
-                </TableCell>
-                <TableCell sx={{ bgcolor: "#F9FAFB", color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, minWidth: 105, whiteSpace: "nowrap", borderBottom: "1px solid #E5E7EB" }}>
-                  User Type
-                </TableCell>
-                <TableCell sx={{ bgcolor: "#F9FAFB", color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, minWidth: 125, whiteSpace: "nowrap", borderBottom: "1px solid #E5E7EB" }}>
-                  Vendor
-                </TableCell>
-                <TableCell sx={{ bgcolor: "#F9FAFB", color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, minWidth: 125, whiteSpace: "nowrap", borderBottom: "1px solid #E5E7EB" }}>
-                  Txn Source
-                </TableCell>
-                <TableCell sx={{ bgcolor: "#F9FAFB", color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, minWidth: 135, whiteSpace: "nowrap", borderBottom: "1px solid #E5E7EB" }}>
-                  Service
-                </TableCell>
-                <TableCell sx={{ bgcolor: "#F9FAFB", color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, minWidth: 75, whiteSpace: "nowrap", borderBottom: "1px solid #E5E7EB" }}>
-                  Type
-                </TableCell>
-                <TableCell align="right" sx={{ bgcolor: "#F9FAFB", color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, minWidth: 110, whiteSpace: "nowrap", borderBottom: "1px solid #E5E7EB" }}>
-                  CR (₹)
-                </TableCell>
-                <TableCell align="right" sx={{ bgcolor: "#F9FAFB", color: "#DC2626", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, minWidth: 110, whiteSpace: "nowrap", borderBottom: "1px solid #E5E7EB" }}>
-                  DR (₹)
-                </TableCell>
-                <TableCell align="right" sx={{ bgcolor: "#F9FAFB", color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, minWidth: 120, whiteSpace: "nowrap", borderBottom: "1px solid #E5E7EB" }}>
-                  Opening Bal (₹)
-                </TableCell>
-                <TableCell align="right" sx={{ bgcolor: "#F9FAFB", color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, minWidth: 120, whiteSpace: "nowrap", borderBottom: "1px solid #E5E7EB" }}>
-                  Closing Bal (₹)
-                </TableCell>
-                <TableCell sx={{ bgcolor: "#F9FAFB", color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, minWidth: 110, whiteSpace: "nowrap", borderBottom: "1px solid #E5E7EB" }}>
-                  Status
-                </TableCell>
-                <TableCell sx={{ bgcolor: "#F9FAFB", color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, minWidth: 140, whiteSpace: "nowrap", borderBottom: "1px solid #E5E7EB" }}>
-                  Service Ref
-                </TableCell>
+                {!hiddenColumns.has("date_time") && (
+                  <TableCell sx={{ bgcolor: "#F9FAFB", color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, pl: 2, minWidth: 145, whiteSpace: "nowrap", borderBottom: "1px solid #E5E7EB" }}>
+                    Date / Time
+                  </TableCell>
+                )}
+                {!hiddenColumns.has("txn_id") && (
+                  <TableCell sx={{ bgcolor: "#F9FAFB", color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, minWidth: 150, whiteSpace: "nowrap", borderBottom: "1px solid #E5E7EB" }}>
+                    Txn ID
+                  </TableCell>
+                )}
+                {!hiddenColumns.has("company") && (
+                  <TableCell sx={{ bgcolor: "#F9FAFB", color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, minWidth: 120, whiteSpace: "nowrap", borderBottom: "1px solid #E5E7EB" }}>
+                    Company
+                  </TableCell>
+                )}
+                {!hiddenColumns.has("user_store") && (
+                  <TableCell sx={{ bgcolor: "#F9FAFB", color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, minWidth: 155, whiteSpace: "nowrap", borderBottom: "1px solid #E5E7EB" }}>
+                    User / Store
+                  </TableCell>
+                )}
+                {!hiddenColumns.has("user_type") && (
+                  <TableCell sx={{ bgcolor: "#F9FAFB", color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, minWidth: 105, whiteSpace: "nowrap", borderBottom: "1px solid #E5E7EB" }}>
+                    User Type
+                  </TableCell>
+                )}
+                {!hiddenColumns.has("vendor") && (
+                  <TableCell sx={{ bgcolor: "#F9FAFB", color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, minWidth: 125, whiteSpace: "nowrap", borderBottom: "1px solid #E5E7EB" }}>
+                    Vendor
+                  </TableCell>
+                )}
+                {!hiddenColumns.has("transaction_source") && (
+                  <TableCell sx={{ bgcolor: "#F9FAFB", color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, minWidth: 125, whiteSpace: "nowrap", borderBottom: "1px solid #E5E7EB" }}>
+                    Txn Source
+                  </TableCell>
+                )}
+                {!hiddenColumns.has("service_name") && (
+                  <TableCell sx={{ bgcolor: "#F9FAFB", color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, minWidth: 135, whiteSpace: "nowrap", borderBottom: "1px solid #E5E7EB" }}>
+                    Service
+                  </TableCell>
+                )}
+                {!hiddenColumns.has("entry_type") && (
+                  <TableCell sx={{ bgcolor: "#F9FAFB", color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, minWidth: 75, whiteSpace: "nowrap", borderBottom: "1px solid #E5E7EB" }}>
+                    Type
+                  </TableCell>
+                )}
+                {!hiddenColumns.has("cr") && (
+                  <TableCell align="right" sx={{ bgcolor: "#F9FAFB", color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, minWidth: 110, whiteSpace: "nowrap", borderBottom: "1px solid #E5E7EB" }}>
+                    CR (₹)
+                  </TableCell>
+                )}
+                {!hiddenColumns.has("dr") && (
+                  <TableCell align="right" sx={{ bgcolor: "#F9FAFB", color: "#DC2626", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, minWidth: 110, whiteSpace: "nowrap", borderBottom: "1px solid #E5E7EB" }}>
+                    DR (₹)
+                  </TableCell>
+                )}
+                {!hiddenColumns.has("opening_balance") && (
+                  <TableCell align="right" sx={{ bgcolor: "#F9FAFB", color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, minWidth: 120, whiteSpace: "nowrap", borderBottom: "1px solid #E5E7EB" }}>
+                    Opening Bal (₹)
+                  </TableCell>
+                )}
+                {!hiddenColumns.has("closing_balance") && (
+                  <TableCell align="right" sx={{ bgcolor: "#F9FAFB", color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, minWidth: 120, whiteSpace: "nowrap", borderBottom: "1px solid #E5E7EB" }}>
+                    Closing Bal (₹)
+                  </TableCell>
+                )}
+                {!hiddenColumns.has("status") && (
+                  <TableCell sx={{ bgcolor: "#F9FAFB", color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, minWidth: 110, whiteSpace: "nowrap", borderBottom: "1px solid #E5E7EB" }}>
+                    Status
+                  </TableCell>
+                )}
+                {!hiddenColumns.has("service_reference") && (
+                  <TableCell sx={{ bgcolor: "#F9FAFB", color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, minWidth: 140, whiteSpace: "nowrap", borderBottom: "1px solid #E5E7EB" }}>
+                    Service Ref
+                  </TableCell>
+                )}
                 <TableCell align="center" sx={{ bgcolor: "#F9FAFB", color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, pr: 2, minWidth: 85, whiteSpace: "nowrap", borderBottom: "1px solid #E5E7EB" }}>
                   Action
                 </TableCell>
@@ -1431,7 +1273,7 @@ export default function AdminTransactionReport() {
               {loading ? (
                 Array.from({ length: 8 }).map((_, idx) => (
                   <TableRow key={idx}>
-                    {Array.from({ length: 16 }).map((_, cIdx) => (
+                    {Array.from({ length: visibleColSpan }).map((_, cIdx) => (
                       <TableCell key={cIdx} sx={{ py: 1.8, borderColor: "#F1F5F9" }}>
                         <Skeleton variant="text" height={24} />
                       </TableCell>
@@ -1440,7 +1282,7 @@ export default function AdminTransactionReport() {
                 ))
               ) : items.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={16} align="center" sx={{ py: 8, borderColor: "transparent" }}>
+                  <TableCell colSpan={visibleColSpan} align="center" sx={{ py: 8, borderColor: "transparent" }}>
                     <Box sx={{ textAlign: "center" }}>
                       <AssessmentIcon sx={{ fontSize: 44, color: "#9CA3AF", mb: 1 }} />
                       <Typography sx={{ fontWeight: 800, fontSize: "15px", color: "#111827" }}>
@@ -1461,212 +1303,242 @@ export default function AdminTransactionReport() {
                       key={row.id || index}
                       hover
                       sx={{
-                        height: 50,
+                        height: rowDensityHeight,
                         "&:hover": { bgcolor: "rgba(5, 150, 105, 0.04) !important" },
                         "&:nth-of-type(even)": { bgcolor: "#FAFBFD" },
                         borderColor: "#F1F5F9",
                       }}
                     >
                       {/* Date / Time */}
-                      <TableCell sx={{ fontSize: "11.5px", py: 1.2, pl: 2, borderColor: "#F1F5F9", whiteSpace: "nowrap" }}>
-                        <Typography variant="body2" sx={{ fontWeight: 600, fontSize: "12px", color: "#111827" }}>
-                          {row.date}
-                        </Typography>
-                        <Typography variant="caption" sx={{ color: "#6B7280", fontSize: "10.5px" }}>
-                          {row.time}
-                        </Typography>
-                      </TableCell>
+                      {!hiddenColumns.has("date_time") && (
+                        <TableCell sx={{ fontSize: "11.5px", py: rowDensityPadding, pl: 2, borderColor: "#F1F5F9", whiteSpace: "nowrap" }}>
+                          <Typography variant="body2" sx={{ fontWeight: 600, fontSize: "12px", color: "#111827" }}>
+                            {row.date}
+                          </Typography>
+                          <Typography variant="caption" sx={{ color: "#6B7280", fontSize: "10.5px" }}>
+                            {row.time}
+                          </Typography>
+                        </TableCell>
+                      )}
 
                       {/* Txn ID */}
-                      <TableCell sx={{ borderColor: "#F1F5F9", whiteSpace: "nowrap" }}>
-                        <Stack direction="row" alignItems="center" spacing={0.5}>
-                          <Tooltip title={row.txn_id}>
-                            <Typography
-                              variant="body2"
-                              onClick={() => handleOpenDetail(row.txn_id)}
-                              sx={{
-                                fontFamily: "monospace",
-                                fontWeight: 700,
-                                fontSize: "12px",
-                                color: "#111827",
-                                cursor: "pointer",
-                                maxWidth: 170,
-                                overflow: "hidden",
-                                textOverflow: "ellipsis",
-                                "&:hover": { color: "#059669", textDecoration: "underline" },
-                              }}
-                            >
-                              {row.txn_id}
-                            </Typography>
-                          </Tooltip>
-                          <Tooltip title={copiedKey === `txn-${row.txn_id}` ? "Copied!" : "Copy Txn ID"}>
-                            <IconButton
-                              size="small"
-                              onClick={() => copyToClipboard(row.txn_id, `txn-${row.txn_id}`)}
-                              sx={{ p: 0.3, opacity: 0.65, "&:hover": { opacity: 1 }, color: copiedKey === `txn-${row.txn_id}` ? "#059669" : "#6B7280" }}
-                            >
-                              {copiedKey === `txn-${row.txn_id}` ? <CheckIcon sx={{ fontSize: 13 }} /> : <ContentCopyIcon sx={{ fontSize: 13 }} />}
-                            </IconButton>
-                          </Tooltip>
-                        </Stack>
-                      </TableCell>
+                      {!hiddenColumns.has("txn_id") && (
+                        <TableCell sx={{ py: rowDensityPadding, borderColor: "#F1F5F9", whiteSpace: "nowrap" }}>
+                          <Stack direction="row" alignItems="center" spacing={0.5}>
+                            <Tooltip title={row.txn_id}>
+                              <Typography
+                                variant="body2"
+                                onClick={() => handleOpenDetail(row.txn_id)}
+                                sx={{
+                                  fontFamily: "monospace",
+                                  fontWeight: 700,
+                                  fontSize: "12px",
+                                  color: "#111827",
+                                  cursor: "pointer",
+                                  maxWidth: 170,
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis",
+                                  "&:hover": { color: "#059669", textDecoration: "underline" },
+                                }}
+                              >
+                                {row.txn_id}
+                              </Typography>
+                            </Tooltip>
+                            <Tooltip title={copiedKey === `txn-${row.txn_id}` ? "Copied!" : "Copy Txn ID"}>
+                              <IconButton
+                                size="small"
+                                onClick={() => copyToClipboard(row.txn_id, `txn-${row.txn_id}`)}
+                                sx={{ p: 0.3, opacity: 0.65, "&:hover": { opacity: 1 }, color: copiedKey === `txn-${row.txn_id}` ? "#059669" : "#6B7280" }}
+                              >
+                                {copiedKey === `txn-${row.txn_id}` ? <CheckIcon sx={{ fontSize: 13 }} /> : <ContentCopyIcon sx={{ fontSize: 13 }} />}
+                              </IconButton>
+                            </Tooltip>
+                          </Stack>
+                        </TableCell>
+                      )}
 
                       {/* Company */}
-                      <TableCell sx={{ borderColor: "#F1F5F9", whiteSpace: "nowrap" }}>
-                        <Chip
-                          label={row.company_name || "—"}
-                          size="small"
-                          sx={{
-                            bgcolor: "rgba(37, 99, 235, 0.08)",
-                            color: "#2563EB",
-                            border: "1px solid rgba(37, 99, 235, 0.2)",
-                            fontWeight: 700,
-                            fontSize: "11px",
-                            height: 22,
-                          }}
-                        />
-                      </TableCell>
+                      {!hiddenColumns.has("company") && (
+                        <TableCell sx={{ py: rowDensityPadding, borderColor: "#F1F5F9", whiteSpace: "nowrap" }}>
+                          <Chip
+                            label={row.company_name || "—"}
+                            size="small"
+                            sx={{
+                              bgcolor: "rgba(37, 99, 235, 0.08)",
+                              color: "#2563EB",
+                              border: "1px solid rgba(37, 99, 235, 0.2)",
+                              fontWeight: 700,
+                              fontSize: "11px",
+                              height: 22,
+                            }}
+                          />
+                        </TableCell>
+                      )}
 
                       {/* User / Store */}
-                      <TableCell sx={{ borderColor: "#F1F5F9", whiteSpace: "nowrap" }}>
-                        <Typography variant="body2" sx={{ fontWeight: 700, fontSize: "12px", color: "#111827" }}>
-                          {row.user_name}
-                        </Typography>
-                        <Typography variant="caption" sx={{ color: "#6B7280", fontSize: "10.5px", fontFamily: "monospace" }}>
-                          {row.user_code !== "—" ? row.user_code : row.user_mobile}
-                        </Typography>
-                      </TableCell>
+                      {!hiddenColumns.has("user_store") && (
+                        <TableCell sx={{ py: rowDensityPadding, borderColor: "#F1F5F9", whiteSpace: "nowrap" }}>
+                          <Typography variant="body2" sx={{ fontWeight: 700, fontSize: "12px", color: "#111827" }}>
+                            {row.user_name}
+                          </Typography>
+                          <Typography variant="caption" sx={{ color: "#6B7280", fontSize: "10.5px", fontFamily: "monospace" }}>
+                            {row.user_code !== "—" ? row.user_code : row.user_mobile}
+                          </Typography>
+                        </TableCell>
+                      )}
 
                       {/* User Type */}
-                      <TableCell sx={{ borderColor: "#F1F5F9", whiteSpace: "nowrap" }}>
-                        <Chip
-                          label={row.user_type}
-                          size="small"
-                          sx={{
-                            bgcolor: "#F3F4F6",
-                            color: "#374151",
-                            border: "1px solid #E5E7EB",
-                            fontWeight: 700,
-                            fontSize: "10.5px",
-                            height: 21,
-                          }}
-                        />
-                      </TableCell>
+                      {!hiddenColumns.has("user_type") && (
+                        <TableCell sx={{ py: rowDensityPadding, borderColor: "#F1F5F9", whiteSpace: "nowrap" }}>
+                          <Chip
+                            label={row.user_type}
+                            size="small"
+                            sx={{
+                              bgcolor: "#F3F4F6",
+                              color: "#374151",
+                              border: "1px solid #E5E7EB",
+                              fontWeight: 700,
+                              fontSize: "10.5px",
+                              height: 21,
+                            }}
+                          />
+                        </TableCell>
+                      )}
 
                       {/* Vendor */}
-                      <TableCell sx={{ color: "#374151", fontSize: "12px", fontWeight: 600, borderColor: "#F1F5F9", whiteSpace: "nowrap" }}>
-                        {row.vendor_name}
-                      </TableCell>
+                      {!hiddenColumns.has("vendor") && (
+                        <TableCell sx={{ py: rowDensityPadding, color: "#374151", fontSize: "12px", fontWeight: 600, borderColor: "#F1F5F9", whiteSpace: "nowrap" }}>
+                          {row.vendor_name}
+                        </TableCell>
+                      )}
 
                       {/* Txn Source */}
-                      <TableCell sx={{ borderColor: "#F1F5F9", whiteSpace: "nowrap" }}>
-                        <Chip
-                          label={row.transaction_source}
-                          size="small"
-                          sx={{
-                            bgcolor: "#F8FAFC",
-                            color: "#475569",
-                            border: "1px solid #E2E8F0",
-                            fontWeight: 600,
-                            fontSize: "10.5px",
-                            height: 21,
-                          }}
-                        />
-                      </TableCell>
+                      {!hiddenColumns.has("transaction_source") && (
+                        <TableCell sx={{ py: rowDensityPadding, borderColor: "#F1F5F9", whiteSpace: "nowrap" }}>
+                          <Chip
+                            label={row.transaction_source}
+                            size="small"
+                            sx={{
+                              bgcolor: "#F8FAFC",
+                              color: "#475569",
+                              border: "1px solid #E2E8F0",
+                              fontWeight: 600,
+                              fontSize: "10.5px",
+                              height: 21,
+                            }}
+                          />
+                        </TableCell>
+                      )}
 
                       {/* Service */}
-                      <TableCell sx={{ color: "#111827", fontWeight: 700, fontSize: "12px", borderColor: "#F1F5F9", whiteSpace: "nowrap" }}>
-                        {row.service_name}
-                      </TableCell>
+                      {!hiddenColumns.has("service_name") && (
+                        <TableCell sx={{ py: rowDensityPadding, color: "#111827", fontWeight: 700, fontSize: "12px", borderColor: "#F1F5F9", whiteSpace: "nowrap" }}>
+                          {row.service_name}
+                        </TableCell>
+                      )}
 
                       {/* Type (CR/DR Badge) */}
-                      <TableCell sx={{ borderColor: "#F1F5F9", whiteSpace: "nowrap" }}>
-                        <Chip
-                          label={isCredit ? "CR" : "DR"}
-                          size="small"
-                          sx={{
-                            bgcolor: isCredit ? "rgba(16, 185, 129, 0.12)" : "rgba(239, 68, 68, 0.12)",
-                            color: isCredit ? "#059669" : "#DC2626",
-                            border: isCredit ? "1px solid rgba(16, 185, 129, 0.3)" : "1px solid rgba(239, 68, 68, 0.3)",
-                            fontWeight: 800,
-                            fontSize: "10.5px",
-                            height: 22,
-                            width: 40,
-                          }}
-                        />
-                      </TableCell>
+                      {!hiddenColumns.has("entry_type") && (
+                        <TableCell sx={{ py: rowDensityPadding, borderColor: "#F1F5F9", whiteSpace: "nowrap" }}>
+                          <Chip
+                            label={isCredit ? "CR" : "DR"}
+                            size="small"
+                            sx={{
+                              bgcolor: isCredit ? "rgba(16, 185, 129, 0.12)" : "rgba(239, 68, 68, 0.12)",
+                              color: isCredit ? "#059669" : "#DC2626",
+                              border: isCredit ? "1px solid rgba(16, 185, 129, 0.3)" : "1px solid rgba(239, 68, 68, 0.3)",
+                              fontWeight: 800,
+                              fontSize: "10.5px",
+                              height: 22,
+                              width: 40,
+                            }}
+                          />
+                        </TableCell>
+                      )}
 
                       {/* CR Amount (Strict Financial Column) */}
-                      <TableCell align="right" sx={{ borderColor: "#F1F5F9", whiteSpace: "nowrap" }}>
-                        <Typography
-                          variant="body2"
-                          sx={{
-                            fontWeight: 800,
-                            fontSize: "12.5px",
-                            fontFamily: "monospace",
-                            color: row.cr > 0 ? "#059669" : "#9CA3AF",
-                          }}
-                        >
-                          {row.cr > 0 ? formatINR(row.cr) : "—"}
-                        </Typography>
-                      </TableCell>
-
-                      {/* DR Amount (Strict Financial Column) */}
-                      <TableCell align="right" sx={{ borderColor: "#F1F5F9", whiteSpace: "nowrap" }}>
-                        <Typography
-                          variant="body2"
-                          sx={{
-                            fontWeight: 800,
-                            fontSize: "12.5px",
-                            fontFamily: "monospace",
-                            color: row.dr > 0 ? "#DC2626" : "#9CA3AF",
-                          }}
-                        >
-                          {row.dr > 0 ? formatINR(row.dr) : "—"}
-                        </Typography>
-                      </TableCell>
-
-                      {/* Opening Balance */}
-                      <TableCell align="right" sx={{ borderColor: "#F1F5F9", whiteSpace: "nowrap" }}>
-                        <Typography variant="body2" sx={{ fontWeight: 600, fontSize: "12px", fontFamily: "monospace", color: "#4B5563" }}>
-                          {formatINR(row.opening_balance)}
-                        </Typography>
-                      </TableCell>
-
-                      {/* Closing Balance */}
-                      <TableCell align="right" sx={{ borderColor: "#F1F5F9", whiteSpace: "nowrap" }}>
-                        <Typography variant="body2" sx={{ fontWeight: 700, fontSize: "12px", fontFamily: "monospace", color: "#2563EB" }}>
-                          {formatINR(row.closing_balance)}
-                        </Typography>
-                      </TableCell>
-
-                      {/* Status */}
-                      <TableCell sx={{ borderColor: "#F1F5F9", whiteSpace: "nowrap" }}>
-                        {renderStatusBadge(row.status)}
-                      </TableCell>
-
-                      {/* Service Ref */}
-                      <TableCell sx={{ borderColor: "#F1F5F9", whiteSpace: "nowrap" }}>
-                        <Tooltip title={row.service_reference || "—"}>
+                      {!hiddenColumns.has("cr") && (
+                        <TableCell align="right" sx={{ py: rowDensityPadding, borderColor: "#F1F5F9", whiteSpace: "nowrap" }}>
                           <Typography
-                            variant="caption"
+                            variant="body2"
                             sx={{
+                              fontWeight: 800,
+                              fontSize: "12.5px",
                               fontFamily: "monospace",
-                              color: "#374151",
-                              fontSize: "11.5px",
-                              maxWidth: 145,
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                              display: "inline-block",
+                              color: row.cr > 0 ? "#059669" : "#9CA3AF",
                             }}
                           >
-                            {row.service_reference}
+                            {row.cr > 0 ? formatINR(row.cr) : "—"}
                           </Typography>
-                        </Tooltip>
-                      </TableCell>
+                        </TableCell>
+                      )}
+
+                      {/* DR Amount (Strict Financial Column) */}
+                      {!hiddenColumns.has("dr") && (
+                        <TableCell align="right" sx={{ py: rowDensityPadding, borderColor: "#F1F5F9", whiteSpace: "nowrap" }}>
+                          <Typography
+                            variant="body2"
+                            sx={{
+                              fontWeight: 800,
+                              fontSize: "12.5px",
+                              fontFamily: "monospace",
+                              color: row.dr > 0 ? "#DC2626" : "#9CA3AF",
+                            }}
+                          >
+                            {row.dr > 0 ? formatINR(row.dr) : "—"}
+                          </Typography>
+                        </TableCell>
+                      )}
+
+                      {/* Opening Balance */}
+                      {!hiddenColumns.has("opening_balance") && (
+                        <TableCell align="right" sx={{ py: rowDensityPadding, borderColor: "#F1F5F9", whiteSpace: "nowrap" }}>
+                          <Typography variant="body2" sx={{ fontWeight: 600, fontSize: "12px", fontFamily: "monospace", color: "#4B5563" }}>
+                            {formatINR(row.opening_balance)}
+                          </Typography>
+                        </TableCell>
+                      )}
+
+                      {/* Closing Balance */}
+                      {!hiddenColumns.has("closing_balance") && (
+                        <TableCell align="right" sx={{ py: rowDensityPadding, borderColor: "#F1F5F9", whiteSpace: "nowrap" }}>
+                          <Typography variant="body2" sx={{ fontWeight: 700, fontSize: "12px", fontFamily: "monospace", color: "#2563EB" }}>
+                            {formatINR(row.closing_balance)}
+                          </Typography>
+                        </TableCell>
+                      )}
+
+                      {/* Status */}
+                      {!hiddenColumns.has("status") && (
+                        <TableCell sx={{ py: rowDensityPadding, borderColor: "#F1F5F9", whiteSpace: "nowrap" }}>
+                          {renderStatusBadge(row.status)}
+                        </TableCell>
+                      )}
+
+                      {/* Service Ref */}
+                      {!hiddenColumns.has("service_reference") && (
+                        <TableCell sx={{ py: rowDensityPadding, borderColor: "#F1F5F9", whiteSpace: "nowrap" }}>
+                          <Tooltip title={row.service_reference || "—"}>
+                            <Typography
+                              variant="caption"
+                              sx={{
+                                fontFamily: "monospace",
+                                color: "#374151",
+                                fontSize: "11.5px",
+                                maxWidth: 145,
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                display: "inline-block",
+                              }}
+                            >
+                              {row.service_reference}
+                            </Typography>
+                          </Tooltip>
+                        </TableCell>
+                      )}
 
                       {/* Action */}
-                      <TableCell align="center" sx={{ borderColor: "#F1F5F9", pr: 2, whiteSpace: "nowrap" }}>
+                      <TableCell align="center" sx={{ py: rowDensityPadding, borderColor: "#F1F5F9", pr: 2, whiteSpace: "nowrap" }}>
                         <Tooltip title="View Transaction Audit Trail">
                           <IconButton
                             size="small"
