@@ -111,12 +111,10 @@ export default function MobileRechargePage() {
   const submitLockRef = useRef(false);
   const [currentIdempotencyKey, setCurrentIdempotencyKey] = useState("");
 
-  // Feedback, Receipt & History
   // Feedback, Receipt & History (component memory only — never persisted in browser storage)
   const INITIAL_REPORT_LIMIT = 5;
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [transactions, setTransactions] = useState<MobileRechargeTransaction[]>([]);
-  const [loadingHistory, setLoadingHistory] = useState(false);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(false);
   const [loadingHistory, setLoadingHistory] = useState(true);
@@ -161,1154 +159,1133 @@ export default function MobileRechargePage() {
     );
   }, [rules, prepaidOp]);
 
-  const loadCatalogAndHistory = useCallback(async () => {
-    const refreshHistory = useCallback(async () => {
-      historyAbortRef.current?.abort();
-      const controller = new AbortController();
-      historyAbortRef.current = controller;
-      setLoadingHistory(true);
-      setHistoryError(null);
-      try {
-        const res = await mobileRechargeApi.listTransactions(
-          { limit: INITIAL_REPORT_LIMIT },
-          controller.signal
-        );
-        if (controller.signal.aborted) return;
-        setTransactions(res.items || []);
-        setNextCursor(res.next_cursor ?? null);
-        setHasMore(Boolean(res.has_more));
-      } catch (err) {
-        if ((err as { name?: string; code?: string })?.name === "CanceledError" || (err as { code?: string })?.code === "ERR_CANCELED") {
-          return;
-        }
-        setHistoryError(extractApiError(err, "Unable to load recent recharge transactions."));
-      } finally {
-        if (!controller.signal.aborted) {
-          setLoadingHistory(false);
-        }
+  const refreshHistory = useCallback(async () => {
+    historyAbortRef.current?.abort();
+    const controller = new AbortController();
+    historyAbortRef.current = controller;
+    setLoadingHistory(true);
+    setHistoryError(null);
+    try {
+      const res = await mobileRechargeApi.listTransactions(
+        { limit: INITIAL_REPORT_LIMIT },
+        controller.signal
+      );
+      if (controller.signal.aborted) return;
+      setTransactions(res.items || []);
+      setNextCursor(res.next_cursor ?? null);
+      setHasMore(Boolean(res.has_more));
+    } catch (err) {
+      if (
+        (err as { name?: string; code?: string })?.name === "CanceledError" ||
+        (err as { code?: string })?.code === "ERR_CANCELED"
+      ) {
+        return;
       }
-    }, []);
-
-    const loadMoreHistory = useCallback(async () => {
-      if (!hasMore || !nextCursor || loadingMore || loadMoreLockRef.current) return;
-      loadMoreLockRef.current = true;
-      const controller = new AbortController();
-      historyAbortRef.current = controller;
-      setLoadingMore(true);
-      setHistoryError(null);
-      try {
-        const res = await mobileRechargeApi.listTransactions(
-          { limit: INITIAL_REPORT_LIMIT, cursor: nextCursor },
-          controller.signal
-        );
-        if (controller.signal.aborted) return;
-        const incoming = res.items || [];
-        setTransactions((prev) => {
-          const seen = new Set(prev.map((item) => item.order_id));
-          const deduped = incoming.filter((item) => !seen.has(item.order_id));
-          return [...prev, ...deduped];
-        });
-        setNextCursor(res.next_cursor ?? null);
-        setHasMore(Boolean(res.has_more));
-      } catch (err) {
-        if ((err as { name?: string; code?: string })?.name === "CanceledError" || (err as { code?: string })?.code === "ERR_CANCELED") {
-          return;
-        }
-        setHistoryError(extractApiError(err, "Unable to load older transactions."));
-      } finally {
-        loadMoreLockRef.current = false;
-        if (!controller.signal.aborted) {
-          setLoadingMore(false);
-        }
+      setHistoryError(extractApiError(err, "Unable to load recent recharge transactions."));
+    } finally {
+      if (!controller.signal.aborted) {
+        setLoadingHistory(false);
       }
-    }, [hasMore, nextCursor, loadingMore]);
+    }
+  }, []);
 
-    const handleOpenReceipt = useCallback(async (txn: MobileRechargeTransaction) => {
-      receiptAbortRef.current?.abort();
-      const controller = new AbortController();
-      receiptAbortRef.current = controller;
-      setLoadingReceiptOrderId(txn.order_id);
-      try {
-        const res = await mobileRechargeApi.getTransaction(txn.order_id, controller.signal);
-        if (controller.signal.aborted) return;
-        setActiveReceipt(res.transaction);
-      } catch (err) {
-        if ((err as { name?: string; code?: string })?.name === "CanceledError" || (err as { code?: string })?.code === "ERR_CANCELED") {
-          return;
-        }
-        notificationUI.failure({
-          title: "Receipt Unavailable",
-          description: extractApiError(err, "Unable to fetch full transaction receipt."),
-          mode: "toast",
-        });
-      } finally {
-        if (!controller.signal.aborted) {
-          setLoadingReceiptOrderId(null);
-        }
+  const loadMoreHistory = useCallback(async () => {
+    if (!hasMore || !nextCursor || loadingMore || loadMoreLockRef.current) return;
+    loadMoreLockRef.current = true;
+    const controller = new AbortController();
+    historyAbortRef.current = controller;
+    setLoadingMore(true);
+    setHistoryError(null);
+    try {
+      const res = await mobileRechargeApi.listTransactions(
+        { limit: INITIAL_REPORT_LIMIT, cursor: nextCursor },
+        controller.signal
+      );
+      if (controller.signal.aborted) return;
+      const incoming = res.items || [];
+      setTransactions((prev) => {
+        const seen = new Set(prev.map((item) => item.order_id));
+        const deduped = incoming.filter((item) => !seen.has(item.order_id));
+        return [...prev, ...deduped];
+      });
+      setNextCursor(res.next_cursor ?? null);
+      setHasMore(Boolean(res.has_more));
+    } catch (err) {
+      if (
+        (err as { name?: string; code?: string })?.name === "CanceledError" ||
+        (err as { code?: string })?.code === "ERR_CANCELED"
+      ) {
+        return;
       }
-    }, []);
+      setHistoryError(extractApiError(err, "Unable to load older transactions."));
+    } finally {
+      loadMoreLockRef.current = false;
+      if (!controller.signal.aborted) {
+        setLoadingMore(false);
+      }
+    }
+  }, [hasMore, nextCursor, loadingMore]);
 
-    const loadCatalog = useCallback(async () => {
-      catalogAbortRef.current?.abort();
-      const controller = new AbortController();
-      catalogAbortRef.current = controller;
-      setLoadingCatalog(true);
-      try {
-        const [cat, hist] = await Promise.all([
-          mobileRechargeApi.getCatalog(),
-          mobileRechargeApi.listTransactions({ limit: 25 }),
-        ]);
-        const cat = await mobileRechargeApi.getCatalog(undefined, controller.signal);
-        if (controller.signal.aborted) return;
-        setPrepaidEnabled(cat.prepaid_enabled);
-        setPostpaidEnabled(cat.postpaid_enabled);
-        setOperators(cat.operators || []);
-        setCircles(cat.circles || []);
-        setRules(cat.rules || []);
-        setMpinConfig(cat.mpin_config || null);
-        setIsMockMode(Boolean(cat.is_mock_mode));
-        setCanSelectMockScenario(Boolean(cat.can_select_mock_scenario));
-        setMockScenarios(cat.mock_scenarios || []);
-        setMockWalletBalance(typeof cat.mock_wallet_balance === "number" ? cat.mock_wallet_balance : null);
-        setTransactions(hist.items || []);
+  const handleOpenReceipt = useCallback(async (txn: MobileRechargeTransaction) => {
+    receiptAbortRef.current?.abort();
+    const controller = new AbortController();
+    receiptAbortRef.current = controller;
+    setLoadingReceiptOrderId(txn.order_id);
+    try {
+      const res = await mobileRechargeApi.getTransaction(txn.order_id, controller.signal);
+      if (controller.signal.aborted) return;
+      setActiveReceipt(res.transaction);
+    } catch (err) {
+      if (
+        (err as { name?: string; code?: string })?.name === "CanceledError" ||
+        (err as { code?: string })?.code === "ERR_CANCELED"
+      ) {
+        return;
+      }
+      notificationUI.failure({
+        title: "Receipt Unavailable",
+        description: extractApiError(err, "Unable to fetch full transaction receipt."),
+        mode: "toast",
+      });
+    } finally {
+      if (!controller.signal.aborted) {
+        setLoadingReceiptOrderId(null);
+      }
+    }
+  }, []);
 
-        const firstPrepaid = (cat.operators || []).find(
-          (o) => o.service_mode === "PREPAID" && o.is_active
+  const loadCatalog = useCallback(async () => {
+    catalogAbortRef.current?.abort();
+    const controller = new AbortController();
+    catalogAbortRef.current = controller;
+    setLoadingCatalog(true);
+    try {
+      const cat = await mobileRechargeApi.getCatalog(undefined, controller.signal);
+      if (controller.signal.aborted) return;
+      setPrepaidEnabled(cat.prepaid_enabled);
+      setPostpaidEnabled(cat.postpaid_enabled);
+      setOperators(cat.operators || []);
+      setCircles(cat.circles || []);
+      setRules(cat.rules || []);
+      setMpinConfig(cat.mpin_config || null);
+      setIsMockMode(Boolean(cat.is_mock_mode));
+      setCanSelectMockScenario(Boolean(cat.can_select_mock_scenario));
+      setMockScenarios(cat.mock_scenarios || []);
+      setMockWalletBalance(
+        typeof cat.mock_wallet_balance === "number" ? cat.mock_wallet_balance : null
+      );
+
+      const firstPrepaid = (cat.operators || []).find(
+        (o) => o.service_mode === "PREPAID" && o.is_active
+      );
+      if (firstPrepaid) {
+        setPrepaidOp((prev) => prev || firstPrepaid.operator_code);
+      }
+      const firstPostpaid = (cat.operators || []).find(
+        (o) => o.service_mode === "POSTPAID" && o.is_active
+      );
+      if (firstPostpaid) {
+        setPostpaidOp((prev) => prev || firstPostpaid.operator_code);
+      }
+      if ((cat.circles || []).length > 0) {
+        setPrepaidCircle((prev) =>
+          cat.circles.some((c) => c.circle_id === prev) ? prev : cat.circles[0].circle_id
         );
-        if (firstPrepaid && !prepaidOp) {
-          setPrepaidOp(firstPrepaid.operator_code);
-          if (firstPrepaid) {
-            setPrepaidOp((prev) => prev || firstPrepaid.operator_code);
-          }
-          const firstPostpaid = (cat.operators || []).find(
-            (o) => o.service_mode === "POSTPAID" && o.is_active
-          );
-          if (firstPostpaid && !postpaidOp) {
-            setPostpaidOp(firstPostpaid.operator_code);
-            if (firstPostpaid) {
-              setPostpaidOp((prev) => prev || firstPostpaid.operator_code);
-            }
-            if ((cat.circles || []).length > 0 && !cat.circles.some((c) => c.circle_id === prepaidCircle)) {
-              setPrepaidCircle(cat.circles[0].circle_id);
-              if ((cat.circles || []).length > 0) {
-                setPrepaidCircle((prev) =>
-                  cat.circles.some((c) => c.circle_id === prev) ? prev : cat.circles[0].circle_id
-                );
-              }
-              if (!cat.prepaid_enabled && cat.postpaid_enabled) {
-                setActiveTab("POSTPAID");
-              }
-            } catch (err) {
-              if ((err as { name?: string; code?: string })?.name === "CanceledError" || (err as { code?: string })?.code === "ERR_CANCELED") {
-                return;
-              }
-              setErrorBanner(extractApiError(err, "Unable to load Mobile Recharge service configuration."));
-            } finally {
-              setLoadingCatalog(false);
-              if (!controller.signal.aborted) {
-                setLoadingCatalog(false);
-              }
-            }
-          }, [prepaidOp, postpaidOp, prepaidCircle]);
+      }
+      if (!cat.prepaid_enabled && cat.postpaid_enabled) {
+        setActiveTab("POSTPAID");
+      }
+    } catch (err) {
+      if (
+        (err as { name?: string; code?: string })?.name === "CanceledError" ||
+        (err as { code?: string })?.code === "ERR_CANCELED"
+      ) {
+        return;
+      }
+      setErrorBanner(extractApiError(err, "Unable to load Mobile Recharge service configuration."));
+    } finally {
+      if (!controller.signal.aborted) {
+        setLoadingCatalog(false);
+      }
+    }
   }, []);
 
   useEffect(() => {
-    void Promise.resolve().then(() => loadCatalogAndHistory());
-  }, [loadCatalogAndHistory]);
-  // Load main recharge catalog & latest 5 transactions independently without blocking each other
-  void Promise.resolve().then(() => {
-    void loadCatalog();
-    void refreshHistory();
-  });
-  return () => {
-    catalogAbortRef.current?.abort();
-    historyAbortRef.current?.abort();
-    receiptAbortRef.current?.abort();
-  };
-}, [loadCatalog, refreshHistory]);
+    void Promise.resolve().then(() => {
+      void loadCatalog();
+      void refreshHistory();
+    });
+    return () => {
+      catalogAbortRef.current?.abort();
+      historyAbortRef.current?.abort();
+      receiptAbortRef.current?.abort();
+    };
+  }, [loadCatalog, refreshHistory]);
 
-const refreshHistory = useCallback(async () => {
-  setLoadingHistory(true);
-  try {
-    const res = await mobileRechargeApi.listTransactions({ limit: 25 });
-    setTransactions(res.items || []);
-  } catch {
-    // Keep existing list on transient error
-  } finally {
-    setLoadingHistory(false);
-  }
-}, []);
-
-// Derived financial preview for Prepaid
-const prepaidPreview = useMemo(() => {
-  const amt = selectedPlan
-    ? Number(selectedPlan.amount || 0)
-    : activePrepaidRule?.allow_custom_prepaid_amount
-      ? Number(customAmount || 0)
-      : 0;
-  if (!amt || amt <= 0) {
-    return { amount: 0, fee: 0, gst: 0, commission: 0, totalDebit: 0 };
-  }
-  let commission = 0;
-  let fee = 0;
-  if (activePrepaidRule) {
-    if (activePrepaidRule.commission_type === "PERCENTAGE") {
-      commission = (amt * Number(activePrepaidRule.commission_value || 0)) / 100;
-    } else if (activePrepaidRule.commission_type === "FIXED") {
-      commission = Number(activePrepaidRule.commission_value || 0);
+  // Derived financial preview for Prepaid
+  const prepaidPreview = useMemo(() => {
+    const amt = selectedPlan
+      ? Number(selectedPlan.amount || 0)
+      : activePrepaidRule?.allow_custom_prepaid_amount
+        ? Number(customAmount || 0)
+        : 0;
+    if (!amt || amt <= 0) {
+      return { amount: 0, fee: 0, gst: 0, commission: 0, totalDebit: 0 };
     }
-    if (activePrepaidRule.fee_type === "PERCENTAGE") {
-      fee = (amt * Number(activePrepaidRule.fee_value || 0)) / 100;
-    } else if (activePrepaidRule.fee_type === "FIXED") {
-      fee = Number(activePrepaidRule.fee_value || activePrepaidRule.fixed_fee || 0);
-    } else if (activePrepaidRule.fee_type === "PERCENT_PLUS_FIXED") {
-      fee =
-        (amt * Number(activePrepaidRule.fee_value || 0)) / 100 +
-        Number(activePrepaidRule.fixed_fee || 0);
+    let commission = 0;
+    let fee = 0;
+    if (activePrepaidRule) {
+      if (activePrepaidRule.commission_type === "PERCENTAGE") {
+        commission = (amt * Number(activePrepaidRule.commission_value || 0)) / 100;
+      } else if (activePrepaidRule.commission_type === "FIXED") {
+        commission = Number(activePrepaidRule.commission_value || 0);
+      }
+      if (activePrepaidRule.fee_type === "PERCENTAGE") {
+        fee = (amt * Number(activePrepaidRule.fee_value || 0)) / 100;
+      } else if (activePrepaidRule.fee_type === "FIXED") {
+        fee = Number(activePrepaidRule.fee_value || activePrepaidRule.fixed_fee || 0);
+      } else if (activePrepaidRule.fee_type === "PERCENT_PLUS_FIXED") {
+        fee =
+          (amt * Number(activePrepaidRule.fee_value || 0)) / 100 +
+          Number(activePrepaidRule.fixed_fee || 0);
+      }
     }
-  }
-  const gst = fee > 0 ? (fee * Number(activePrepaidRule?.gst_percent || 0)) / 100 : 0;
-  return {
-    amount: amt,
-    fee: Number(fee.toFixed(2)),
-    gst: Number(gst.toFixed(2)),
-    commission: Number(commission.toFixed(2)),
-    totalDebit: Number((amt + fee + gst).toFixed(2)),
+    const gst = fee > 0 ? (fee * Number(activePrepaidRule?.gst_percent || 0)) / 100 : 0;
+    return {
+      amount: amt,
+      fee: Number(fee.toFixed(2)),
+      gst: Number(gst.toFixed(2)),
+      commission: Number(commission.toFixed(2)),
+      totalDebit: Number((amt + fee + gst).toFixed(2)),
+    };
+  }, [selectedPlan, customAmount, activePrepaidRule]);
+
+  const filteredPlans = useMemo(() => {
+    const q = planSearch.trim().toLowerCase();
+    return plans.filter((p) => {
+      if (activePlanCategory !== "ALL" && p.category !== activePlanCategory) return false;
+      if (!q) return true;
+      return (
+        String(p.amount).includes(q) ||
+        p.description.toLowerCase().includes(q) ||
+        p.validity.toLowerCase().includes(q) ||
+        p.category.toLowerCase().includes(q)
+      );
+    });
+  }, [plans, activePlanCategory, planSearch]);
+
+  const handleBrowsePlans = async (forceRefresh = false) => {
+    if (!prepaidOp || !prepaidCircle) {
+      setErrorBanner("Please select both a Prepaid Operator and Telecom Circle.");
+      return;
+    }
+    setErrorBanner(null);
+    setLoadingPlans(true);
+    try {
+      const data = await mobileRechargeApi.fetchPrepaidPlans({
+        operator_code: prepaidOp,
+        circle_id: prepaidCircle,
+        force_refresh: forceRefresh,
+      });
+      setPlans(data.plans || []);
+      setPlanCategories(data.categories || []);
+      setActivePlanCategory("ALL");
+      setPlanSearch("");
+      setPlansModalOpen(true);
+    } catch (err) {
+      const msg = extractApiError(err, "Failed to fetch live plans from provider.");
+      setErrorBanner(msg);
+      notificationUI.warning({
+        title: "Plans Unavailable",
+        description: msg,
+        mode: "toast",
+      });
+    } finally {
+      setLoadingPlans(false);
+    }
   };
-}, [selectedPlan, customAmount, activePrepaidRule]);
 
-const filteredPlans = useMemo(() => {
-  const q = planSearch.trim().toLowerCase();
-  return plans.filter((p) => {
-    if (activePlanCategory !== "ALL" && p.category !== activePlanCategory) return false;
-    if (!q) return true;
-    return (
-      String(p.amount).includes(q) ||
-      p.description.toLowerCase().includes(q) ||
-      p.validity.toLowerCase().includes(q) ||
-      p.category.toLowerCase().includes(q)
-    );
-  });
-}, [plans, activePlanCategory, planSearch]);
-
-const handleBrowsePlans = async (forceRefresh = false) => {
-  if (!prepaidOp || !prepaidCircle) {
-    setErrorBanner("Please select both a Prepaid Operator and Telecom Circle.");
-    return;
-  }
-  setErrorBanner(null);
-  setLoadingPlans(true);
-  try {
-    const data = await mobileRechargeApi.fetchPrepaidPlans({
-      operator_code: prepaidOp,
-      circle_id: prepaidCircle,
-      force_refresh: forceRefresh,
-    });
-    setPlans(data.plans || []);
-    setPlanCategories(data.categories || []);
-    setActivePlanCategory("ALL");
-    setPlanSearch("");
-    setPlansModalOpen(true);
-  } catch (err) {
-    const msg = extractApiError(err, "Failed to fetch live plans from provider.");
-    setErrorBanner(msg);
-    notificationUI.warning({
-      title: "Plans Unavailable",
-      description: msg,
-      mode: "toast",
-    });
-  } finally {
-    setLoadingPlans(false);
-  }
-};
-
-const handleFetchPostpaidBill = async (e: React.FormEvent) => {
-  e.preventDefault();
-  const cleanPostpaidMob = postpaidMobile.trim();
-  if (!isValidIndianMobile(cleanPostpaidMob)) {
-    setPostpaidSubmitErrorTick((n) => n + 1);
-    postpaidMobileRef.current?.focus();
-    setErrorBanner(
-      cleanPostpaidMob.length === 0
-        ? "Enter mobile number"
-        : cleanPostpaidMob.length < 10
-          ? "Enter all 10 digits"
-          : "Please enter a valid 10-digit mobile number"
-    );
-    return;
-  }
-  if (!postpaidOp) {
-    setErrorBanner("Select an active Postpaid operator.");
-    return;
-  }
-  setErrorBanner(null);
-  setFetchingBill(true);
-  setFetchedBill(null);
-  try {
-    const res = await mobileRechargeApi.fetchPostpaidBill({
-      mobile_number: postpaidMobile.trim(),
-      operator_code: postpaidOp,
-    });
-    setFetchedBill(res.bill);
-    notificationUI.success({
-      title: "Postpaid Bill Fetched",
-      description: `Verified bill of ${formatInr(res.bill.bill_amount)} for ${res.bill.masked_mobile}.`,
-      mode: "toast",
-    });
-  } catch (err) {
-    const msg = extractApiError(err, "Unable to fetch postpaid mobile bill.");
-    setErrorBanner(msg);
-    notificationUI.failure({
-      title: "Bill Fetch Failed",
-      description: msg,
-      mode: "toast",
-    });
-  } finally {
-    setFetchingBill(false);
-  }
-};
-
-const openConfirmModal = () => {
-  setErrorBanner(null);
-  if (activeTab === "PREPAID") {
-    const cleanPrepaidMob = prepaidMobile.trim();
-    if (!isValidIndianMobile(cleanPrepaidMob)) {
-      setPrepaidSubmitErrorTick((n) => n + 1);
-      prepaidMobileRef.current?.focus();
+  const handleFetchPostpaidBill = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanPostpaidMob = postpaidMobile.trim();
+    if (!isValidIndianMobile(cleanPostpaidMob)) {
+      setPostpaidSubmitErrorTick((n) => n + 1);
+      postpaidMobileRef.current?.focus();
       setErrorBanner(
-        cleanPrepaidMob.length === 0
+        cleanPostpaidMob.length === 0
           ? "Enter mobile number"
-          : cleanPrepaidMob.length < 10
+          : cleanPostpaidMob.length < 10
             ? "Enter all 10 digits"
             : "Please enter a valid 10-digit mobile number"
       );
       return;
     }
-    if (!prepaidOp || !prepaidCircle) {
-      setErrorBanner("Select both prepaid operator and telecom circle.");
+    if (!postpaidOp) {
+      setErrorBanner("Select an active Postpaid operator.");
       return;
     }
-    if (!selectedPlan && !activePrepaidRule?.allow_custom_prepaid_amount) {
-      setErrorBanner("Please browse and select a valid operator plan before proceeding.");
-      return;
+    setErrorBanner(null);
+    setFetchingBill(true);
+    setFetchedBill(null);
+    try {
+      const res = await mobileRechargeApi.fetchPostpaidBill({
+        mobile_number: postpaidMobile.trim(),
+        operator_code: postpaidOp,
+      });
+      setFetchedBill(res.bill);
+      notificationUI.success({
+        title: "Postpaid Bill Fetched",
+        description: `Verified bill of ${formatInr(res.bill.bill_amount)} for ${res.bill.masked_mobile}.`,
+        mode: "toast",
+      });
+    } catch (err) {
+      const msg = extractApiError(err, "Unable to fetch postpaid mobile bill.");
+      setErrorBanner(msg);
+      notificationUI.failure({
+        title: "Bill Fetch Failed",
+        description: msg,
+        mode: "toast",
+      });
+    } finally {
+      setFetchingBill(false);
     }
-    if (prepaidPreview.amount <= 0) {
-      setErrorBanner("Select a valid recharge plan.");
-      return;
-    }
-  } else if (!fetchedBill) {
-    setErrorBanner("Fetch the postpaid bill first before initiating payment.");
-    return;
-  }
+  };
 
-  setConfirmError(null);
-  setCurrentIdempotencyKey(`mr-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
-  setConfirmOpen(true);
-};
-
-const configuredPinLength: 4 | 6 = useMemo(() => {
-  if (mpinConfig?.mpin_length === 6) return 6;
-  if (mpinConfig?.mpin_length === 4) return 4;
-  return AuthEngine.getConfig().pinLength === 6 ? 6 : 4;
-}, [mpinConfig]);
-
-const handleConfirmExecute = async (submittedMpin: string): Promise<boolean> => {
-  if (submitLockRef.current || submitting) return false;
-  const cleanPin = submittedMpin.replace(/\D/g, "").slice(0, configuredPinLength);
-  if (cleanPin.length !== configuredPinLength) {
-    return false;
-  }
-
-  submitLockRef.current = true;
-  setSubmitting(true);
-  setErrorBanner(null);
-  setConfirmError(null);
-
-  try {
-    let txn: MobileRechargeTransaction;
-    const scenarioParam = isMockMode && canSelectMockScenario ? selectedMockScenario : undefined;
+  const openConfirmModal = () => {
+    setErrorBanner(null);
     if (activeTab === "PREPAID") {
-      const res = await mobileRechargeApi.submitPrepaidRecharge({
-        mobile_number: prepaidMobile.trim(),
-        operator_code: prepaidOp,
-        circle_id: prepaidCircle,
-        plan_ref_id: selectedPlan?.plan_ref_id,
-        amount: prepaidPreview.amount,
-        idempotency_key: currentIdempotencyKey,
-        mpin: cleanPin,
-        mock_scenario: scenarioParam,
-      });
-      txn = res.transaction;
-    } else {
-      if (!fetchedBill) throw new Error("Postpaid bill session expired.");
-      const res = await mobileRechargeApi.payPostpaidBill({
-        fetch_reference: fetchedBill.fetch_reference,
-        confirmed_amount: fetchedBill.bill_amount,
-        idempotency_key: currentIdempotencyKey,
-        mpin: cleanPin,
-        mock_scenario: scenarioParam,
-      });
-      txn = res.transaction;
-      setFetchedBill(null);
-    }
-
-    setConfirmOpen(false);
-    setActiveReceipt(txn);
-    if (txn.is_mock) {
-      if (typeof txn.closing_balance === "number") {
-        setMockWalletBalance(txn.closing_balance);
+      const cleanPrepaidMob = prepaidMobile.trim();
+      if (!isValidIndianMobile(cleanPrepaidMob)) {
+        setPrepaidSubmitErrorTick((n) => n + 1);
+        prepaidMobileRef.current?.focus();
+        setErrorBanner(
+          cleanPrepaidMob.length === 0
+            ? "Enter mobile number"
+            : cleanPrepaidMob.length < 10
+              ? "Enter all 10 digits"
+              : "Please enter a valid 10-digit mobile number"
+        );
+        return;
       }
-    } else {
-      if (typeof txn.closing_balance === "number") {
-        setWalletBalance(txn.closing_balance);
+      if (!prepaidOp || !prepaidCircle) {
+        setErrorBanner("Select both prepaid operator and telecom circle.");
+        return;
       }
-      void syncBalance(true);
+      if (!selectedPlan && !activePrepaidRule?.allow_custom_prepaid_amount) {
+        setErrorBanner("Please browse and select a valid operator plan before proceeding.");
+        return;
+      }
+      if (prepaidPreview.amount <= 0) {
+        setErrorBanner("Select a valid recharge plan.");
+        return;
+      }
+    } else if (!fetchedBill) {
+      setErrorBanner("Fetch the postpaid bill first before initiating payment.");
+      return;
     }
-    await refreshHistory();
 
-    if (txn.status === "SUCCESS") {
-      notificationUI.success({
-        title: activeTab === "PREPAID" ? "Mobile Recharge Successful" : "Postpaid Bill Paid",
-        description: `${txn.operator_name} • ${txn.masked_mobile} • ${formatInr(txn.recharge_amount)}`,
-        reference: txn.order_id,
-        mode: "dialog",
-        dedupeKey: `mr-res-${txn.order_id}`,
-      });
-    } else if (txn.status === "PENDING") {
-      notificationUI.warning({
-        title: "Transaction Pending",
-        description:
-          txn.status_message ||
-          "Awaiting telecom operator confirmation. Use Status Check or wait for callback.",
-        reference: txn.order_id,
+    setConfirmError(null);
+    setCurrentIdempotencyKey(`mr-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+    setConfirmOpen(true);
+  };
+
+  const configuredPinLength: 4 | 6 = useMemo(() => {
+    if (mpinConfig?.mpin_length === 6) return 6;
+    if (mpinConfig?.mpin_length === 4) return 4;
+    return AuthEngine.getConfig().pinLength === 6 ? 6 : 4;
+  }, [mpinConfig]);
+
+  const handleConfirmExecute = async (submittedMpin: string): Promise<boolean> => {
+    if (submitLockRef.current || submitting) return false;
+    const cleanPin = submittedMpin.replace(/\D/g, "").slice(0, configuredPinLength);
+    if (cleanPin.length !== configuredPinLength) {
+      return false;
+    }
+
+    submitLockRef.current = true;
+    setSubmitting(true);
+    setErrorBanner(null);
+    setConfirmError(null);
+
+    try {
+      let txn: MobileRechargeTransaction;
+      const scenarioParam = isMockMode && canSelectMockScenario ? selectedMockScenario : undefined;
+      if (activeTab === "PREPAID") {
+        const res = await mobileRechargeApi.submitPrepaidRecharge({
+          mobile_number: prepaidMobile.trim(),
+          operator_code: prepaidOp,
+          circle_id: prepaidCircle,
+          plan_ref_id: selectedPlan?.plan_ref_id,
+          amount: prepaidPreview.amount,
+          idempotency_key: currentIdempotencyKey,
+          mpin: cleanPin,
+          mock_scenario: scenarioParam,
+        });
+        txn = res.transaction;
+      } else {
+        if (!fetchedBill) throw new Error("Postpaid bill session expired.");
+        const res = await mobileRechargeApi.payPostpaidBill({
+          fetch_reference: fetchedBill.fetch_reference,
+          confirmed_amount: fetchedBill.bill_amount,
+          idempotency_key: currentIdempotencyKey,
+          mpin: cleanPin,
+          mock_scenario: scenarioParam,
+        });
+        txn = res.transaction;
+        setFetchedBill(null);
+      }
+
+      setConfirmOpen(false);
+      setActiveReceipt(txn);
+      if (txn.is_mock) {
+        if (typeof txn.closing_balance === "number") {
+          setMockWalletBalance(txn.closing_balance);
+        }
+      } else {
+        if (typeof txn.closing_balance === "number") {
+          setWalletBalance(txn.closing_balance);
+        }
+        void syncBalance(true);
+      }
+      await refreshHistory();
+
+      if (txn.status === "SUCCESS") {
+        notificationUI.success({
+          title: activeTab === "PREPAID" ? "Mobile Recharge Successful" : "Postpaid Bill Paid",
+          description: `${txn.operator_name} • ${txn.masked_mobile} • ${formatInr(txn.recharge_amount)}`,
+          reference: txn.order_id,
+          mode: "dialog",
+          dedupeKey: `mr-res-${txn.order_id}`,
+        });
+      } else if (txn.status === "PENDING") {
+        notificationUI.warning({
+          title: "Transaction Pending",
+          description:
+            txn.status_message ||
+            "Awaiting telecom operator confirmation. Use Status Check or wait for callback.",
+          reference: txn.order_id,
+          mode: "toast",
+          dedupeKey: `mr-pend-${txn.order_id}`,
+        });
+      } else {
+        setStatusModalTxn(txn);
+      }
+      return true;
+    } catch (err) {
+      const msg = extractApiError(err, "Unable to complete mobile recharge.");
+      const statusCode = (err as { response?: { status?: number } })?.response?.status;
+      if (statusCode === 423 || /locked/i.test(msg)) {
+        setMpinConfig((prev) =>
+          prev ? { ...prev, mpin_locked: true } : { mpin_enabled: true, mpin_locked: true, mpin_length: configuredPinLength }
+        );
+      }
+      setConfirmError(msg);
+      setErrorBanner(msg);
+      notificationUI.failure({
+        title: "Recharge Authorization Failed",
+        description: msg,
         mode: "toast",
-        dedupeKey: `mr-pend-${txn.order_id}`,
       });
-    } else {
-      setStatusModalTxn(txn);
+      return false;
+    } finally {
+      setSubmitting(false);
+      submitLockRef.current = false;
     }
-    return true;
-  } catch (err) {
-    const msg = extractApiError(err, "Unable to complete mobile recharge.");
-    const statusCode = (err as { response?: { status?: number } })?.response?.status;
-    if (statusCode === 423 || /locked/i.test(msg)) {
-      setMpinConfig((prev) =>
-        prev ? { ...prev, mpin_locked: true } : { mpin_enabled: true, mpin_locked: true, mpin_length: configuredPinLength }
-      );
+  };
+
+  const handleSyncStatus = async (orderId: string) => {
+    setSyncingOrderId(orderId);
+    try {
+      const res = await mobileRechargeApi.syncStatus(orderId);
+      const updated = res.transaction;
+      setTransactions((prev) => prev.map((t) => (t.order_id === orderId ? updated : t)));
+      if (activeReceipt?.order_id === orderId) {
+        setActiveReceipt(updated);
+      }
+      if (updated.status === "SUCCESS") {
+        notificationUI.success({
+          title: "Recharge Confirmed",
+          description: `Order ${orderId} is now SUCCESS.`,
+          mode: "toast",
+        });
+      } else if (updated.status === "REVERSED" || updated.status === "FAILED") {
+        setStatusModalTxn(updated);
+      } else {
+        notificationUI.warning({
+          title: "Still Pending",
+          description:
+            updated.customer_message ||
+            updated.status_message ||
+            "Operator confirmation still in progress.",
+          mode: "toast",
+        });
+      }
+    } catch (err) {
+      notificationUI.failure({
+        title: "Status Check Error",
+        description: extractApiError(err, "Failed to sync provider status."),
+        mode: "toast",
+      });
+    } finally {
+      setSyncingOrderId(null);
     }
-    setConfirmError(msg);
-    setErrorBanner(msg);
-    notificationUI.failure({
-      title: "Recharge Authorization Failed",
-      description: msg,
-      mode: "toast",
-    });
-    return false;
-  } finally {
-    setSubmitting(false);
-    submitLockRef.current = false;
+  };
+
+  if (!branding) {
+    return null;
   }
-};
 
-const handleSyncStatus = async (orderId: string) => {
-  setSyncingOrderId(orderId);
-  try {
-    const res = await mobileRechargeApi.syncStatus(orderId);
-    const updated = res.transaction;
-    setTransactions((prev) => prev.map((t) => (t.order_id === orderId ? updated : t)));
-    if (activeReceipt?.order_id === orderId) {
-      setActiveReceipt(updated);
-    }
-    if (updated.status === "SUCCESS") {
-      notificationUI.success({
-        title: "Recharge Confirmed",
-        description: `Order ${orderId} is now SUCCESS.`,
-        mode: "toast",
-      });
-    } else if (updated.status === "REVERSED" || updated.status === "FAILED") {
-      setStatusModalTxn(updated);
-    } else {
-      notificationUI.warning({
-        title: "Still Pending",
-        description:
-          updated.customer_message ||
-          updated.status_message ||
-          "Operator confirmation still in progress.",
-        mode: "toast",
-      });
-    }
-  } catch (err) {
-    notificationUI.failure({
-      title: "Status Check Error",
-      description: extractApiError(err, "Failed to sync provider status."),
-      mode: "toast",
-    });
-  } finally {
-    setSyncingOrderId(null);
-  }
-};
-
-if (!branding) {
-  return null;
-}
-
-return (
-  <div className="max-w-7xl mx-auto space-y-6 pb-10">
-    {/* Header Banner */}
-    <div className="ent-card p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-l-4 border-[var(--company-primary,#A20A3A)]">
-      <div className="flex items-center gap-3.5">
-        <div
-          className="w-11 h-11 rounded-xl flex items-center justify-center text-white shadow-sm shrink-0"
-          style={{
-            background:
-              "linear-gradient(135deg, var(--company-primary, #A20A3A), var(--company-secondary, #FF9933))",
-          }}
-        >
-          <Smartphone className="w-5 h-5" />
-        </div>
-        <div>
-          <h1 className="text-lg font-bold text-slate-900">
-            Mobile Prepaid &amp; Postpaid Recharge
-          </h1>
-          <p className="text-xs text-slate-600 mt-0.5">
-            Plan-verified Prepaid top-ups and Bill-Fetch Postpaid payments powered by{" "}
-            <span className="font-semibold text-slate-800">{branding.display_name}</span>
-          </p>
-        </div>
-      </div>
-
-      <div className="flex items-center gap-2">
-        <button
-          type="button"
-          onClick={() => {
-            setActiveTab("PREPAID");
-            setErrorBanner(null);
-          }}
-          disabled={!prepaidEnabled}
-          className={`px-4 py-2 rounded-xl text-xs font-semibold border transition-all ${activeTab === "PREPAID"
-            ? "text-white border-transparent shadow-sm"
-            : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
-            } disabled:opacity-50`}
-          style={
-            activeTab === "PREPAID"
-              ? { backgroundColor: "var(--company-primary, #A20A3A)" }
-              : undefined
-          }
-        >
-          Prepaid Recharge
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setActiveTab("POSTPAID");
-            setErrorBanner(null);
-          }}
-          disabled={!postpaidEnabled}
-          className={`px-4 py-2 rounded-xl text-xs font-semibold border transition-all ${activeTab === "POSTPAID"
-            ? "text-white border-transparent shadow-sm"
-            : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
-            } disabled:opacity-50`}
-          style={
-            activeTab === "POSTPAID"
-              ? { backgroundColor: "var(--company-primary, #A20A3A)" }
-              : undefined
-          }
-        >
-          Postpaid Bill Payment
-        </button>
-      </div>
-    </div>
-
-    {isMockMode && (
-      <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-amber-200 text-amber-950 border border-amber-400">
-              DEV / MOCK MODE
-            </span>
-            <p className="text-xs font-semibold">
-              Simulated execution active — zero live vendor API calls and zero real wallet balance changes.
+  return (
+    <div className="max-w-7xl mx-auto space-y-6 pb-10">
+      {/* Header Banner */}
+      <div className="ent-card p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-l-4 border-[var(--company-primary,#A20A3A)]">
+        <div className="flex items-center gap-3.5">
+          <div
+            className="w-11 h-11 rounded-xl flex items-center justify-center text-white shadow-sm shrink-0"
+            style={{
+              background:
+                "linear-gradient(135deg, var(--company-primary, #A20A3A), var(--company-secondary, #FF9933))",
+            }}
+          >
+            <Smartphone className="w-5 h-5" />
+          </div>
+          <div>
+            <h1 className="text-lg font-bold text-slate-900">
+              Mobile Prepaid &amp; Postpaid Recharge
+            </h1>
+            <p className="text-xs text-slate-600 mt-0.5">
+              Plan-verified Prepaid top-ups and Bill-Fetch Postpaid payments powered by{" "}
+              <span className="font-semibold text-slate-800">{branding.display_name}</span>
             </p>
           </div>
-          {mockWalletBalance !== null && (
-            <span className="px-3 py-1 rounded-lg bg-white border border-amber-300 text-xs font-bold text-amber-950">
-              Mock Test Wallet: {formatInr(mockWalletBalance)}
-            </span>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab("PREPAID");
+              setErrorBanner(null);
+            }}
+            disabled={!prepaidEnabled}
+            className={`px-4 py-2 rounded-xl text-xs font-semibold border transition-all ${activeTab === "PREPAID"
+              ? "text-white border-transparent shadow-sm"
+              : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
+              } disabled:opacity-50`}
+            style={
+              activeTab === "PREPAID"
+                ? { backgroundColor: "var(--company-primary, #A20A3A)" }
+                : undefined
+            }
+          >
+            Prepaid Recharge
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab("POSTPAID");
+              setErrorBanner(null);
+            }}
+            disabled={!postpaidEnabled}
+            className={`px-4 py-2 rounded-xl text-xs font-semibold border transition-all ${activeTab === "POSTPAID"
+              ? "text-white border-transparent shadow-sm"
+              : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
+              } disabled:opacity-50`}
+            style={
+              activeTab === "POSTPAID"
+                ? { backgroundColor: "var(--company-primary, #A20A3A)" }
+                : undefined
+            }
+          >
+            Postpaid Bill Payment
+          </button>
+        </div>
+      </div>
+
+      {isMockMode && (
+        <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-amber-200 text-amber-950 border border-amber-400">
+                DEV / MOCK MODE
+              </span>
+              <p className="text-xs font-semibold">
+                Simulated execution active — zero live vendor API calls and zero real wallet balance changes.
+              </p>
+            </div>
+            {mockWalletBalance !== null && (
+              <span className="px-3 py-1 rounded-lg bg-white border border-amber-300 text-xs font-bold text-amber-950">
+                Mock Test Wallet: {formatInr(mockWalletBalance)}
+              </span>
+            )}
+          </div>
+          {canSelectMockScenario && mockScenarios.length > 0 && (
+            <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-amber-200">
+              <label
+                htmlFor="mock-scenario-select"
+                className="text-xs font-bold text-amber-950 shrink-0"
+              >
+                Mock Testing Scenario (Authorized):
+              </label>
+              <select
+                id="mock-scenario-select"
+                value={selectedMockScenario}
+                onChange={(e) => setSelectedMockScenario(e.target.value)}
+                className="ent-input text-xs py-1.5 bg-white border-amber-300 max-w-xs"
+              >
+                {mockScenarios.map((sc) => (
+                  <option key={sc.code} value={sc.code}>
+                    {sc.label} ({sc.code})
+                  </option>
+                ))}
+              </select>
+              <span className="text-[11px] text-amber-800">
+                {mockScenarios.find((s) => s.code === selectedMockScenario)?.description}
+              </span>
+            </div>
           )}
         </div>
-        {canSelectMockScenario && mockScenarios.length > 0 && (
-          <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-amber-200">
-            <label
-              htmlFor="mock-scenario-select"
-              className="text-xs font-bold text-amber-950 shrink-0"
-            >
-              Mock Testing Scenario (Authorized):
-            </label>
-            <select
-              id="mock-scenario-select"
-              value={selectedMockScenario}
-              onChange={(e) => setSelectedMockScenario(e.target.value)}
-              className="ent-input text-xs py-1.5 bg-white border-amber-300 max-w-xs"
-            >
-              {mockScenarios.map((sc) => (
-                <option key={sc.code} value={sc.code}>
-                  {sc.label} ({sc.code})
-                </option>
-              ))}
-            </select>
-            <span className="text-[11px] text-amber-800">
-              {mockScenarios.find((s) => s.code === selectedMockScenario)?.description}
-            </span>
-          </div>
-        )}
-      </div>
-    )}
+      )}
 
-    {errorBanner && (
-      <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2 font-medium">
-          <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
-          <span>{errorBanner}</span>
+      {errorBanner && (
+        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 font-medium">
+            <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+            <span>{errorBanner}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setErrorBanner(null)}
+            className="text-rose-500 hover:text-rose-700"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={() => setErrorBanner(null)}
-          className="text-rose-500 hover:text-rose-700"
-        >
-          <X className="w-4 h-4" />
-        </button>
-      </div>
-    )}
+      )}
 
-    {/* Main Content Grid */}
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-      {/* Left Form Panel */}
-      <div className="lg:col-span-7 ent-card p-6 space-y-5">
-        {loadingCatalog ? (
-          <div className="py-12 text-center text-sm text-slate-500 flex items-center justify-center gap-2">
-            <RefreshCw className="w-4 h-4 animate-spin" />
-            Loading telecom operators &amp; company rules...
-          </div>
-        ) : activeTab === "PREPAID" ? (
-          !prepaidEnabled ? (
-            <div className="p-6 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-sm">
-              Mobile Prepaid Recharge is currently disabled for your company by the administrator.
+      {/* Main Content Grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* Left Form Panel */}
+        <div className="lg:col-span-7 ent-card p-6 space-y-5">
+          {loadingCatalog ? (
+            <div className="py-12 text-center text-sm text-slate-500 flex items-center justify-center gap-2">
+              <RefreshCw className="w-4 h-4 animate-spin" />
+              Loading telecom operators &amp; company rules...
             </div>
-          ) : (
-            <div className="space-y-4">
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                  <Zap className="w-4 h-4 text-[var(--company-primary,#A20A3A)]" />
-                  Prepaid Mobile Details
-                </h2>
-                <span className="text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700">
-                  Plan Verification Enforced
-                </span>
+          ) : activeTab === "PREPAID" ? (
+            !prepaidEnabled ? (
+              <div className="p-6 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-sm">
+                Mobile Prepaid Recharge is currently disabled for your company by the administrator.
               </div>
-
-              <MobileNumberField
-                ref={prepaidMobileRef}
-                id="prepaid-mobile"
-                label="10-Digit Mobile Number"
-                value={prepaidMobile}
-                onChange={setPrepaidMobile}
-                submitErrorTick={prepaidSubmitErrorTick}
-                placeholder="Enter 10-digit mobile number"
-              />
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="ent-label text-slate-800" htmlFor="prepaid-operator">
-                    Telecom Operator
-                  </label>
-                  <OperatorSelect
-                    id="prepaid-operator"
-                    ariaLabel="Telecom Operator"
-                    operators={prepaidOperators}
-                    value={prepaidOp}
-                    placeholder="No configured prepaid operators"
-                    onChange={(nextOp) => {
-                      setPrepaidOp(nextOp);
-                      setSelectedPlan(null);
-                      setPlans([]);
-                    }}
-                  />
+            ) : (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                    <Zap className="w-4 h-4 text-[var(--company-primary,#A20A3A)]" />
+                    Prepaid Mobile Details
+                  </h2>
+                  <span className="text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700">
+                    Plan Verification Enforced
+                  </span>
                 </div>
 
-                <div>
-                  <label className="ent-label text-slate-800" htmlFor="prepaid-circle">
-                    Telecom Circle
-                  </label>
-                  <select
-                    id="prepaid-circle"
-                    value={prepaidCircle}
-                    onChange={(e) => {
-                      setPrepaidCircle(e.target.value);
-                      setSelectedPlan(null);
-                      setPlans([]);
-                    }}
-                    className="ent-input text-sm text-slate-900 bg-white border-slate-300"
-                  >
-                    {circles.map((c) => (
-                      <option key={c.circle_id} value={c.circle_id}>
-                        {c.circle_name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
+                <MobileNumberField
+                  ref={prepaidMobileRef}
+                  id="prepaid-mobile"
+                  label="10-Digit Mobile Number"
+                  value={prepaidMobile}
+                  onChange={setPrepaidMobile}
+                  submitErrorTick={prepaidSubmitErrorTick}
+                  placeholder="Enter 10-digit mobile number"
+                />
 
-              {/* Plan Selection Card */}
-              <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <p className="text-xs font-bold text-slate-800">Selected Recharge Plan</p>
-                    <p className="text-[11px] text-slate-500">
-                      Plans are fetched live from EarthlyPath for the selected operator &amp; circle.
-                    </p>
+                    <label className="ent-label text-slate-800" htmlFor="prepaid-operator">
+                      Telecom Operator
+                    </label>
+                    <OperatorSelect
+                      id="prepaid-operator"
+                      ariaLabel="Telecom Operator"
+                      operators={prepaidOperators}
+                      value={prepaidOp}
+                      placeholder="No configured prepaid operators"
+                      onChange={(nextOp) => {
+                        setPrepaidOp(nextOp);
+                        setSelectedPlan(null);
+                        setPlans([]);
+                      }}
+                    />
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => handleBrowsePlans(false)}
-                    disabled={loadingPlans || !prepaidOp || !prepaidCircle}
-                    className="px-3.5 py-2 rounded-xl text-xs font-semibold text-white flex items-center gap-1.5 shadow-sm disabled:opacity-50"
-                    style={{ backgroundColor: "var(--company-primary, #A20A3A)" }}
-                  >
-                    {loadingPlans ? (
-                      <>
-                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                        Fetching Plans...
-                      </>
-                    ) : (
-                      <>
-                        <Sparkles className="w-3.5 h-3.5" />
-                        Browse Plans
-                      </>
-                    )}
-                  </button>
+
+                  <div>
+                    <label className="ent-label text-slate-800" htmlFor="prepaid-circle">
+                      Telecom Circle
+                    </label>
+                    <select
+                      id="prepaid-circle"
+                      value={prepaidCircle}
+                      onChange={(e) => {
+                        setPrepaidCircle(e.target.value);
+                        setSelectedPlan(null);
+                        setPlans([]);
+                      }}
+                      className="ent-input text-sm text-slate-900 bg-white border-slate-300"
+                    >
+                      {circles.map((c) => (
+                        <option key={c.circle_id} value={c.circle_id}>
+                          {c.circle_name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
 
-                {selectedPlan ? (
-                  <div className="p-3.5 rounded-xl bg-white border border-emerald-200 flex items-start justify-between gap-3">
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <span className="text-base font-extrabold text-slate-900">
-                          {formatInr(selectedPlan.amount)}
-                        </span>
-                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
-                          {selectedPlan.category}
-                        </span>
-                        {selectedPlan.validity && (
-                          <span className="text-[11px] font-medium text-slate-600">
-                            • Validity: {selectedPlan.validity}
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-xs text-slate-600 leading-relaxed">
-                        {selectedPlan.description}
+                {/* Plan Selection Card */}
+                <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-bold text-slate-800">Selected Recharge Plan</p>
+                      <p className="text-[11px] text-slate-500">
+                        Plans are fetched live from EarthlyPath for the selected operator &amp; circle.
                       </p>
                     </div>
                     <button
                       type="button"
-                      onClick={() => setSelectedPlan(null)}
-                      className="text-slate-400 hover:text-slate-700 p-1"
-                      title="Clear selected plan"
+                      onClick={() => handleBrowsePlans(false)}
+                      disabled={loadingPlans || !prepaidOp || !prepaidCircle}
+                      className="px-3.5 py-2 rounded-xl text-xs font-semibold text-white flex items-center gap-1.5 shadow-sm disabled:opacity-50"
+                      style={{ backgroundColor: "var(--company-primary, #A20A3A)" }}
                     >
-                      <X className="w-4 h-4" />
+                      {loadingPlans ? (
+                        <>
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                          Fetching Plans...
+                        </>
+                      ) : (
+                        <>
+                          <Sparkles className="w-3.5 h-3.5" />
+                          Browse Plans
+                        </>
+                      )}
                     </button>
                   </div>
-                ) : activePrepaidRule?.allow_custom_prepaid_amount ? (
-                  <div>
-                    <label className="ent-label text-slate-700" htmlFor="custom-amt">
-                      Plan Amount (Custom Authorized)
-                    </label>
-                    <input
-                      id="custom-amt"
-                      type="number"
-                      min={activePrepaidRule.min_amount}
-                      max={activePrepaidRule.max_amount}
-                      value={customAmount}
-                      onChange={(e) => setCustomAmount(e.target.value)}
-                      placeholder="Enter authorized amount or browse plans"
-                      className="ent-input text-sm bg-white border-slate-300"
-                    />
-                  </div>
-                ) : (
-                  <div className="p-3 rounded-lg bg-white border border-dashed border-slate-300 text-xs text-slate-600 flex items-center gap-2">
-                    <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    Click <strong>Browse Plans</strong> above to select an approved operator plan.
-                  </div>
-                )}
-              </div>
 
-              <button
-                type="button"
-                onClick={openConfirmModal}
-                disabled={prepaidPreview.amount <= 0 || prepaidMobile.length !== 10}
-                className="ent-btn w-full py-3 rounded-xl text-sm font-bold text-white flex items-center justify-center gap-2 shadow-sm disabled:opacity-50"
-                style={{
-                  background:
-                    "linear-gradient(135deg, var(--company-primary, #A20A3A), var(--company-secondary, #FF9933))",
-                }}
-              >
-                <ShieldCheck className="w-4 h-4" />
-                Proceed to Recharge {prepaidPreview.totalDebit > 0 ? formatInr(prepaidPreview.totalDebit) : ""}
-              </button>
-            </div>
-          )
-        ) : !postpaidEnabled ? (
-          <div className="p-6 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-sm">
-            Mobile Postpaid Bill Payment is currently disabled for your company by the administrator.
-          </div>
-        ) : (
-          <form onSubmit={handleFetchPostpaidBill} className="space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                <Receipt className="w-4 h-4 text-[var(--company-primary,#A20A3A)]" />
-                Postpaid Bill Fetch &amp; Payment
-              </h2>
-              <span className="text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700">
-                Live Bill Fetch Mandatory
-              </span>
-            </div>
-
-            {postpaidOperators.length === 0 ? (
-              <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2.5">
-                <Info className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-                <div>
-                  <p className="font-bold">Postpaid Operator Codes Pending Configuration</p>
-                  <p className="mt-1">
-                    Configure &amp; verify official EarthlyPath Postpaid operator codes in Admin &rarr;
-                    Mobile Recharge Config before fetching postpaid bills.
-                  </p>
-                </div>
-              </div>
-            ) : null}
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="ent-label text-slate-800" htmlFor="postpaid-operator">
-                  Postpaid Operator
-                </label>
-                <OperatorSelect
-                  id="postpaid-operator"
-                  ariaLabel="Postpaid Operator"
-                  operators={postpaidOperators}
-                  value={postpaidOp}
-                  placeholder="No configured postpaid operators"
-                  onChange={(nextOp) => {
-                    setPostpaidOp(nextOp);
-                    setFetchedBill(null);
-                  }}
-                />
-              </div>
-
-              <MobileNumberField
-                ref={postpaidMobileRef}
-                id="postpaid-mobile"
-                label="10-Digit Postpaid Number"
-                value={postpaidMobile}
-                onChange={(val) => {
-                  setPostpaidMobile(val);
-                  setFetchedBill(null);
-                }}
-                submitErrorTick={postpaidSubmitErrorTick}
-                placeholder="Enter 10-digit postpaid number"
-              />
-            </div>
-
-            <button
-              type="submit"
-              disabled={fetchingBill || !postpaidOp || postpaidMobile.length !== 10}
-              className="ent-btn w-full py-2.5 rounded-xl text-xs font-bold text-white flex items-center justify-center gap-2 disabled:opacity-50"
-              style={{ backgroundColor: "var(--company-primary, #A20A3A)" }}
-            >
-              {fetchingBill ? (
-                <>
-                  <RefreshCw className="w-4 h-4 animate-spin" />
-                  Fetching Postpaid Bill...
-                </>
-              ) : (
-                <>
-                  <Search className="w-4 h-4" />
-                  Fetch Postpaid Bill
-                </>
-              )}
-            </button>
-
-            {fetchedBill && (
-              <div className="p-4 rounded-xl border border-emerald-200 bg-emerald-50/40 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <OperatorLogo
-                      operatorCode={fetchedBill.operator_code}
-                      operatorName={fetchedBill.operator_name}
-                      logoUrl={fetchedBill.logo_url ?? selectedPostpaidOperator?.logo_url}
-                      size="sm"
-                    />
-                    <div>
-                      <span className="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                        Bill Verified &amp; Locked
-                      </span>
-                      <p className="text-[11px] font-semibold text-slate-700">
-                        {fetchedBill.operator_name} • {fetchedBill.masked_mobile}
-                      </p>
+                  {selectedPlan ? (
+                    <div className="p-3.5 rounded-xl bg-white border border-emerald-200 flex items-start justify-between gap-3">
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2">
+                          <span className="text-base font-extrabold text-slate-900">
+                            {formatInr(selectedPlan.amount)}
+                          </span>
+                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                            {selectedPlan.category}
+                          </span>
+                          {selectedPlan.validity && (
+                            <span className="text-[11px] font-medium text-slate-600">
+                              • Validity: {selectedPlan.validity}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-600 leading-relaxed">
+                          {selectedPlan.description}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedPlan(null)}
+                        className="text-slate-400 hover:text-slate-700 p-1"
+                        title="Clear selected plan"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
                     </div>
-                  </div>
-                  <span className="text-[11px] text-slate-600">
-                    Validation ID: <strong className="text-slate-900">{fetchedBill.bill_validation_id}</strong>
-                  </span>
+                  ) : activePrepaidRule?.allow_custom_prepaid_amount ? (
+                    <div>
+                      <label className="ent-label text-slate-700" htmlFor="custom-amt">
+                        Plan Amount (Custom Authorized)
+                      </label>
+                      <input
+                        id="custom-amt"
+                        type="number"
+                        min={activePrepaidRule.min_amount}
+                        max={activePrepaidRule.max_amount}
+                        value={customAmount}
+                        onChange={(e) => setCustomAmount(e.target.value)}
+                        placeholder="Enter authorized amount or browse plans"
+                        className="ent-input text-sm bg-white border-slate-300"
+                      />
+                    </div>
+                  ) : (
+                    <div className="p-3 rounded-lg bg-white border border-dashed border-slate-300 text-xs text-slate-600 flex items-center gap-2">
+                      <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      Click <strong>Browse Plans</strong> above to select an approved operator plan.
+                    </div>
+                  )}
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
-                  <div>
-                    <p className="text-slate-500">Customer Name</p>
-                    <p className="font-semibold text-slate-900">{fetchedBill.consumer_name || "Subscriber"}</p>
-                  </div>
-                  <div>
-                    <p className="text-slate-500">Bill Date</p>
-                    <p className="font-semibold text-slate-900">{fetchedBill.bill_date || "—"}</p>
-                  </div>
-                  <div>
-                    <p className="text-slate-500">Due Date</p>
-                    <p className="font-semibold text-slate-900">{fetchedBill.due_date || "—"}</p>
-                  </div>
-                  <div>
-                    <p className="text-slate-500">Official Bill Amount</p>
-                    <p className="font-extrabold text-slate-900 text-sm">
-                      {formatInr(fetchedBill.bill_amount)}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-slate-500">Fee + GST</p>
-                    <p className="font-semibold text-slate-900">
-                      {formatInr(fetchedBill.service_fee + fetchedBill.gst_amount)}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-slate-500">Total Wallet Debit</p>
-                    <p className="font-extrabold text-[var(--company-primary,#A20A3A)] text-sm">
-                      {formatInr(fetchedBill.total_debit_amount)}
-                    </p>
-                  </div>
-                </div>
+
                 <button
                   type="button"
                   onClick={openConfirmModal}
-                  className="ent-btn w-full py-3 rounded-xl text-sm font-bold text-white flex items-center justify-center gap-2 shadow-sm"
+                  disabled={prepaidPreview.amount <= 0 || prepaidMobile.length !== 10}
+                  className="ent-btn w-full py-3 rounded-xl text-sm font-bold text-white flex items-center justify-center gap-2 shadow-sm disabled:opacity-50"
                   style={{
                     background:
                       "linear-gradient(135deg, var(--company-primary, #A20A3A), var(--company-secondary, #FF9933))",
                   }}
                 >
                   <ShieldCheck className="w-4 h-4" />
-                  Pay Postpaid Bill {formatInr(fetchedBill.total_debit_amount)}
+                  Proceed to Recharge {prepaidPreview.totalDebit > 0 ? formatInr(prepaidPreview.totalDebit) : ""}
                 </button>
               </div>
-            )}
-          </form>
-        )}
-      </div>
-
-      {/* Right Summary & Receipt Panel */}
-      <div className="lg:col-span-5 space-y-5">
-        <div className="ent-card p-5 space-y-3">
-          <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-            <FileText className="w-4 h-4 text-[var(--company-primary,#A20A3A)]" />
-            Transaction Breakdown
-          </h3>
-          <div className="space-y-2.5 text-xs">
-            <div className="flex justify-between py-1.5 border-b border-slate-100">
-              <span className="text-slate-600">Service Mode</span>
-              <span className="font-semibold text-slate-900">
-                Mobile {activeTab === "PREPAID" ? "Prepaid Recharge" : "Postpaid Bill"}
-              </span>
+            )
+          ) : !postpaidEnabled ? (
+            <div className="p-6 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-sm">
+              Mobile Postpaid Bill Payment is currently disabled for your company by the administrator.
             </div>
-            <div className="flex items-center justify-between py-1.5 border-b border-slate-100 gap-2">
-              <span className="text-slate-600">Operator</span>
-              {(activeTab === "PREPAID" ? selectedPrepaidOperator : selectedPostpaidOperator) ? (
-                <span className="inline-flex items-center gap-2 font-semibold text-slate-900 min-w-0">
-                  <OperatorLogo
-                    operatorCode={
-                      activeTab === "PREPAID"
-                        ? selectedPrepaidOperator?.operator_code
-                        : fetchedBill?.operator_code || selectedPostpaidOperator?.operator_code
-                    }
-                    providerOpCode={
-                      activeTab === "PREPAID"
-                        ? selectedPrepaidOperator?.earthlypath_op_code
-                        : selectedPostpaidOperator?.earthlypath_op_code
-                    }
-                    operatorName={
-                      activeTab === "PREPAID"
-                        ? selectedPrepaidOperator?.operator_name
-                        : fetchedBill?.operator_name || selectedPostpaidOperator?.operator_name
-                    }
-                    logoUrl={
-                      activeTab === "PREPAID"
-                        ? selectedPrepaidOperator?.logo_url
-                        : fetchedBill?.logo_url ?? selectedPostpaidOperator?.logo_url
-                    }
-                    size="xs"
-                  />
-                  <span className="truncate">
-                    {activeTab === "PREPAID"
-                      ? selectedPrepaidOperator?.operator_name
-                      : fetchedBill?.operator_name || selectedPostpaidOperator?.operator_name}
-                  </span>
+          ) : (
+            <form onSubmit={handleFetchPostpaidBill} className="space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <Receipt className="w-4 h-4 text-[var(--company-primary,#A20A3A)]" />
+                  Postpaid Bill Fetch &amp; Payment
+                </h2>
+                <span className="text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700">
+                  Live Bill Fetch Mandatory
                 </span>
-              ) : (
-                <span className="text-slate-400">Not selected</span>
+              </div>
+
+              {postpaidOperators.length === 0 ? (
+                <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2.5">
+                  <Info className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-bold">Postpaid Operator Codes Pending Configuration</p>
+                    <p className="mt-1">
+                      Configure &amp; verify official EarthlyPath Postpaid operator codes in Admin &rarr;
+                      Mobile Recharge Config before fetching postpaid bills.
+                    </p>
+                  </div>
+                </div>
+              ) : null}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="ent-label text-slate-800" htmlFor="postpaid-operator">
+                    Postpaid Operator
+                  </label>
+                  <OperatorSelect
+                    id="postpaid-operator"
+                    ariaLabel="Postpaid Operator"
+                    operators={postpaidOperators}
+                    value={postpaidOp}
+                    placeholder="No configured postpaid operators"
+                    onChange={(nextOp) => {
+                      setPostpaidOp(nextOp);
+                      setFetchedBill(null);
+                    }}
+                  />
+                </div>
+
+                <MobileNumberField
+                  ref={postpaidMobileRef}
+                  id="postpaid-mobile"
+                  label="10-Digit Postpaid Number"
+                  value={postpaidMobile}
+                  onChange={(val) => {
+                    setPostpaidMobile(val);
+                    setFetchedBill(null);
+                  }}
+                  submitErrorTick={postpaidSubmitErrorTick}
+                  placeholder="Enter 10-digit postpaid number"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={fetchingBill || !postpaidOp || postpaidMobile.length !== 10}
+                className="ent-btn w-full py-2.5 rounded-xl text-xs font-bold text-white flex items-center justify-center gap-2 disabled:opacity-50"
+                style={{ backgroundColor: "var(--company-primary, #A20A3A)" }}
+              >
+                {fetchingBill ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    Fetching Postpaid Bill...
+                  </>
+                ) : (
+                  <>
+                    <Search className="w-4 h-4" />
+                    Fetch Postpaid Bill
+                  </>
+                )}
+              </button>
+
+              {fetchedBill && (
+                <div className="p-4 rounded-xl border border-emerald-200 bg-emerald-50/40 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <OperatorLogo
+                        operatorCode={fetchedBill.operator_code}
+                        operatorName={fetchedBill.operator_name}
+                        logoUrl={fetchedBill.logo_url ?? selectedPostpaidOperator?.logo_url}
+                        size="sm"
+                      />
+                      <div>
+                        <span className="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                          Bill Verified &amp; Locked
+                        </span>
+                        <p className="text-[11px] font-semibold text-slate-700">
+                          {fetchedBill.operator_name} • {fetchedBill.masked_mobile}
+                        </p>
+                      </div>
+                    </div>
+                    <span className="text-[11px] text-slate-600">
+                      Validation ID: <strong className="text-slate-900">{fetchedBill.bill_validation_id}</strong>
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
+                    <div>
+                      <p className="text-slate-500">Customer Name</p>
+                      <p className="font-semibold text-slate-900">{fetchedBill.consumer_name || "Subscriber"}</p>
+                    </div>
+                    <div>
+                      <p className="text-slate-500">Bill Date</p>
+                      <p className="font-semibold text-slate-900">{fetchedBill.bill_date || "—"}</p>
+                    </div>
+                    <div>
+                      <p className="text-slate-500">Due Date</p>
+                      <p className="font-semibold text-slate-900">{fetchedBill.due_date || "—"}</p>
+                    </div>
+                    <div>
+                      <p className="text-slate-500">Official Bill Amount</p>
+                      <p className="font-extrabold text-slate-900 text-sm">
+                        {formatInr(fetchedBill.bill_amount)}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-slate-500">Fee + GST</p>
+                      <p className="font-semibold text-slate-900">
+                        {formatInr(fetchedBill.service_fee + fetchedBill.gst_amount)}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-slate-500">Total Wallet Debit</p>
+                      <p className="font-extrabold text-[var(--company-primary,#A20A3A)] text-sm">
+                        {formatInr(fetchedBill.total_debit_amount)}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={openConfirmModal}
+                    className="ent-btn w-full py-3 rounded-xl text-sm font-bold text-white flex items-center justify-center gap-2 shadow-sm"
+                    style={{
+                      background:
+                        "linear-gradient(135deg, var(--company-primary, #A20A3A), var(--company-secondary, #FF9933))",
+                    }}
+                  >
+                    <ShieldCheck className="w-4 h-4" />
+                    Pay Postpaid Bill {formatInr(fetchedBill.total_debit_amount)}
+                  </button>
+                </div>
               )}
-            </div>
-            <div className="flex justify-between py-1.5 border-b border-slate-100">
-              <span className="text-slate-600">Principal Amount</span>
-              <span className="font-bold text-slate-900">
-                {formatInr(
-                  activeTab === "PREPAID" ? prepaidPreview.amount : fetchedBill?.bill_amount || 0
-                )}
-              </span>
-            </div>
-            <div className="flex justify-between py-1.5 border-b border-slate-100">
-              <span className="text-slate-600">Service Fee &amp; GST</span>
-              <span className="font-semibold text-slate-900">
-                {formatInr(
-                  activeTab === "PREPAID"
-                    ? prepaidPreview.fee + prepaidPreview.gst
-                    : (fetchedBill?.service_fee || 0) + (fetchedBill?.gst_amount || 0)
-                )}
-              </span>
-            </div>
-            <div className="flex justify-between py-1.5 border-b border-slate-100">
-              <span className="text-slate-600">Retailer Commission (on Success)</span>
-              <span className="font-bold text-emerald-700">
-                +{formatInr(
-                  activeTab === "PREPAID"
-                    ? prepaidPreview.commission
-                    : fetchedBill?.commission_amount || 0
-                )}
-              </span>
-            </div>
-            <div className="flex justify-between pt-1.5">
-              <span className="font-bold text-slate-900">Total Wallet Debit</span>
-              <span className="text-sm font-extrabold text-[var(--company-primary,#A20A3A)]">
-                {formatInr(
-                  activeTab === "PREPAID"
-                    ? prepaidPreview.totalDebit
-                    : fetchedBill?.total_debit_amount || 0
-                )}
-              </span>
-            </div>
-          </div>
+            </form>
+          )}
         </div>
 
-        {activeReceipt && (
-          <div className="ent-card p-5 space-y-3 border-t-4 border-[var(--company-primary,#A20A3A)]">
-            <div className="flex items-center justify-between">
-              <div>
-                <div className="flex items-center gap-2">
-                  <p className="text-xs font-bold text-slate-900">Latest Transaction Receipt</p>
-                  {activeReceipt.is_mock && (
-                    <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
-                      DEV MOCK{activeReceipt.mock_scenario ? ` • ${activeReceipt.mock_scenario}` : ""}
-                    </span>
-                  )}
-                </div>
-                <p className="text-[11px] text-slate-500">Order: {activeReceipt.order_id}</p>
+        {/* Right Summary & Receipt Panel */}
+        <div className="lg:col-span-5 space-y-5">
+          <div className="ent-card p-5 space-y-3">
+            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <FileText className="w-4 h-4 text-[var(--company-primary,#A20A3A)]" />
+              Transaction Breakdown
+            </h3>
+            <div className="space-y-2.5 text-xs">
+              <div className="flex justify-between py-1.5 border-b border-slate-100">
+                <span className="text-slate-600">Service Mode</span>
+                <span className="font-semibold text-slate-900">
+                  Mobile {activeTab === "PREPAID" ? "Prepaid Recharge" : "Postpaid Bill"}
+                </span>
               </div>
-              <span
-                className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${statusBadgeClass(
-                  activeReceipt.status
-                )}`}
-              >
-                {activeReceipt.status}
-              </span>
+              <div className="flex items-center justify-between py-1.5 border-b border-slate-100 gap-2">
+                <span className="text-slate-600">Operator</span>
+                {(activeTab === "PREPAID" ? selectedPrepaidOperator : selectedPostpaidOperator) ? (
+                  <span className="inline-flex items-center gap-2 font-semibold text-slate-900 min-w-0">
+                    <OperatorLogo
+                      operatorCode={
+                        activeTab === "PREPAID"
+                          ? selectedPrepaidOperator?.operator_code
+                          : fetchedBill?.operator_code || selectedPostpaidOperator?.operator_code
+                      }
+                      providerOpCode={
+                        activeTab === "PREPAID"
+                          ? selectedPrepaidOperator?.earthlypath_op_code
+                          : selectedPostpaidOperator?.earthlypath_op_code
+                      }
+                      operatorName={
+                        activeTab === "PREPAID"
+                          ? selectedPrepaidOperator?.operator_name
+                          : fetchedBill?.operator_name || selectedPostpaidOperator?.operator_name
+                      }
+                      logoUrl={
+                        activeTab === "PREPAID"
+                          ? selectedPrepaidOperator?.logo_url
+                          : fetchedBill?.logo_url ?? selectedPostpaidOperator?.logo_url
+                      }
+                      size="xs"
+                    />
+                    <span className="truncate">
+                      {activeTab === "PREPAID"
+                        ? selectedPrepaidOperator?.operator_name
+                        : fetchedBill?.operator_name || selectedPostpaidOperator?.operator_name}
+                    </span>
+                  </span>
+                ) : (
+                  <span className="text-slate-400">Not selected</span>
+                )}
+              </div>
+              <div className="flex justify-between py-1.5 border-b border-slate-100">
+                <span className="text-slate-600">Principal Amount</span>
+                <span className="font-bold text-slate-900">
+                  {formatInr(
+                    activeTab === "PREPAID" ? prepaidPreview.amount : fetchedBill?.bill_amount || 0
+                  )}
+                </span>
+              </div>
+              <div className="flex justify-between py-1.5 border-b border-slate-100">
+                <span className="text-slate-600">Service Fee &amp; GST</span>
+                <span className="font-semibold text-slate-900">
+                  {formatInr(
+                    activeTab === "PREPAID"
+                      ? prepaidPreview.fee + prepaidPreview.gst
+                      : (fetchedBill?.service_fee || 0) + (fetchedBill?.gst_amount || 0)
+                  )}
+                </span>
+              </div>
+              <div className="flex justify-between py-1.5 border-b border-slate-100">
+                <span className="text-slate-600">Retailer Commission (on Success)</span>
+                <span className="font-bold text-emerald-700">
+                  +{formatInr(
+                    activeTab === "PREPAID"
+                      ? prepaidPreview.commission
+                      : fetchedBill?.commission_amount || 0
+                  )}
+                </span>
+              </div>
+              <div className="flex justify-between pt-1.5">
+                <span className="font-bold text-slate-900">Total Wallet Debit</span>
+                <span className="text-sm font-extrabold text-[var(--company-primary,#A20A3A)]">
+                  {formatInr(
+                    activeTab === "PREPAID"
+                      ? prepaidPreview.totalDebit
+                      : fetchedBill?.total_debit_amount || 0
+                  )}
+                </span>
+              </div>
             </div>
-            <div className="grid grid-cols-2 gap-2 text-xs">
-              <div>
-                <span className="text-slate-500">Operator / Number</span>
-                <div className="flex items-center gap-2 mt-0.5">
-                  <OperatorLogo
-                    operatorCode={activeReceipt.operator_code}
-                    operatorName={activeReceipt.operator_name}
-                    logoUrl={activeReceipt.logo_url}
-                    size="sm"
-                  />
-                  <p className="font-semibold text-slate-900 leading-tight">
-                    {activeReceipt.operator_name} • {activeReceipt.masked_mobile}
+          </div>
+
+          {activeReceipt && (
+            <div className="ent-card p-5 space-y-3 border-t-4 border-[var(--company-primary,#A20A3A)]">
+              <div className="flex items-center justify-between">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <p className="text-xs font-bold text-slate-900">Latest Transaction Receipt</p>
+                    {activeReceipt.is_mock && (
+                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                        DEV MOCK{activeReceipt.mock_scenario ? ` • ${activeReceipt.mock_scenario}` : ""}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-500">Order: {activeReceipt.order_id}</p>
+                </div>
+                <span
+                  className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${statusBadgeClass(
+                    activeReceipt.status
+                  )}`}
+                >
+                  {activeReceipt.status}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <div>
+                  <span className="text-slate-500">Operator / Number</span>
+                  <div className="flex items-center gap-2 mt-0.5">
+                    <OperatorLogo
+                      operatorCode={activeReceipt.operator_code}
+                      operatorName={activeReceipt.operator_name}
+                      logoUrl={activeReceipt.logo_url}
+                      size="sm"
+                    />
+                    <p className="font-semibold text-slate-900 leading-tight">
+                      {activeReceipt.operator_name} • {activeReceipt.masked_mobile}
+                    </p>
+                  </div>
+                </div>
+                <div>
+                  <span className="text-slate-500">Operator Ref</span>
+                  <p className="font-semibold text-slate-900">{activeReceipt.operator_ref || "—"}</p>
+                </div>
+                <div>
+                  <span className="text-slate-500">Debit / Amount</span>
+                  <p className="font-bold text-slate-900">
+                    {formatInr(activeReceipt.total_debit_amount)}
+                  </p>
+                </div>
+                <div>
+                  <span className="text-slate-500">Commission Credited</span>
+                  <p className="font-bold text-emerald-700">
+                    {activeReceipt.commission_credit_status === "CREDITED"
+                      ? `+${formatInr(activeReceipt.commission_amount)}`
+                      : "₹0.00"}
                   </p>
                 </div>
               </div>
-              <div>
-                <span className="text-slate-500">Operator Ref</span>
-                <p className="font-semibold text-slate-900">{activeReceipt.operator_ref || "—"}</p>
-              </div>
-              <div>
-                <span className="text-slate-500">Debit / Amount</span>
-                <p className="font-bold text-slate-900">
-                  {formatInr(activeReceipt.total_debit_amount)}
-                </p>
-              </div>
-              <div>
-                <span className="text-slate-500">Commission Credited</span>
-                <p className="font-bold text-emerald-700">
-                  {activeReceipt.commission_credit_status === "CREDITED"
-                    ? `+${formatInr(activeReceipt.commission_amount)}`
-                    : "₹0.00"}
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2 pt-1">
-              {activeReceipt.status === "PENDING" && (
+              <div className="flex items-center gap-2 pt-1">
+                {activeReceipt.status === "PENDING" && (
+                  <button
+                    type="button"
+                    onClick={() => handleSyncStatus(activeReceipt.order_id)}
+                    disabled={syncingOrderId === activeReceipt.order_id}
+                    className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 flex items-center gap-1"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${syncingOrderId === activeReceipt.order_id ? "animate-spin" : ""
+                        }`}
+                    />
+                    Check Live Status
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => handleSyncStatus(activeReceipt.order_id)}
-                  disabled={syncingOrderId === activeReceipt.order_id}
-                  className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 flex items-center gap-1"
+                  onClick={() => window.print()}
+                  className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 text-slate-800 hover:bg-slate-200 flex items-center gap-1"
                 >
-                  <RefreshCw
-                    className={`w-3.5 h-3.5 ${syncingOrderId === activeReceipt.order_id ? "animate-spin" : ""
-                      }`}
-                  />
-                  Check Live Status
+                  <Printer className="w-3.5 h-3.5" />
+                  Print Receipt
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 text-slate-800 hover:bg-slate-200 flex items-center gap-1"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                Print Receipt
-              </button>
+              </div>
             </div>
-          </div>
-        )}
+          )}
+        </div>
       </div>
-    </div>
 
-    {/* Recent Transactions Table */}
-    {/* Recent Transactions Table (Latest 5 + On-Demand Load More) */}
-    <div className="ent-card overflow-hidden">
-      <div className="p-4 border-b border-slate-100 flex items-center justify-between">
+      {/* Recent Transactions Table (Latest 5 + On-Demand Load More) */}
+      <div className="ent-card overflow-hidden">
         <div className="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-bold text-slate-900">Recent Mobile Recharge Transactions</h3>
             <p className="text-[11px] text-slate-500">
-              Scoped strictly to your account &amp; company
               Showing latest {INITIAL_REPORT_LIMIT} transactions first • Scoped strictly to your account &amp; company
             </p>
           </div>
           <button
             type="button"
-            onClick={refreshHistory}
             onClick={() => void refreshHistory()}
             disabled={loadingHistory}
-            className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 flex items-center gap-1.5"
             className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 flex items-center gap-1.5 disabled:opacity-60"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loadingHistory ? "animate-spin" : ""}`} />
-            Refresh
             {loadingHistory ? "Refreshing..." : "Refresh"}
           </button>
         </div>
@@ -1330,142 +1307,117 @@ return (
         )}
 
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <table className="w-full min-w-[840px] table-fixed text-left text-xs">
-              <thead className="bg-slate-50 text-slate-600 border-b border-slate-100">
+          <table className="w-full min-w-[840px] table-fixed text-left text-xs">
+            <thead className="bg-slate-50 text-slate-600 border-b border-slate-100">
+              <tr>
+                <th className="px-4 py-3 font-semibold w-[185px]">Order ID</th>
+                <th className="px-3 py-3 font-semibold w-[96px]">Type</th>
+                <th className="px-4 py-3 font-semibold w-[220px]">Operator / Mobile</th>
+                <th className="px-4 py-3 font-semibold text-right w-[108px]">Amount</th>
+                <th className="px-4 py-3 font-semibold text-right w-[108px]">Commission</th>
+                <th className="px-4 py-3 font-semibold w-[150px]">Operator Ref</th>
+                <th className="px-3 py-3 font-semibold w-[112px]">Status</th>
+                <th className="px-4 py-3 font-semibold text-right w-[135px]">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {loadingHistory && transactions.length === 0 ? (
+                Array.from({ length: INITIAL_REPORT_LIMIT }).map((_, idx) => (
+                  <tr key={`skel-${idx}`} className="animate-pulse">
+                    <td className="px-4 py-3.5"><div className="h-3.5 w-32 bg-slate-200 rounded" /></td>
+                    <td className="px-3 py-3.5"><div className="h-5 w-16 bg-slate-200 rounded" /></td>
+                    <td className="px-4 py-3.5">
+                      <div className="flex items-center gap-2.5">
+                        <div className="w-7 h-7 rounded-full bg-slate-200 shrink-0" />
+                        <div className="space-y-1.5 flex-1">
+                          <div className="h-3 w-24 bg-slate-200 rounded" />
+                          <div className="h-2.5 w-20 bg-slate-100 rounded" />
+                        </div>
+                      </div>
+                    </td>
+                    <td className="px-4 py-3.5"><div className="h-3.5 w-14 bg-slate-200 rounded ml-auto" /></td>
+                    <td className="px-4 py-3.5"><div className="h-3.5 w-12 bg-slate-200 rounded ml-auto" /></td>
+                    <td className="px-4 py-3.5"><div className="h-3 w-20 bg-slate-200 rounded" /></td>
+                    <td className="px-3 py-3.5"><div className="h-5 w-16 bg-slate-200 rounded-full" /></td>
+                    <td className="px-4 py-3.5"><div className="h-3.5 w-12 bg-slate-200 rounded ml-auto" /></td>
+                  </tr>
+                ))
+              ) : transactions.length === 0 ? (
                 <tr>
-                  <th className="px-4 py-3 font-semibold">Order ID</th>
-                  <th className="px-4 py-3 font-semibold">Type</th>
-                  <th className="px-4 py-3 font-semibold">Operator / Mobile</th>
-                  <th className="px-4 py-3 font-semibold text-right">Amount</th>
-                  <th className="px-4 py-3 font-semibold text-right">Commission</th>
-                  <th className="px-4 py-3 font-semibold">Operator Ref</th>
-                  <th className="px-4 py-3 font-semibold">Status</th>
-                  <th className="px-4 py-3 font-semibold text-right">Action</th>
-                  <th className="px-4 py-3 font-semibold w-[185px]">Order ID</th>
-                  <th className="px-3 py-3 font-semibold w-[96px]">Type</th>
-                  <th className="px-4 py-3 font-semibold w-[220px]">Operator / Mobile</th>
-                  <th className="px-4 py-3 font-semibold text-right w-[108px]">Amount</th>
-                  <th className="px-4 py-3 font-semibold text-right w-[108px]">Commission</th>
-                  <th className="px-4 py-3 font-semibold w-[150px]">Operator Ref</th>
-                  <th className="px-3 py-3 font-semibold w-[112px]">Status</th>
-                  <th className="px-4 py-3 font-semibold text-right w-[135px]">Action</th>
+                  <td colSpan={8} className="px-4 py-10 text-center text-slate-500">
+                    No mobile recharge transactions found yet.
+                  </td>
                 </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {transactions.length === 0 ? (
-                  { loadingHistory && transactions.length === 0 ? (
-                    Array.from({ length: INITIAL_REPORT_LIMIT }).map((_, idx) => (
-                      <tr key={`skel-${idx}`} className="animate-pulse">
-                        <td className="px-4 py-3.5"><div className="h-3.5 w-32 bg-slate-200 rounded" /></td>
-                        <td className="px-3 py-3.5"><div className="h-5 w-16 bg-slate-200 rounded" /></td>
-                        <td className="px-4 py-3.5">
-                          <div className="flex items-center gap-2.5">
-                            <div className="w-7 h-7 rounded-full bg-slate-200 shrink-0" />
-                            <div className="space-y-1.5 flex-1">
-                              <div className="h-3 w-24 bg-slate-200 rounded" />
-                              <div className="h-2.5 w-20 bg-slate-100 rounded" />
-                            </div>
-                          </div>
-                        </td>
-                        <td className="px-4 py-3.5"><div className="h-3.5 w-14 bg-slate-200 rounded ml-auto" /></td>
-                        <td className="px-4 py-3.5"><div className="h-3.5 w-12 bg-slate-200 rounded ml-auto" /></td>
-                        <td className="px-4 py-3.5"><div className="h-3 w-20 bg-slate-200 rounded" /></td>
-                        <td className="px-3 py-3.5"><div className="h-5 w-16 bg-slate-200 rounded-full" /></td>
-                        <td className="px-4 py-3.5"><div className="h-3.5 w-12 bg-slate-200 rounded ml-auto" /></td>
-                      </tr>
-                    ))
-                  ) : transactions.length === 0 ? (
-                    <tr>
-                      <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
-                        <td colSpan={8} className="px-4 py-10 text-center text-slate-500">
-                          No mobile recharge transactions found yet.
-                        </td>
-                    </tr>
-                  ) : (
-                    transactions.map((txn) => (
-                      <tr key={txn.order_id} className="hover:bg-slate-50/70">
-                        <tr key={txn.order_id} className="hover:bg-slate-50/70 align-middle">
-                          <td className="px-4 py-3 font-semibold text-slate-900">
-                            <div className="flex flex-col gap-0.5">
-                              <span>{txn.order_id}</span>
-                              <div className="flex flex-col gap-0.5 min-w-0">
-                                <span className="truncate block" title={txn.order_id}>
-                                  {txn.order_id}
-                                </span>
-                                {txn.is_mock && (
-                                  <span className="inline-block w-fit px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
-                                    MOCK{txn.mock_scenario ? ` • ${txn.mock_scenario}` : ""}
-                                  </span>
-                                )}
-                              </div>
-                          </td>
-                          <td className="px-4 py-3">
-                            <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-medium">
-                              <td className="px-3 py-3">
-                                <span className="inline-block px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-medium text-[11px]">
-                                  {txn.service_mode}
-                                </span>
-                              </td>
-                              <td className="px-4 py-3">
-                                <div className="flex items-center gap-2.5">
-                                  <div className="flex items-center gap-2.5 min-w-0">
-                                    <OperatorLogo
-                                      operatorCode={txn.operator_code}
-                                      operatorName={txn.operator_name}
-                                      logoUrl={txn.logo_url}
-                                      size="sm"
-                                    />
-                                    <div className="min-w-0">
-                                      <p className="font-semibold text-slate-900 truncate">{txn.operator_name}</p>
-                                      <p className="text-[11px] text-slate-500">
-                                        <p className="font-semibold text-slate-900 truncate" title={txn.operator_name}>
-                                          {txn.operator_name}
-                                        </p>
-                                        <p className="text-[11px] text-slate-500 truncate">
-                                          {txn.masked_mobile}
-                                          {txn.circle_name ? ` • ${txn.circle_name}` : ""}
-                                        </p>
-                                    </div>
-                                  </div>
-                              </td>
-                              <td className="px-4 py-3 text-right font-bold text-slate-900">
-                                <td className="px-4 py-3 text-right font-bold text-slate-900 tabular-nums whitespace-nowrap">
-                                  {formatInr(txn.recharge_amount)}
-                                </td>
-                                <td className="px-4 py-3 text-right font-semibold text-emerald-700">
-                                  <td
-                                    className={`px-4 py-3 text-right font-semibold tabular-nums whitespace-nowrap ${Number(txn.commission_amount || 0) > 0 ? "text-emerald-700" : "text-slate-400"
-                                      }`}
-                                  >
-                                    +{formatInr(txn.commission_amount)}
-                                  </td>
-                                  <td className="px-4 py-3 text-slate-700">{txn.operator_ref || "—"}</td>
-                                  <td className="px-4 py-3">
-                                    <td className="px-4 py-3 text-slate-700">
-                                      <span className="truncate block" title={txn.operator_ref || "—"}>
-                                        {txn.operator_ref || "—"}
-                                      </span>
-                                    </td>
-                                    <td className="px-3 py-3">
-                                      <span
-                                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border ${statusBadgeClass(
-                                          className = {`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border whitespace-nowrap ${statusBadgeClass(
-                                            txn.status
-                                          )}`}
+              ) : (
+                transactions.map((txn) => (
+                  <tr key={txn.order_id} className="hover:bg-slate-50/70 align-middle">
+                    <td className="px-4 py-3 font-semibold text-slate-900">
+                      <div className="flex flex-col gap-0.5 min-w-0">
+                        <span className="truncate block" title={txn.order_id}>
+                          {txn.order_id}
+                        </span>
+                        {txn.is_mock && (
+                          <span className="inline-block w-fit px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                            MOCK{txn.mock_scenario ? ` • ${txn.mock_scenario}` : ""}
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-3 py-3">
+                      <span className="inline-block px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-medium text-[11px]">
+                        {txn.service_mode}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <OperatorLogo
+                          operatorCode={txn.operator_code}
+                          operatorName={txn.operator_name}
+                          logoUrl={txn.logo_url}
+                          size="sm"
+                        />
+                        <div className="min-w-0">
+                          <p className="font-semibold text-slate-900 truncate" title={txn.operator_name}>
+                            {txn.operator_name}
+                          </p>
+                          <p className="text-[11px] text-slate-500 truncate">
+                            {txn.masked_mobile}
+                            {txn.circle_name ? ` • ${txn.circle_name}` : ""}
+                          </p>
+                        </div>
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 text-right font-bold text-slate-900 tabular-nums whitespace-nowrap">
+                      {formatInr(txn.recharge_amount)}
+                    </td>
+                    <td
+                      className={`px-4 py-3 text-right font-semibold tabular-nums whitespace-nowrap ${
+                        Number(txn.commission_amount || 0) > 0 ? "text-emerald-700" : "text-slate-400"
+                      }`}
+                    >
+                      +{formatInr(txn.commission_amount)}
+                    </td>
+                    <td className="px-4 py-3 text-slate-700">
+                      <span className="truncate block" title={txn.operator_ref || "—"}>
+                        {txn.operator_ref || "—"}
+                      </span>
+                    </td>
+                    <td className="px-3 py-3">
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border whitespace-nowrap ${statusBadgeClass(
+                          txn.status
+                        )}`}
                       >
                         {txn.status === "PENDING" && <Clock className="w-3 h-3" />}
                         {txn.status}
                       </span>
                     </td>
-                    <td className="px-4 py-3 text-right space-x-2">
                     <td className="px-4 py-3 text-right whitespace-nowrap space-x-2">
                       {txn.status === "PENDING" && (
                         <button
                           type="button"
                           onClick={() => handleSyncStatus(txn.order_id)}
                           disabled={syncingOrderId === txn.order_id}
-                          className="text-amber-700 hover:text-amber-900 font-semibold"
                           className="text-amber-700 hover:text-amber-900 font-semibold disabled:opacity-60"
                         >
                           {syncingOrderId === txn.order_id ? "Checking..." : "Check Status"}
@@ -1473,13 +1425,10 @@ return (
                       )}
                       <button
                         type="button"
-                        onClick={() => setActiveReceipt(txn)}
-                        className="text-[var(--company-primary,#A20A3A)] hover:underline font-semibold"
                         onClick={() => void handleOpenReceipt(txn)}
                         disabled={loadingReceiptOrderId === txn.order_id}
                         className="text-[var(--company-primary,#A20A3A)] hover:underline font-semibold disabled:opacity-60"
                       >
-                        Receipt
                         {loadingReceiptOrderId === txn.order_id ? "Loading..." : "Receipt"}
                       </button>
                     </td>
@@ -1542,171 +1491,171 @@ return (
                   className="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-200 text-slate-700 hover:bg-slate-50 flex items-center gap-1"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${loadingPlans ? "animate-spin" : ""}`} />
-                                      Refresh Live
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setPlansModalOpen(false)}
-                                      className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100"
-                                    >
-                                      <X className="w-4 h-4" />
-                                    </button>
-                                  </div>
-                                </div>
+                  Refresh Live
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPlansModalOpen(false)}
+                  className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
 
-                                <div className="p-4 border-b border-slate-100 space-y-3">
-                                  <div className="relative">
-                                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                                    <input
-                                      type="text"
-                                      value={planSearch}
-                                      onChange={(e) => setPlanSearch(e.target.value)}
-                                      placeholder="Search by ₹ amount, validity, GB, or benefits..."
-                                      className="ent-input pl-9 text-xs bg-white border-slate-300"
-                                    />
-                                  </div>
+            <div className="p-4 border-b border-slate-100 space-y-3">
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={planSearch}
+                  onChange={(e) => setPlanSearch(e.target.value)}
+                  placeholder="Search by ₹ amount, validity, GB, or benefits..."
+                  className="ent-input pl-9 text-xs bg-white border-slate-300"
+                />
+              </div>
 
-                                  <div className="flex gap-1.5 overflow-x-auto pb-1">
-                                    <button
-                                      type="button"
-                                      onClick={() => setActivePlanCategory("ALL")}
-                                      className={`px-3 py-1 rounded-full text-xs font-semibold shrink-0 border ${activePlanCategory === "ALL"
-                                        ? "text-white border-transparent"
-                                        : "bg-slate-50 text-slate-700 border-slate-200"
-                                        }`}
-                                      style={
-                                        activePlanCategory === "ALL"
-                                          ? { backgroundColor: "var(--company-primary, #A20A3A)" }
-                                          : undefined
-                                      }
-                                    >
-                                      All ({plans.length})
-                                    </button>
-                                    {planCategories.map((cat) => (
-                                      <button
-                                        key={cat}
-                                        type="button"
-                                        onClick={() => setActivePlanCategory(cat)}
-                                        className={`px-3 py-1 rounded-full text-xs font-semibold shrink-0 border ${activePlanCategory === cat
-                                          ? "text-white border-transparent"
-                                          : "bg-slate-50 text-slate-700 border-slate-200"
-                                          }`}
-                                        style={
-                                          activePlanCategory === cat
-                                            ? { backgroundColor: "var(--company-primary, #A20A3A)" }
-                                            : undefined
-                                        }
-                                      >
-                                        {cat}
-                                      </button>
-                                    ))}
-                                  </div>
-                                </div>
+              <div className="flex gap-1.5 overflow-x-auto pb-1">
+                <button
+                  type="button"
+                  onClick={() => setActivePlanCategory("ALL")}
+                  className={`px-3 py-1 rounded-full text-xs font-semibold shrink-0 border ${activePlanCategory === "ALL"
+                    ? "text-white border-transparent"
+                    : "bg-slate-50 text-slate-700 border-slate-200"
+                    }`}
+                  style={
+                    activePlanCategory === "ALL"
+                      ? { backgroundColor: "var(--company-primary, #A20A3A)" }
+                      : undefined
+                  }
+                >
+                  All ({plans.length})
+                </button>
+                {planCategories.map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setActivePlanCategory(cat)}
+                    className={`px-3 py-1 rounded-full text-xs font-semibold shrink-0 border ${activePlanCategory === cat
+                      ? "text-white border-transparent"
+                      : "bg-slate-50 text-slate-700 border-slate-200"
+                      }`}
+                    style={
+                      activePlanCategory === cat
+                        ? { backgroundColor: "var(--company-primary, #A20A3A)" }
+                        : undefined
+                    }
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+            </div>
 
-                                <div className="p-4 overflow-y-auto space-y-2.5 flex-1">
-                                  {filteredPlans.length === 0 ? (
-                                    <div className="py-10 text-center text-xs text-slate-500">
-                                      No plans match your search criteria.
-                                    </div>
-                                  ) : (
-                                    filteredPlans.map((plan) => (
-                                      <button
-                                        key={plan.plan_ref_id}
-                                        type="button"
-                                        onClick={() => {
-                                          setSelectedPlan(plan);
-                                          setPlansModalOpen(false);
-                                        }}
-                                        className="w-full text-left p-3.5 rounded-xl border border-slate-200 hover:border-[var(--company-primary,#A20A3A)] hover:bg-slate-50/80 transition-all flex items-start justify-between gap-4"
-                                      >
-                                        <div className="space-y-1">
-                                          <div className="flex items-center gap-2">
-                                            <span className="text-xs font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700">
-                                              {plan.category}
-                                            </span>
-                                            {plan.validity && (
-                                              <span className="text-xs font-semibold text-slate-700">
-                                                Validity: {plan.validity}
-                                              </span>
-                                            )}
-                                          </div>
-                                          <p className="text-xs text-slate-600 leading-relaxed">{plan.description}</p>
-                                        </div>
-                                        <div className="shrink-0 text-right">
-                                          <span className="inline-block px-3 py-1.5 rounded-xl text-sm font-extrabold text-white bg-[var(--company-primary,#A20A3A)]">
-                                            {formatInr(plan.amount)}
-                                          </span>
-                                        </div>
-                                      </button>
-                                    ))
-                                  )}
-                                </div>
-                              </div>
-                            </div>
+            <div className="p-4 overflow-y-auto space-y-2.5 flex-1">
+              {filteredPlans.length === 0 ? (
+                <div className="py-10 text-center text-xs text-slate-500">
+                  No plans match your search criteria.
+                </div>
+              ) : (
+                filteredPlans.map((plan) => (
+                  <button
+                    key={plan.plan_ref_id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedPlan(plan);
+                      setPlansModalOpen(false);
+                    }}
+                    className="w-full text-left p-3.5 rounded-xl border border-slate-200 hover:border-[var(--company-primary,#A20A3A)] hover:bg-slate-50/80 transition-all flex items-start justify-between gap-4"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700">
+                          {plan.category}
+                        </span>
+                        {plan.validity && (
+                          <span className="text-xs font-semibold text-slate-700">
+                            Validity: {plan.validity}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-600 leading-relaxed">{plan.description}</p>
+                    </div>
+                    <div className="shrink-0 text-right">
+                      <span className="inline-block px-3 py-1.5 rounded-xl text-sm font-extrabold text-white bg-[var(--company-primary,#A20A3A)]">
+                        {formatInr(plan.amount)}
+                      </span>
+                    </div>
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
       )}
 
-                            {/* Glassmorphism Confirmation & Auto-MPIN Authorization Modal */}
-                            {confirmOpen && (
-                              <ConfirmRechargeModal
-                                serviceMode={activeTab}
-                                mobileNumber={
-                                  activeTab === "PREPAID"
-                                    ? prepaidMobile.trim()
-                                    : fetchedBill?.mobile_number || postpaidMobile.trim()
-                                }
-                                operatorCode={
-                                  activeTab === "PREPAID"
-                                    ? selectedPrepaidOperator?.operator_code || prepaidOp
-                                    : fetchedBill?.operator_code || selectedPostpaidOperator?.operator_code || postpaidOp
-                                }
-                                providerOpCode={
-                                  activeTab === "PREPAID"
-                                    ? selectedPrepaidOperator?.earthlypath_op_code
-                                    : selectedPostpaidOperator?.earthlypath_op_code
-                                }
-                                operatorName={
-                                  activeTab === "PREPAID"
-                                    ? selectedPrepaidOperator?.operator_name || prepaidOp
-                                    : fetchedBill?.operator_name || selectedPostpaidOperator?.operator_name || postpaidOp
-                                }
-                                operatorLogoUrl={
-                                  activeTab === "PREPAID"
-                                    ? selectedPrepaidOperator?.logo_url
-                                    : fetchedBill?.logo_url ?? selectedPostpaidOperator?.logo_url
-                                }
-                                principalAmount={
-                                  activeTab === "PREPAID" ? prepaidPreview.amount : fetchedBill?.bill_amount || 0
-                                }
-                                walletDebitTotal={
-                                  activeTab === "PREPAID"
-                                    ? prepaidPreview.totalDebit
-                                    : fetchedBill?.total_debit_amount || 0
-                                }
-                                pinLength={configuredPinLength}
-                                mpinLocked={Boolean(mpinConfig?.mpin_locked)}
-                                submitting={submitting}
-                                errorMessage={confirmError}
-                                companyLogoUrl={branding?.logo_url}
-                                companyName={branding?.display_name}
-                                onClose={() => {
-                                  if (!submitting && !submitLockRef.current) {
-                                    setConfirmOpen(false);
-                                    setConfirmError(null);
-                                  }
-                                }}
-                                onAutoSubmit={handleConfirmExecute}
-                              />
-                            )}
+      {/* Glassmorphism Confirmation & Auto-MPIN Authorization Modal */}
+      {confirmOpen && (
+        <ConfirmRechargeModal
+          serviceMode={activeTab}
+          mobileNumber={
+            activeTab === "PREPAID"
+              ? prepaidMobile.trim()
+              : fetchedBill?.mobile_number || postpaidMobile.trim()
+          }
+          operatorCode={
+            activeTab === "PREPAID"
+              ? selectedPrepaidOperator?.operator_code || prepaidOp
+              : fetchedBill?.operator_code || selectedPostpaidOperator?.operator_code || postpaidOp
+          }
+          providerOpCode={
+            activeTab === "PREPAID"
+              ? selectedPrepaidOperator?.earthlypath_op_code
+              : selectedPostpaidOperator?.earthlypath_op_code
+          }
+          operatorName={
+            activeTab === "PREPAID"
+              ? selectedPrepaidOperator?.operator_name || prepaidOp
+              : fetchedBill?.operator_name || selectedPostpaidOperator?.operator_name || postpaidOp
+          }
+          operatorLogoUrl={
+            activeTab === "PREPAID"
+              ? selectedPrepaidOperator?.logo_url
+              : fetchedBill?.logo_url ?? selectedPostpaidOperator?.logo_url
+          }
+          principalAmount={
+            activeTab === "PREPAID" ? prepaidPreview.amount : fetchedBill?.bill_amount || 0
+          }
+          walletDebitTotal={
+            activeTab === "PREPAID"
+              ? prepaidPreview.totalDebit
+              : fetchedBill?.total_debit_amount || 0
+          }
+          pinLength={configuredPinLength}
+          mpinLocked={Boolean(mpinConfig?.mpin_locked)}
+          submitting={submitting}
+          errorMessage={confirmError}
+          companyLogoUrl={branding?.logo_url}
+          companyName={branding?.display_name}
+          onClose={() => {
+            if (!submitting && !submitLockRef.current) {
+              setConfirmOpen(false);
+              setConfirmError(null);
+            }
+          }}
+          onAutoSubmit={handleConfirmExecute}
+        />
+      )}
 
-                            {/* Glassmorphism Recharge Status Modal (Failure / Reversal Separation) */}
-                            {statusModalTxn && (
-                              <RechargeStatusModal
-                                transaction={statusModalTxn}
-                                companyLogoUrl={branding?.logo_url}
-                                companyName={branding?.display_name}
-                                onClose={() => setStatusModalTxn(null)}
-                              />
-                            )}
-                          </div>
-                          );
+      {/* Glassmorphism Recharge Status Modal (Failure / Reversal Separation) */}
+      {statusModalTxn && (
+        <RechargeStatusModal
+          transaction={statusModalTxn}
+          companyLogoUrl={branding?.logo_url}
+          companyName={branding?.display_name}
+          onClose={() => setStatusModalTxn(null)}
+        />
+      )}
+    </div>
+  );
 }
