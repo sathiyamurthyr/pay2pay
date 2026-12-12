@@ -816,21 +816,17 @@ export const WorkstationStep2: React.FC<WorkstationStep2Props> = ({
               </TooltipIconButton>
             </Box>
 
-            <Button
-              size="small"
-              variant="contained"
-              startIcon={<PersonAddIcon sx={{ fontSize: 15, color: "#FFFFFF" }} />}
+            <TooltipIconButton
+              tooltip="Add Beneficiary"
+              ariaLabel="Add Beneficiary"
+              testId="add-beneficiary-btn"
               onClick={handleNavigateToAddBeneficiary}
               sx={{
+                width: 34,
                 height: 34,
-                px: 1.75,
                 borderRadius: "10px",
-                fontWeight: 900,
-                fontSize: "12px",
                 background: "var(--brand-gradient, linear-gradient(135deg, #A20A3A 0%, #FF9933 100%))",
                 color: "#FFFFFF",
-                textTransform: "none",
-                whiteSpace: "nowrap",
                 boxShadow: "0 4px 12px rgba(162, 10, 58, 0.18)",
                 transition: "all 0.2s ease-in-out",
                 "&:hover": {
@@ -840,8 +836,8 @@ export const WorkstationStep2: React.FC<WorkstationStep2Props> = ({
                 },
               }}
             >
-              + Add Beneficiary
-            </Button>
+              <PersonAddIcon sx={{ fontSize: 18, color: "#FFFFFF" }} />
+            </TooltipIconButton>
           </Stack>
         </Stack>
 

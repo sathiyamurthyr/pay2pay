@@ -1,5 +1,5 @@
 import React from "react";
-import { Paper, Stack, Box, Avatar } from "@mui/material";
+import { Paper, Stack, Box, Avatar, Typography } from "@mui/material";
 import VerifiedUserIcon from "@mui/icons-material/VerifiedUser";
 import WarningAmberIcon from "@mui/icons-material/WarningAmber";
 import GppBadIcon from "@mui/icons-material/GppBad";
@@ -157,8 +157,8 @@ export const CustomerSummaryHeader: React.FC<CustomerSummaryHeaderProps> = ({
         display: "flex",
         alignItems: "center",
         justifyContent: "space-between",
-        flexWrap: "wrap",
-        gap: 1,
+        flexWrap: { xs: "wrap", md: "nowrap" },
+        gap: { xs: 0.85, md: 1 },
         width: "100%",
         maxWidth: "100%",
         boxSizing: "border-box",
@@ -167,41 +167,63 @@ export const CustomerSummaryHeader: React.FC<CustomerSummaryHeaderProps> = ({
           : "0 2px 8px rgba(15, 23, 42, 0.04)",
       }}
     >
-      {/* ── LEFT CLUSTER: ICON-ONLY CUSTOMER DETAILS, VERIFICATION & IDENTIFIERS ── */}
+      {/* ── LEFT CLUSTER: CUSTOMER DETAILS, VERIFICATION & VISIBLE IDENTIFIERS ── */}
       <Stack
         direction="row"
         sx={{
           alignItems: "center",
-          flexWrap: "wrap",
-          gap: { xs: 0.75, sm: 1 },
+          flexWrap: { xs: "wrap", md: "nowrap" },
+          gap: { xs: 0.65, sm: 0.85, md: 1 },
+          minWidth: 0,
+          flex: "1 1 auto",
         }}
       >
-        {/* 1. Customer Details Icon */}
-        <TooltipIconButton
-          tooltip={customerDetailsTooltip}
-          ariaLabel="View Profile"
-          testId="header-icon-customer-details"
-          onClick={onViewCustomerProfile}
-          sx={{
-            p: 0,
-            width: 34,
-            height: 34,
-            borderRadius: "999px",
-            background: "var(--brand-gradient, linear-gradient(135deg, #A20A3A 0%, #FF9933 100%))",
-            border: "2px solid #FFFFFF",
-            boxShadow: "0 2px 6px rgba(162, 10, 58, 0.22)",
-            "&:hover": {
-              transform: "scale(1.05)",
-              filter: "brightness(1.06)",
-            },
-          }}
-        >
-          {photoUrl ? (
-            <Avatar src={photoUrl} alt="" sx={{ width: 30, height: 30 }} />
-          ) : (
-            <PersonOutlineOutlinedIcon sx={{ fontSize: 18, color: "#FFFFFF" }} />
-          )}
-        </TooltipIconButton>
+        {/* 1. Customer Profile Icon + Full Name (Always Visible) */}
+        <Stack direction="row" spacing={0.85} sx={{ alignItems: "center", minWidth: 0, flexShrink: 1 }}>
+          <TooltipIconButton
+            tooltip={customerDetailsTooltip}
+            ariaLabel="View Profile"
+            testId="header-icon-customer-details"
+            onClick={onViewCustomerProfile}
+            sx={{
+              p: 0,
+              width: 34,
+              height: 34,
+              flexShrink: 0,
+              borderRadius: "999px",
+              background: "var(--brand-gradient, linear-gradient(135deg, #A20A3A 0%, #FF9933 100%))",
+              border: "2px solid #FFFFFF",
+              boxShadow: "0 2px 6px rgba(162, 10, 58, 0.22)",
+              "&:hover": {
+                transform: "scale(1.05)",
+                filter: "brightness(1.06)",
+              },
+            }}
+          >
+            {photoUrl ? (
+              <Avatar src={photoUrl} alt="" sx={{ width: 30, height: 30 }} />
+            ) : (
+              <PersonOutlineOutlinedIcon sx={{ fontSize: 18, color: "#FFFFFF" }} />
+            )}
+          </TooltipIconButton>
+
+          <Typography
+            data-testid="header-customer-name"
+            noWrap
+            sx={{
+              fontSize: { xs: "13px", sm: "13.5px", lg: "14px" },
+              fontWeight: 800,
+              color: darkTheme ? "#F8FAFC" : "#1E293B",
+              letterSpacing: "-0.01em",
+              maxWidth: { xs: "175px", sm: "220px", md: "230px", xl: "300px" },
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+            }}
+            title={name}
+          >
+            {name}
+          </Typography>
+        </Stack>
 
         {/* 2. KYC Verification Status Icon */}
         <TooltipStatusIcon
@@ -239,49 +261,103 @@ export const CustomerSummaryHeader: React.FC<CustomerSummaryHeaderProps> = ({
           <AccountBalanceIcon sx={{ fontSize: 15, color: bankColors.color }} />
         </TooltipStatusIcon>
 
-        {/* 4. Registered Mobile Number Icon */}
-        <TooltipStatusIcon
-          tooltip={`Mobile: ${formattedMobile}`}
-          ariaLabel={`Registered Mobile: ${formattedMobile}`}
-          testId="header-icon-mobile"
+        {/* 4. Registered Mobile Phone Icon + Visible Mobile Number */}
+        <Stack
+          direction="row"
+          spacing={0.65}
           sx={{
-            width: 30,
-            height: 30,
-            bgcolor: darkTheme ? "rgba(255,255,255,0.08)" : "#FFFFFF",
+            alignItems: "center",
+            px: 1,
+            py: 0.3,
+            borderRadius: "999px",
+            bgcolor: darkTheme ? "rgba(255,255,255,0.06)" : "#FFFFFF",
             border: darkTheme
-              ? "1px solid rgba(255,255,255,0.18)"
-              : "1px solid rgba(162, 10, 58, 0.22)",
+              ? "1px solid rgba(255,255,255,0.16)"
+              : "1px solid rgba(162, 10, 58, 0.18)",
           }}
         >
-          <PhoneIphoneIcon
+          <TooltipStatusIcon
+            tooltip={`Mobile: ${formattedMobile}`}
+            ariaLabel={`Registered Mobile: ${formattedMobile}`}
+            testId="header-icon-mobile"
             sx={{
-              fontSize: 15,
-              color: darkTheme ? "#FDE68A" : "var(--brand-primary, #A20A3A)",
+              width: 24,
+              height: 24,
+              bgcolor: darkTheme ? "rgba(255,255,255,0.08)" : "#FAF8F9",
+              border: darkTheme
+                ? "1px solid rgba(255,255,255,0.16)"
+                : "1px solid rgba(162, 10, 58, 0.14)",
             }}
-          />
-        </TooltipStatusIcon>
+          >
+            <PhoneIphoneIcon
+              sx={{
+                fontSize: 14,
+                color: darkTheme ? "#FDE68A" : "var(--brand-primary, #A20A3A)",
+              }}
+            />
+          </TooltipStatusIcon>
+          <Typography
+            data-testid="header-customer-mobile"
+            noWrap
+            sx={{
+              fontSize: { xs: "11.5px", sm: "12.5px" },
+              fontWeight: 700,
+              color: darkTheme ? "#E2E8F0" : "#334155",
+              fontVariantNumeric: "tabular-nums",
+            }}
+          >
+            {formattedMobile}
+          </Typography>
+        </Stack>
 
-        {/* 5. Customer ID Icon */}
-        <TooltipStatusIcon
-          tooltip={`Customer ID: ${customerCode}`}
-          ariaLabel={`Customer ID: ${customerCode}`}
-          testId="header-icon-customer-id"
+        {/* 5. Customer ID Icon + Visible Customer ID */}
+        <Stack
+          direction="row"
+          spacing={0.65}
           sx={{
-            width: 30,
-            height: 30,
-            bgcolor: darkTheme ? "rgba(255,255,255,0.08)" : "#FFFFFF",
+            alignItems: "center",
+            px: 1,
+            py: 0.3,
+            borderRadius: "999px",
+            bgcolor: darkTheme ? "rgba(255,255,255,0.06)" : "#FFFFFF",
             border: darkTheme
-              ? "1px solid rgba(255,255,255,0.18)"
-              : "1px solid rgba(255, 153, 51, 0.45)",
+              ? "1px solid rgba(255,255,255,0.16)"
+              : "1px solid rgba(255, 153, 51, 0.38)",
           }}
         >
-          <BadgeOutlinedIcon
+          <TooltipStatusIcon
+            tooltip={`Customer ID: ${customerCode}`}
+            ariaLabel={`Customer ID: ${customerCode}`}
+            testId="header-icon-customer-id"
             sx={{
-              fontSize: 16,
-              color: darkTheme ? "#FDBA74" : "#B45309",
+              width: 24,
+              height: 24,
+              bgcolor: darkTheme ? "rgba(255,255,255,0.08)" : "#FFF7ED",
+              border: darkTheme
+                ? "1px solid rgba(255,255,255,0.16)"
+                : "1px solid rgba(255, 153, 51, 0.36)",
             }}
-          />
-        </TooltipStatusIcon>
+          >
+            <BadgeOutlinedIcon
+              sx={{
+                fontSize: 14,
+                color: darkTheme ? "#FDBA74" : "#B45309",
+              }}
+            />
+          </TooltipStatusIcon>
+          <Typography
+            data-testid="header-customer-id"
+            noWrap
+            sx={{
+              fontSize: { xs: "11.5px", sm: "12.5px" },
+              fontWeight: 800,
+              color: darkTheme ? "#FDBA74" : "var(--brand-primary, #A20A3A)",
+              fontVariantNumeric: "tabular-nums",
+            }}
+          >
+            {customerCode}
+          </Typography>
+        </Stack>
       </Stack>
 
       {/* ── RIGHT CLUSTER: EDIT CUSTOMER & SWITCH CUSTOMER ICON-ONLY ACTIONS ── */}

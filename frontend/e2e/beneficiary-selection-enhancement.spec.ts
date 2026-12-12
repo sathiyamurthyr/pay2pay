@@ -300,36 +300,51 @@ test("verify icon-first customer header, hover & keyboard tooltips, collapsed-by
   const header = page.getByTestId("customer-summary-header");
   await expect(header).toBeVisible();
 
-  // 1. Customer Header displays icons only (no visible descriptive text)
-  const headerText = await header.innerText();
-  expect(headerText.trim()).toBe("");
+  // 1. Customer Header displays visible customer name, mobile number, and customer ID alongside icons
+  await expect(page.getByTestId("header-customer-name")).toHaveText(/SATHIYA MURTHY RAGHU RAMAN/i);
+  await expect(page.getByTestId("header-customer-mobile")).toHaveText(/\+91 9176669426/i);
+  await expect(page.getByTestId("header-customer-id")).toHaveText(/CUST-917666/i);
 
   const headerTestIds = [
     "header-icon-customer-details",
+    "header-customer-name",
     "header-icon-kyc",
     "header-icon-bank-status",
     "header-icon-mobile",
+    "header-customer-mobile",
     "header-icon-customer-id",
+    "header-customer-id",
     "header-action-edit-customer",
     "header-action-switch-customer",
   ];
   const boxes: any[] = [];
   for (const tid of headerTestIds) {
     const el = page.getByTestId(tid);
-    await expect(el, `Missing header icon: ${tid}`).toBeVisible();
+    await expect(el, `Missing header item: ${tid}`).toBeVisible();
     const box = await el.boundingBox();
     expect(box).not.toBeNull();
     boxes.push(box);
   }
-  // Ensure icons do not overlap
+  // Ensure header elements do not overlap
   for (let i = 0; i < boxes.length; i++) {
     for (let j = i + 1; j < boxes.length; j++) {
       const a = boxes[i];
       const b = boxes[j];
       const overlap = !(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y);
-      expect(overlap, `Header icons ${headerTestIds[i]} and ${headerTestIds[j]} overlap`).toBe(false);
+      expect(overlap, `Header elements ${headerTestIds[i]} and ${headerTestIds[j]} overlap`).toBe(false);
     }
   }
+
+  // 1b. Verify all 7 Beneficiary Selection table headings remain readable TEXT
+  const beneTableHeadings = page.getByRole("table", { name: "beneficiary table" }).locator("thead th");
+  await expect(beneTableHeadings).toHaveCount(7);
+  await expect(beneTableHeadings.nth(0)).toHaveText("#");
+  await expect(beneTableHeadings.nth(1)).toHaveText("Beneficiary");
+  await expect(beneTableHeadings.nth(2)).toHaveText("Bank & Account");
+  await expect(beneTableHeadings.nth(3)).toHaveText("Limit");
+  await expect(beneTableHeadings.nth(4)).toHaveText("Status");
+  await expect(beneTableHeadings.nth(5)).toHaveText("Details");
+  await expect(beneTableHeadings.nth(6)).toHaveText("Select");
 
   // 2. All beneficiary rows collapsed by default (0 expanded panels on initial load)
   await expect(page.locator("[data-testid^='desktop-expanded-']")).toHaveCount(0);
@@ -339,7 +354,26 @@ test("verify icon-first customer header, hover & keyboard tooltips, collapsed-by
   await expect(idbiLogo).toBeVisible();
   expect(await idbiLogo.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBeGreaterThan(0);
 
-  await page.screenshot({ path: path.join(ARTIFACT_DIR, "bene_sel_desktop.png"), fullPage: false });
+  await page.screenshot({ path: path.join(ARTIFACT_DIR, "hdr_after_desktop.png"), fullPage: false });
+
+  // 2b. Add Beneficiary button is icon-only with accessible label & tooltip on hover + focus
+  const addBeneBtn = page.getByTestId("add-beneficiary-btn");
+  await expect(addBeneBtn).toBeVisible();
+  expect((await addBeneBtn.innerText()).trim()).toBe("");
+  await expect(addBeneBtn).toHaveAttribute("aria-label", "Add Beneficiary");
+
+  // Hover shows "Add Beneficiary" tooltip
+  await addBeneBtn.hover();
+  await expect(page.getByRole("tooltip")).toContainText("Add Beneficiary", { timeout: 5000 });
+  await page.screenshot({ path: path.join(ARTIFACT_DIR, "hdr_after_add_tooltip.png"), fullPage: false });
+  await page.mouse.move(10, 10);
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+
+  // Keyboard focus shows "Add Beneficiary" tooltip
+  await addBeneBtn.focus();
+  await expect(page.getByRole("tooltip", { name: "Add Beneficiary" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
 
   // 3. Hover over each header icon shows corresponding actual information tooltip
   const hoverChecks: Array<[string, RegExp]> = [
@@ -419,7 +453,7 @@ test("verify icon-first customer header, hover & keyboard tooltips, collapsed-by
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)
   ).toBe(false);
-  await page.screenshot({ path: path.join(ARTIFACT_DIR, "bene_sel_tablet.png"), fullPage: false });
+  await page.screenshot({ path: path.join(ARTIFACT_DIR, "hdr_after_tablet.png"), fullPage: false });
 
   // 8. Mobile layout (390x844) zero overflow + collapsed by default + expand toggle
   await page.setViewportSize({ width: 390, height: 844 });
@@ -428,7 +462,7 @@ test("verify icon-first customer header, hover & keyboard tooltips, collapsed-by
     await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)
   ).toBe(false);
   await expect(page.locator("[data-testid^='mobile-expanded-']")).toHaveCount(0);
-  await page.screenshot({ path: path.join(ARTIFACT_DIR, "bene_sel_mobile.png"), fullPage: false });
+  await page.screenshot({ path: path.join(ARTIFACT_DIR, "hdr_after_mobile.png"), fullPage: false });
 
   await page.getByTestId("mobile-expand-bene-b2222222-2222-2222-2222-222222222222").click();
   await expect(page.locator("[data-testid^='mobile-expanded-']")).toHaveCount(1);
