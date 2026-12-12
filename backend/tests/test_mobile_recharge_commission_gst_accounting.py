@@ -390,9 +390,9 @@ async def acct_ctx(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("amount", [11.0, 199.0, 349.0, 999.0])
+@pytest.mark.parametrize("amount", [11.0, 199.0, 225.0, 349.0, 999.0])
 async def test_prepaid_and_postpaid_live_commission_gst_accounting(acct_ctx, monkeypatch, amount):
-    """Verify exact Rs 1.00 commission CR, 18% GST (Rs 0.18) DR, separate ledger rows & net debit for Rs 11, 199, 349, 999."""
+    """Verify exact Rs 1.00 commission CR, 18% GST (Rs 0.18) DR, separate ledger rows & net debit for Rs 11, 199, 225, 349, 999."""
     Session, ids = acct_ctx
     r1_hdr = _hdr(ids["r1_uuid"], "RETAILER", 1, 101, "N4U-R101")
     adm_hdr = _hdr(ids["adm_uuid"], "ADMIN", 1)
@@ -571,6 +571,74 @@ async def test_prepaid_and_postpaid_live_commission_gst_accounting(acct_ctx, mon
             assert row["gst_amount"] == pytest.approx(0.18)
             assert row["service_fee"] == pytest.approx(0.00)
             assert row["total_debit_amount"] == pytest.approx(expected_net)
+
+        # Verify Retailer Recharge Report Grid, Recent Transactions, and Admin List Endpoint return exact Rs 1.00 commission
+        ret_rep_res = await client.get(
+            "/api/v1/mobile-recharge/reports/grid",
+            headers=r1_hdr,
+            params={"portal": "retailer"},
+        )
+        assert ret_rep_res.status_code == 200, ret_rep_res.text
+        ret_items = ret_rep_res.json()["items"]
+        for oid in (pre_oid, po_oid):
+            r_row = next(i for i in ret_items if i["order_id"] == oid)
+            assert r_row["commission_amount"] == pytest.approx(1.00)
+            assert r_row["gst_amount"] == pytest.approx(0.18)
+            assert r_row["total_debit_amount"] == pytest.approx(expected_net)
+
+        recent_res = await client.get(
+            "/api/v1/mobile-recharge/transactions",
+            headers=r1_hdr,
+            params={"limit": 5},
+        )
+        assert recent_res.status_code == 200, recent_res.text
+        recent_items = recent_res.json()["items"]
+        for oid in (pre_oid, po_oid):
+            rec_row = next(i for i in recent_items if i["order_id"] == oid)
+            assert rec_row["commission_amount"] == pytest.approx(1.00)
+            assert rec_row["gst_amount"] == pytest.approx(0.18)
+            assert rec_row["total_debit_amount"] == pytest.approx(expected_net)
+
+        adm_list_res = await client.get(
+            "/api/v1/mobile-recharge/admin/transactions",
+            headers=adm_hdr,
+            params={"limit": 10},
+        )
+        assert adm_list_res.status_code == 200, adm_list_res.text
+        adm_items = adm_list_res.json()["items"]
+        for oid in (pre_oid, po_oid):
+            a_row = next(i for i in adm_items if i["order_id"] == oid)
+            assert a_row["commission_amount"] == pytest.approx(1.00)
+            assert a_row["gst_amount"] == pytest.approx(0.18)
+            assert a_row["total_debit_amount"] == pytest.approx(expected_net)
+
+        # Verify _credit_commission_idempotently retry / pre-existing ledger recovery never duplicates or leaves 0.00
+        async with Session() as db:
+            txn_obj = (
+                await db.execute(
+                    select(MobileRechargeTransactionModel).where(
+                        MobileRechargeTransactionModel.order_id == pre_oid
+                    )
+                )
+            ).scalars().first()
+            txn_obj.commission_credit_status = "PENDING"
+            txn_obj.commission_credit_txn_id = None
+            txn_obj.commission_amount = 0.0
+            await MobileRechargeService._credit_commission_idempotently(
+                db, txn_obj, actor_email="retry-callback"
+            )
+            await db.commit()
+            await db.refresh(txn_obj)
+            assert txn_obj.commission_credit_status == "CREDITED"
+            assert txn_obj.commission_credit_txn_id == f"COMM-{pre_oid}"
+            assert float(txn_obj.commission_amount) == pytest.approx(1.00)
+            comm_rows = (
+                await db.execute(
+                    text("SELECT COUNT(*) FROM transactions WHERE txn_id = :cid"),
+                    {"cid": f"COMM-{pre_oid}"},
+                )
+            ).scalar()
+            assert comm_rows == 1
 
 
 @pytest.mark.asyncio
