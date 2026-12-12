@@ -1602,7 +1602,7 @@ class MobileRechargeService:
             actor_email=actor_email,
             service_mode="PREPAID",
             mobile_number=clean_mob,
-            masked_mobile=_mask_mobile(clean_mob),
+            masked_mobile=clean_mob,
             operator_code=op.operator_code,
             operator_name=op.operator_name,
             earthlypath_op_code=op.earthlypath_op_code,
@@ -1793,7 +1793,7 @@ class MobileRechargeService:
             event_type="BILL_FETCH",
             actor_email=actor_email,
             request_payload={
-                "mobile": _mask_mobile(clean_mob),
+                "mobile": clean_mob,
                 "operator_code": op.operator_code,
                 "execution_mode": env_cfg.execution_mode,
                 "environment": env_cfg.environment,
@@ -1811,7 +1811,7 @@ class MobileRechargeService:
             "fetch_reference": bf.fetch_reference,
             "bill_fetch_ref_id": bf.mobile_recharge_bill_fetches_ref_id,
             "mobile_number": bf.mobile_number,
-            "masked_mobile": _mask_mobile(bf.mobile_number),
+            "masked_mobile": bf.mobile_number,
             "operator_code": bf.operator_code,
             "operator_name": op.operator_name,
             "logo_url": op.logo_url or _resolve_default_operator_logo(op.operator_code, op.earthlypath_op_code),
@@ -1964,7 +1964,7 @@ class MobileRechargeService:
             actor_email=actor_email,
             service_mode="POSTPAID",
             mobile_number=bf.mobile_number,
-            masked_mobile=_mask_mobile(bf.mobile_number),
+            masked_mobile=bf.mobile_number,
             operator_code=op.operator_code,
             operator_name=op.operator_name,
             earthlypath_op_code=bf.earthlypath_op_code,
@@ -2060,7 +2060,7 @@ class MobileRechargeService:
     ) -> bool:
         narration = (
             f"Mobile {'Postpaid Bill Payment' if str(txn.service_mode or '').upper() == 'POSTPAID' else 'Prepaid Recharge'}"
-            f" – {txn.operator_name} ({txn.masked_mobile}) – TID: {txn.order_id}"
+            f" – {txn.operator_name} ({txn.mobile_number or txn.masked_mobile}) – TID: {txn.order_id}"
         )
         if bool(getattr(txn, "is_mock", False)):
             res = await cls._execute_mock_wallet_adjustment(
@@ -2152,7 +2152,7 @@ class MobileRechargeService:
         comm_ref_id = f"MOCK-COMM-{txn.order_id}" if txn.is_mock else f"COMM-{txn.order_id}"
         narration = (
             f"Commission Credit – Mobile {'Postpaid Bill Payment' if str(txn.service_mode or '').upper() == 'POSTPAID' else 'Prepaid Recharge'}"
-            f" – {txn.operator_name} ({txn.masked_mobile}) – TID: {txn.order_id}"
+            f" – {txn.operator_name} ({txn.mobile_number or txn.masked_mobile}) – TID: {txn.order_id}"
         )
         if bool(getattr(txn, "is_mock", False)):
             res = await cls._execute_mock_wallet_adjustment(
@@ -2240,7 +2240,7 @@ class MobileRechargeService:
         )["summary"]
         narration = (
             f"Reversal for Mobile {'Postpaid Bill Payment' if str(txn.service_mode or '').upper() == 'POSTPAID' else 'Prepaid Recharge'}"
-            f" – {txn.operator_name} ({txn.masked_mobile}) – Original TID: {txn.order_id}: {ledger_reason_summary[:120]}"
+            f" – {txn.operator_name} ({txn.mobile_number or txn.masked_mobile}) – Original TID: {txn.order_id}: {ledger_reason_summary[:120]}"
         )
 
         if bool(getattr(txn, "is_mock", False)) and simulate_reversal_failure:
@@ -2601,6 +2601,7 @@ class MobileRechargeService:
             M.service_mode,
             M.operator_code,
             M.operator_name,
+            M.mobile_number,
             M.masked_mobile,
             M.circle_name,
             M.recharge_amount,
@@ -2703,7 +2704,8 @@ class MobileRechargeService:
                     "operator_code": r.operator_code,
                     "operator_name": r.operator_name,
                     "logo_url": _resolve_default_operator_logo(r.operator_code),
-                    "masked_mobile": r.masked_mobile,
+                    "mobile_number": r.mobile_number or r.masked_mobile,
+                    "masked_mobile": r.mobile_number or r.masked_mobile,
                     "circle_name": r.circle_name,
                     "recharge_amount": float(r.recharge_amount),
                     "commission_amount": float(r.commission_amount),
@@ -3013,6 +3015,7 @@ class MobileRechargeService:
                 M.service_mode,
                 M.operator_code,
                 M.operator_name,
+                M.mobile_number,
                 M.masked_mobile,
                 M.circle_name,
                 M.recharge_amount,
@@ -3107,7 +3110,8 @@ class MobileRechargeService:
                 "operator_code": r.operator_code,
                 "operator_name": r.operator_name,
                 "logo_url": _resolve_default_operator_logo(r.operator_code),
-                "masked_mobile": r.masked_mobile,
+                "mobile_number": r.mobile_number or r.masked_mobile,
+                "masked_mobile": r.mobile_number or r.masked_mobile,
                 "circle_name": r.circle_name,
                 "recharge_amount": float(r.recharge_amount),
                 "service_fee": float(r.service_fee),
@@ -3910,8 +3914,8 @@ class MobileRechargeService:
             "retailer_code": t.retailer_code,
             "retailer_name": t.retailer_name,
             "service_mode": t.service_mode,
-            "mobile_number": t.mobile_number,
-            "masked_mobile": t.masked_mobile,
+            "mobile_number": t.mobile_number or t.masked_mobile,
+            "masked_mobile": t.mobile_number or t.masked_mobile,
             "operator_code": t.operator_code,
             "operator_name": t.operator_name,
             "logo_url": _resolve_default_operator_logo(t.operator_code),

@@ -729,7 +729,7 @@ export const RetailerRechargeReport: React.FC<RechargeReportProps> = ({
       `Mobile Recharge Receipt (${branding?.display_name || "Retailer Portal"})`,
       `Order ID: ${item.order_id}`,
       `Service: ${item.service_mode} | Operator: ${item.operator_name}`,
-      `Mobile: ${item.masked_mobile}${item.circle_name ? ` (${item.circle_name})` : ""}`,
+      `Mobile: ${item.mobile_number || item.masked_mobile}${item.circle_name ? ` (${item.circle_name})` : ""}`,
       `Amount: ₹${Number(item.recharge_amount || 0).toFixed(2)} | Status: ${item.status}`,
       item.operator_ref ? `Operator Ref: ${item.operator_ref}` : "",
     ]
@@ -2243,7 +2243,7 @@ export const RetailerRechargeReport: React.FC<RechargeReportProps> = ({
                                   {row.operator_name}
                                 </Typography>
                                 <Typography sx={{ fontSize: "11px", fontFamily: "monospace", color: "#6B7280" }}>
-                                  {row.masked_mobile}
+                                  {row.mobile_number || row.masked_mobile}
                                   {row.circle_name ? ` · ${row.circle_name}` : ""}
                                 </Typography>
                               </Box>
@@ -2483,7 +2483,7 @@ export const RetailerRechargeReport: React.FC<RechargeReportProps> = ({
                           {row.operator_name} ({row.service_mode})
                         </Typography>
                         <Typography sx={{ fontSize: "11px", fontFamily: "monospace", color: "#6B7280" }}>
-                          {row.masked_mobile}
+                          {row.mobile_number || row.masked_mobile}
                         </Typography>
                       </Box>
                     </Box>
@@ -3066,7 +3066,7 @@ export const RetailerRechargeReport: React.FC<RechargeReportProps> = ({
                   <Box>
                     <Typography sx={{ fontSize: "11px", color: "#6B7280" }}>Mobile Number</Typography>
                     <Typography sx={{ fontSize: "12.5px", fontWeight: 700, fontFamily: "monospace", color: "#111827" }}>
-                      {selectedTxn.masked_mobile || "--"}
+                      {selectedTxn.mobile_number || selectedTxn.masked_mobile || "--"}
                     </Typography>
                   </Box>
                   <Box>

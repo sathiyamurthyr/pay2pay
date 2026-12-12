@@ -130,7 +130,7 @@ async def get_public_receipt(
     if decrypted_payload and decrypted_payload.get("type") == "MOBILE_RECHARGE" and decrypted_tid:
         from app.application.mobile_recharge_receipt_service import MobileRechargeReceiptService, _format_ist_parts, _format_service_label
         from app.infrastructure.db.mobile_recharge_models import MobileRechargeTransactionModel
-        from app.application.mobile_recharge_service import _resolve_default_operator_logo
+        from app.application.mobile_recharge_service import _mask_mobile, _resolve_default_operator_logo
 
         mr_stmt = select(MobileRechargeTransactionModel).where(
             MobileRechargeTransactionModel.order_id == decrypted_tid
@@ -166,7 +166,7 @@ async def get_public_receipt(
                 "operatorCode": mr_txn.operator_code,
                 "operatorName": mr_txn.operator_name,
                 "operatorLogoUrl": _resolve_default_operator_logo(mr_txn.operator_code),
-                "maskedMobile": mr_txn.masked_mobile,
+                "maskedMobile": _mask_mobile(mr_txn.mobile_number or mr_txn.masked_mobile),
                 "circleName": mr_txn.circle_name,
                 "operatorRef": mr_txn.operator_ref,
                 "amount": float(mr_txn.recharge_amount),

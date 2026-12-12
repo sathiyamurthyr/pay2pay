@@ -399,11 +399,12 @@ async def test_dedicated_recharge_report_grid_filters_summary_sorting_export_and
         assert summary["total_gst"] == 1.26
         assert summary["total_debit_amount"] == 1106.26
         assert summary["success_rate"] == 50.0
-        # Ensure PayIn fields & raw vendor errors never leak
+        # Ensure PayIn fields & raw vendor errors never leak, while recharge mobile number is plain text
         first = body["items"][0]
         assert "gateway" not in first
         assert "payin_vendor_ref_id" not in first
-        assert "mobile_number" not in first
+        assert first["mobile_number"] == "9840192837"
+        assert first["masked_mobile"] == "9840192837"
         assert "Insufficient Balance" not in (first.get("status_message") or "")
 
         # 2. Combined filters (Postpaid + Airtel + Mobile + Date range)

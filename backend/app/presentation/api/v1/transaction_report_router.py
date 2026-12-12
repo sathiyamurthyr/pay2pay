@@ -796,6 +796,47 @@ async def get_transaction_report(
         }
         output_items.append(item)
 
+    # Unmask historical mobile recharge descriptions like "(XXXXXX1234)" using plain mobile_number
+    masked_recharge_ids = [
+        it["original_txn_id"]
+        for it in output_items
+        if it.get("original_txn_id")
+        and (
+            "RECHARGE" in str(it.get("service") or "").upper()
+            or "PREPAID" in str(it.get("service") or "").upper()
+            or "POSTPAID" in str(it.get("service") or "").upper()
+            or "REVERSAL" in str(it.get("service") or "").upper()
+            or "XXXXXX" in str(it.get("description") or "")
+        )
+        and "XXXXXX" in str(it.get("description") or "")
+    ]
+    if masked_recharge_ids:
+        try:
+            from sqlalchemy import bindparam
+            mr_lookup_stmt = text(
+                "SELECT order_id, reversal_txn_id, mobile_number "
+                "FROM public.mobile_recharge_transactions "
+                "WHERE order_id IN :oids OR reversal_txn_id IN :oids"
+            ).bindparams(bindparam("oids", expanding=True))
+            mr_lookup_res = await db.execute(mr_lookup_stmt, {"oids": list(set(masked_recharge_ids))})
+            mob_by_oid: Dict[str, str] = {}
+            for mr_row in mr_lookup_res.fetchall():
+                m_map = mr_row._mapping
+                mob_val = str(m_map.get("mobile_number") or "").strip()
+                if not mob_val:
+                    continue
+                if m_map.get("order_id"):
+                    mob_by_oid[str(m_map["order_id"])] = mob_val
+                if m_map.get("reversal_txn_id"):
+                    mob_by_oid[str(m_map["reversal_txn_id"])] = mob_val
+            for it in output_items:
+                plain_mob = mob_by_oid.get(str(it.get("original_txn_id") or ""))
+                if plain_mob and it.get("description"):
+                    it["description"] = re.sub(r"\(X+\d*\)", f"({plain_mob})", str(it["description"]))
+                    it["customer_mobile"] = plain_mob
+        except Exception:
+            pass
+
     return {
         "success": True,
         "message": "Transaction report retrieved successfully",
@@ -1247,7 +1288,7 @@ async def get_transaction_dynamic_details(
         try:
             mr_fb = await db.execute(text("""
                 SELECT mrt.order_id, mrt.service_mode, mrt.operator_code, mrt.operator_name,
-                       mrt.masked_mobile, mrt.recharge_amount, mrt.service_fee, mrt.gst_amount,
+                       mrt.mobile_number, mrt.masked_mobile, mrt.recharge_amount, mrt.service_fee, mrt.gst_amount,
                        mrt.total_debit_amount, mrt.opening_balance, mrt.closing_balance,
                        mrt.status, mrt.status_message, mrt.reversal_txn_id, mrt.reversal_status,
                        mrt.created_at, mrt.updated_at, mrt.user_ref_id, mrt.cmp_ref_id,
@@ -1286,7 +1327,7 @@ async def get_transaction_dynamic_details(
                     "balance_before": Decimal(str(mr_m.get("opening_balance") or 0)),
                     "balance_after": Decimal(str(mr_m.get("closing_balance") or 0)),
                     "status": mr_m.get("status") or "SUCCESS",
-                    "narration": f"Mobile {str(mr_m.get('service_mode') or 'PREPAID').title()} – {mr_m.get('operator_name')} ({mr_m.get('masked_mobile')}) – TID: {mr_m.get('order_id')}",
+                    "narration": f"Mobile {str(mr_m.get('service_mode') or 'PREPAID').title()} – {mr_m.get('operator_name')} ({mr_m.get('mobile_number') or mr_m.get('masked_mobile')}) – TID: {mr_m.get('order_id')}",
                     "created_at": mr_m.get("created_at"),
                     "updated_at": mr_m.get("updated_at"),
                     "retailer_ref_id": mr_m.get("user_ref_id"),
@@ -1840,13 +1881,15 @@ async def get_transaction_dynamic_details(
                     and str(mr.get("reversal_status") or "").upper() == "REVERSED"
                     and mr.get("reversal_txn_id")
                 )
+                plain_mr_mobile = mr.get("mobile_number") or mr.get("masked_mobile")
                 service_details = {
                     "service_mode": mode_str,
                     "operator_name": mr.get("operator_name"),
                     "operator_code": mr.get("operator_code"),
                     "operator_logo": mr.get("logo_url"),
                     "circle_name": mr.get("circle_name"),
-                    "masked_mobile": mr.get("masked_mobile"),
+                    "mobile_number": plain_mr_mobile,
+                    "masked_mobile": plain_mr_mobile,
                     "consumer_name": mr.get("consumer_name"),
                     "bill_validation_id": mr.get("bill_validation_id"),
                     "operator_ref": mr.get("operator_ref"),
@@ -1867,8 +1910,11 @@ async def get_transaction_dynamic_details(
                 }
                 if mr.get("consumer_name"):
                     customer_info["customer"] = mr.get("consumer_name")
-                if mr.get("masked_mobile"):
-                    customer_info["customer_mobile"] = mr.get("masked_mobile")
+                if plain_mr_mobile:
+                    customer_info["customer_mobile"] = plain_mr_mobile
+                    for le in ledger_entries:
+                        if le.get("narration") and "XXXXXX" in str(le["narration"]):
+                            le["narration"] = re.sub(r"\(X+\d*\)", f"({plain_mr_mobile})", str(le["narration"]))
                 if mr.get("operator_ref"):
                     processing_info["utr"] = mr.get("operator_ref")
                 if mr.get("vendor_txn_id"):
@@ -2036,6 +2082,9 @@ async def get_transaction_dynamic_details(
             if service_details.get("failure_reason"):
                 service_details["failure_reason"] = sanitize_vendor_text_for_retailer(service_details.get("failure_reason"))
             comments = sanitize_vendor_text_for_retailer(comments)
+
+    if service_details.get("mobile_number") and comments and "XXXXXX" in str(comments):
+        comments = re.sub(r"\(X+\d*\)", f"({service_details['mobile_number']})", str(comments))
 
     vendor_obj = None
     if is_admin_or_crm:

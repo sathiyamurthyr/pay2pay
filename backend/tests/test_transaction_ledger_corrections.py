@@ -486,7 +486,9 @@ async def test_failed_recharge_reversal_retains_original_tid_and_reconciles_bala
         assert d["transaction"]["reversal_reference"] == f"REV-{orig_order_id}"
         assert d["transaction"]["service"] == "Mobile Prepaid Reversal"
         assert d["service_details"]["operator_name"] == "Vodafone Idea (Vi)"
-        assert d["service_details"]["masked_mobile"] == "XXXXXX9426"
+        assert d["service_details"]["mobile_number"] == "9176669426"
+        assert d["service_details"]["masked_mobile"] == "9176669426"
+        assert d["customer"]["mobile"] == "9176669426"
         assert len(d["ledger_entries"]) == 2
 
         # Cross-tenant / retailer isolation check (Test 12)

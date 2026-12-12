@@ -2836,7 +2836,7 @@ export const RetailerTransactionReport: React.FC = () => {
                 )}
 
                 {/* 7A. Mobile Recharge / Operator Details Card */}
-                {(svc?.operator_name || svc?.masked_mobile || svc?.consumer_no) && (
+                {(svc?.operator_name || svc?.mobile_number || svc?.masked_mobile || svc?.consumer_no) && (
                   <Paper
                     elevation={0}
                     sx={{
@@ -2860,13 +2860,13 @@ export const RetailerTransactionReport: React.FC = () => {
                           </Typography>
                         </Box>
                       )}
-                      {(svc.masked_mobile || svc.consumer_no) && (
+                      {(svc.mobile_number || svc.masked_mobile || svc.consumer_no) && (
                         <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                           <Typography sx={{ fontSize: "12px", color: "#475569", fontWeight: 500 }}>
                             {svc.consumer_no ? "Consumer / Mobile" : "Mobile Number"}
                           </Typography>
                           <Typography sx={{ fontSize: "12.5px", fontWeight: 700, fontFamily: "monospace", color: "#0F172A" }}>
-                            {svc.consumer_no || svc.masked_mobile}
+                            {svc.consumer_no || svc.mobile_number || svc.masked_mobile}
                           </Typography>
                         </Box>
                       )}

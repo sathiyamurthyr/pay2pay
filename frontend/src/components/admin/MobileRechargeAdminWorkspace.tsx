@@ -1213,7 +1213,7 @@ export function MobileRechargeAdminWorkspace({ section }: { section: MobileRecha
                           />
                           <div className="min-w-0">
                             <p className="font-semibold text-slate-900 truncate">{t.operator_name}</p>
-                            <p className="text-[11px] text-slate-500">{t.masked_mobile}</p>
+                            <p className="text-[11px] text-slate-500">{t.mobile_number || t.masked_mobile}</p>
                           </div>
                         </div>
                       </td>

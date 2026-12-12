@@ -438,7 +438,7 @@ export default function MobileRechargePage() {
       setFetchedBill(res.bill);
       notificationUI.success({
         title: "Postpaid Bill Fetched",
-        description: `Verified bill of ${formatInr(res.bill.bill_amount)} for ${res.bill.masked_mobile}.`,
+        description: `Verified bill of ${formatInr(res.bill.bill_amount)} for ${res.bill.mobile_number || res.bill.masked_mobile}.`,
         mode: "toast",
       });
     } catch (err) {
@@ -1039,7 +1039,7 @@ export default function MobileRechargePage() {
                           Bill Verified &amp; Locked
                         </span>
                         <p className="text-[11px] font-semibold text-slate-700">
-                          {fetchedBill.operator_name} • {fetchedBill.masked_mobile}
+                          {fetchedBill.operator_name} • {fetchedBill.mobile_number || fetchedBill.masked_mobile}
                         </p>
                       </div>
                     </div>
@@ -1393,7 +1393,7 @@ export default function MobileRechargePage() {
                             {txn.operator_name}
                           </p>
                           <p className="text-[11px] text-slate-500 truncate">
-                            {txn.masked_mobile}
+                            {txn.mobile_number || txn.masked_mobile}
                             {txn.circle_name ? ` • ${txn.circle_name}` : ""}
                           </p>
                         </div>
