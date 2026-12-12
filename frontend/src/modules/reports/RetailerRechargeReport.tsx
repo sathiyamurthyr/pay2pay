@@ -768,22 +768,27 @@ export const RetailerRechargeReport: React.FC<RechargeReportProps> = ({
 
   const toggleableColumns = useMemo(
     () => [
-      { id: "order_id", label: isAdmin ? "Order ID / TID" : "Order ID" },
       ...(isAdmin
         ? [
-            { id: "company", label: "Company" },
-            { id: "retailer", label: "Retailer" },
+            { id: "s_no", label: "S.No" },
+            { id: "order_id", label: "TID" },
+            { id: "retailer", label: "Retailer Name & ID" },
+            { id: "service_mode", label: "Service" },
+            { id: "operator", label: "Operator" },
+            { id: "mobile", label: "Mobile" },
           ]
-        : []),
-      { id: "service_mode", label: "Service" },
-      { id: "operator_mobile", label: "Operator / Mobile" },
+        : [
+            { id: "order_id", label: "Order ID" },
+            { id: "service_mode", label: "Service" },
+            { id: "operator_mobile", label: "Operator / Mobile" },
+          ]),
       { id: "recharge_amount", label: "Amount (₹)" },
       { id: "commission_amount", label: "Commission (₹)" },
       { id: "gst_fee", label: "GST & Fee (₹)" },
       { id: "total_debit_amount", label: "Wallet Debit (₹)" },
       { id: "operator_ref", label: "Operator Ref" },
       { id: "status", label: "Status" },
-      { id: "date_time", label: "Date & Time" },
+      { id: "date_time", label: isAdmin ? "Datetime" : "Date & Time" },
     ],
     [isAdmin]
   );
@@ -1881,9 +1886,24 @@ export const RetailerRechargeReport: React.FC<RechargeReportProps> = ({
           }}
         >
           <TableContainer sx={{ overflowX: "auto" }}>
-            <Table sx={{ minWidth: 1080, tableLayout: "auto" }}>
+            <Table sx={{ minWidth: isAdmin ? 1280 : 1080, tableLayout: "auto" }}>
               <TableHead>
                 <TableRow sx={{ bgcolor: "#F9FAFB", borderBottom: "1px solid #E5E7EB" }}>
+                  {isAdmin && !hiddenColumns.has("s_no") && (
+                    <TableCell
+                      sx={{
+                        color: "#059669",
+                        fontWeight: 800,
+                        fontSize: "11px",
+                        py: 1.4,
+                        pl: 2,
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      S.No
+                    </TableCell>
+                  )}
+
                   {!hiddenColumns.has("order_id") && (
                     <TableCell
                       onClick={() => handleSort("order_id")}
@@ -1893,7 +1913,7 @@ export const RetailerRechargeReport: React.FC<RechargeReportProps> = ({
                         fontSize: "11px",
                         textTransform: "uppercase",
                         py: 1.4,
-                        pl: 2,
+                        pl: isAdmin ? 1.5 : 2,
                         whiteSpace: "nowrap",
                         cursor: "pointer",
                       }}
@@ -1910,20 +1930,14 @@ export const RetailerRechargeReport: React.FC<RechargeReportProps> = ({
                           "& .MuiTableSortLabel-icon": { color: "#059669 !important" },
                         }}
                       >
-                        ORDER ID{isAdmin ? " / TID" : ""}
+                        {isAdmin ? "TID" : "ORDER ID"}
                       </TableSortLabel>
-                    </TableCell>
-                  )}
-
-                  {isAdmin && !hiddenColumns.has("company") && (
-                    <TableCell sx={{ color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, whiteSpace: "nowrap" }}>
-                      COMPANY
                     </TableCell>
                   )}
 
                   {isAdmin && !hiddenColumns.has("retailer") && (
                     <TableCell sx={{ color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, whiteSpace: "nowrap" }}>
-                      RETAILER
+                      RETAILER NAME &amp; ID
                     </TableCell>
                   )}
 
@@ -1949,7 +1963,35 @@ export const RetailerRechargeReport: React.FC<RechargeReportProps> = ({
                     </TableCell>
                   )}
 
-                  {!hiddenColumns.has("operator_mobile") && (
+                  {isAdmin && !hiddenColumns.has("operator") && (
+                    <TableCell
+                      onClick={() => handleSort("operator_name")}
+                      sx={{ color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, whiteSpace: "nowrap", cursor: "pointer" }}
+                    >
+                      <TableSortLabel
+                        active={sortBy === "operator_name"}
+                        direction={sortBy === "operator_name" ? sortDir : "desc"}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleSort("operator_name");
+                        }}
+                        sx={{
+                          "&.MuiTableSortLabel-root": { color: "#059669", fontWeight: 800 },
+                          "& .MuiTableSortLabel-icon": { color: "#059669 !important" },
+                        }}
+                      >
+                        OPERATOR
+                      </TableSortLabel>
+                    </TableCell>
+                  )}
+
+                  {isAdmin && !hiddenColumns.has("mobile") && (
+                    <TableCell sx={{ color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, whiteSpace: "nowrap" }}>
+                      MOBILE
+                    </TableCell>
+                  )}
+
+                  {!isAdmin && !hiddenColumns.has("operator_mobile") && (
                     <TableCell
                       onClick={() => handleSort("operator_name")}
                       sx={{ color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, whiteSpace: "nowrap", cursor: "pointer" }}
@@ -2088,7 +2130,7 @@ export const RetailerRechargeReport: React.FC<RechargeReportProps> = ({
                           "& .MuiTableSortLabel-icon": { color: "#059669 !important" },
                         }}
                       >
-                        DATE &amp; TIME
+                        {isAdmin ? "DATETIME" : "DATE & TIME"}
                       </TableSortLabel>
                     </TableCell>
                   )}
@@ -2121,7 +2163,7 @@ export const RetailerRechargeReport: React.FC<RechargeReportProps> = ({
                     </TableCell>
                   </TableRow>
                 ) : (
-                  items.map((row) => {
+                  items.map((row, rowIdx) => {
                     const stBadge = getStatusBadge(row.status);
                     const dt = formatDateTime(row.created_at || row.date_time);
 
@@ -2136,8 +2178,14 @@ export const RetailerRechargeReport: React.FC<RechargeReportProps> = ({
                           "&:hover": { bgcolor: "rgba(5, 150, 105, 0.04)" },
                         }}
                       >
+                        {isAdmin && !hiddenColumns.has("s_no") && (
+                          <TableCell sx={{ fontSize: "12px", fontWeight: 700, color: "#4B5563", fontFamily: "monospace", pl: 2, whiteSpace: "nowrap" }}>
+                            {row.s_no ?? page * rowsPerPage + rowIdx + 1}
+                          </TableCell>
+                        )}
+
                         {!hiddenColumns.has("order_id") && (
-                          <TableCell sx={{ fontSize: "12px", fontWeight: 700, fontFamily: "monospace", color: "#111827", pl: 2, whiteSpace: "nowrap" }}>
+                          <TableCell sx={{ fontSize: "12px", fontWeight: 700, fontFamily: "monospace", color: "#111827", pl: isAdmin ? 1.5 : 2, whiteSpace: "nowrap" }}>
                             <Stack spacing={0.3}>
                               <Box sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
                                 <Tooltip title={row.order_id}>
@@ -2145,12 +2193,12 @@ export const RetailerRechargeReport: React.FC<RechargeReportProps> = ({
                                     {row.order_id}
                                   </span>
                                 </Tooltip>
-                                <Tooltip title="Copy Order ID">
+                                <Tooltip title={isAdmin ? "Copy TID" : "Copy Order ID"}>
                                   <IconButton
                                     size="small"
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      copyToClipboard(row.order_id, "Order ID");
+                                      copyToClipboard(row.order_id, isAdmin ? "TID" : "Order ID");
                                     }}
                                     sx={{ p: 0.3, opacity: 0.6, "&:hover": { opacity: 1 } }}
                                   >
@@ -2160,7 +2208,7 @@ export const RetailerRechargeReport: React.FC<RechargeReportProps> = ({
                               </Box>
                               {isAdmin && row.vendor_txn_id && row.vendor_txn_id !== row.order_id && (
                                 <Typography sx={{ fontSize: "10.5px", color: "#6B7280", fontFamily: "monospace" }}>
-                                  TID: {row.vendor_txn_id}
+                                  Vendor Ref: {row.vendor_txn_id}
                                 </Typography>
                               )}
                               {row.is_mock && (
@@ -2182,26 +2230,14 @@ export const RetailerRechargeReport: React.FC<RechargeReportProps> = ({
                           </TableCell>
                         )}
 
-                        {isAdmin && !hiddenColumns.has("company") && (
-                          <TableCell sx={{ fontSize: "12px", whiteSpace: "nowrap" }}>
-                            <Typography sx={{ fontSize: "12px", color: "#111827", fontWeight: 700 }}>
-                              {row.company_name || `Company #${row.cmp_ref_id}`}
-                            </Typography>
-                            {row.company_code && (
-                              <Typography sx={{ fontSize: "10.5px", color: "#6B7280", fontFamily: "monospace" }}>
-                                {row.company_code}
-                              </Typography>
-                            )}
-                          </TableCell>
-                        )}
-
                         {isAdmin && !hiddenColumns.has("retailer") && (
                           <TableCell sx={{ fontSize: "12px", whiteSpace: "nowrap" }}>
-                            <Typography sx={{ fontSize: "12px", color: "#111827", fontWeight: 600 }}>
+                            <Typography sx={{ fontSize: "12px", color: "#111827", fontWeight: 700 }}>
                               {row.retailer_name || "--"}
                             </Typography>
                             <Typography sx={{ fontSize: "10.5px", color: "#6B7280", fontFamily: "monospace" }}>
                               {row.retailer_code ? `${row.retailer_code} · ` : ""}ID: {row.user_ref_id}
+                              {row.company_code ? ` · ${row.company_code}` : ""}
                             </Typography>
                           </TableCell>
                         )}
@@ -2229,7 +2265,36 @@ export const RetailerRechargeReport: React.FC<RechargeReportProps> = ({
                           </TableCell>
                         )}
 
-                        {!hiddenColumns.has("operator_mobile") && (
+                        {isAdmin && !hiddenColumns.has("operator") && (
+                          <TableCell sx={{ whiteSpace: "nowrap" }}>
+                            <Box sx={{ display: "flex", alignItems: "center", gap: 1.2 }}>
+                              <OperatorLogo
+                                operatorCode={row.operator_code}
+                                operatorName={row.operator_name}
+                                logoUrl={row.logo_url}
+                                size="sm"
+                              />
+                              <Box>
+                                <Typography sx={{ fontSize: "12px", fontWeight: 700, color: "#111827" }}>
+                                  {row.operator_name}
+                                </Typography>
+                                {row.circle_name && (
+                                  <Typography sx={{ fontSize: "10.5px", color: "#6B7280" }}>
+                                    {row.circle_name}
+                                  </Typography>
+                                )}
+                              </Box>
+                            </Box>
+                          </TableCell>
+                        )}
+
+                        {isAdmin && !hiddenColumns.has("mobile") && (
+                          <TableCell sx={{ fontSize: "12px", fontFamily: "monospace", fontWeight: 700, color: "#111827", whiteSpace: "nowrap" }}>
+                            {row.mobile_number || row.masked_mobile || "--"}
+                          </TableCell>
+                        )}
+
+                        {!isAdmin && !hiddenColumns.has("operator_mobile") && (
                           <TableCell sx={{ whiteSpace: "nowrap" }}>
                             <Box sx={{ display: "flex", alignItems: "center", gap: 1.2 }}>
                               <OperatorLogo
