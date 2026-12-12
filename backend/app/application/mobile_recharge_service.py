@@ -24,7 +24,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import and_, desc, or_, select, text
+from sqlalchemy import and_, asc, case, desc, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.earthlypath_recharge_client import (
@@ -58,7 +58,7 @@ from app.infrastructure.db.mobile_recharge_models import (
     MobileRechargeTransactionModel,
     MobileRechargeVendorConfigModel,
 )
-from app.infrastructure.db.models import RetailerModel
+from app.infrastructure.db.models import CompanyModel, RetailerModel
 
 logger = logging.getLogger("mobile_recharge_service")
 
@@ -2738,6 +2738,604 @@ class MobileRechargeService:
             "limit": safe_limit,
         }
 
+    @staticmethod
+    def _parse_ist_date_bounds(
+        date_from: Optional[str],
+        date_to: Optional[str],
+    ) -> Tuple[Optional[datetime], Optional[datetime]]:
+        ist = timezone(timedelta(hours=5, minutes=30))
+
+        def _parse_day(raw: Optional[str], *, end_of_day: bool) -> Optional[datetime]:
+            if not raw or not str(raw).strip():
+                return None
+            clean = str(raw).strip()
+            if "T" in clean:
+                clean = clean.split("T", 1)[0]
+            for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y"):
+                try:
+                    dt = datetime.strptime(clean, fmt)
+                    if end_of_day:
+                        dt = dt.replace(hour=23, minute=59, second=59, microsecond=999999, tzinfo=ist)
+                    else:
+                        dt = dt.replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=ist)
+                    return dt.astimezone(timezone.utc)
+                except ValueError:
+                    continue
+            return None
+
+        return _parse_day(date_from, end_of_day=False), _parse_day(date_to, end_of_day=True)
+
+    @classmethod
+    def _build_report_filters(
+        cls,
+        *,
+        cmp_ref_id: Optional[int],
+        user_type_ref_id: Optional[int],
+        user_ref_id: Optional[int],
+        is_admin: bool,
+        retailer_ref_id: Optional[int] = None,
+        service_mode: Optional[str] = None,
+        operator_code: Optional[str] = None,
+        status_filter: Optional[str] = None,
+        execution_mode_filter: Optional[str] = None,
+        order_id: Optional[str] = None,
+        mobile: Optional[str] = None,
+        search: Optional[str] = None,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+    ) -> List[Any]:
+        M = MobileRechargeTransactionModel
+        clauses: List[Any] = []
+        if cmp_ref_id is not None:
+            clauses.append(M.cmp_ref_id == cmp_ref_id)
+
+        if not is_admin:
+            clauses.append(M.user_type_ref_id == user_type_ref_id)
+            clauses.append(M.user_ref_id == user_ref_id)
+        elif retailer_ref_id is not None:
+            clauses.append(M.user_ref_id == int(retailer_ref_id))
+
+        if service_mode and service_mode.strip().upper() != "ALL":
+            sm_up = service_mode.strip().upper()
+            if sm_up in ("PREPAID", "POSTPAID"):
+                clauses.append(M.service_mode == sm_up)
+
+        if operator_code and operator_code.strip().upper() != "ALL":
+            clauses.append(M.operator_code == operator_code.strip().upper())
+
+        if status_filter and status_filter.strip().upper() != "ALL":
+            st_up = status_filter.strip().upper()
+            if st_up == "PENDING":
+                clauses.append(M.status.in_(("PENDING", "INITIATED", "PROCESSING")))
+            else:
+                clauses.append(M.status == st_up)
+
+        if execution_mode_filter and execution_mode_filter.strip().upper() != "ALL":
+            em_up = execution_mode_filter.strip().upper()
+            if em_up in ("MOCK", "LIVE"):
+                clauses.append(M.execution_mode == em_up)
+
+        if order_id and order_id.strip():
+            oq = f"%{order_id.strip()}%"
+            if is_admin:
+                clauses.append(or_(M.order_id.ilike(oq), M.vendor_txn_id.ilike(oq), M.operator_ref.ilike(oq)))
+            else:
+                clauses.append(M.order_id.ilike(oq))
+
+        if mobile and mobile.strip():
+            mq = f"%{mobile.strip()}%"
+            clauses.append(or_(M.mobile_number.ilike(mq), M.masked_mobile.ilike(mq)))
+
+        if search and search.strip():
+            q = f"%{search.strip()}%"
+            search_ors = [
+                M.order_id.ilike(q),
+                M.operator_name.ilike(q),
+                M.operator_code.ilike(q),
+                M.operator_ref.ilike(q),
+                M.vendor_txn_id.ilike(q),
+                M.masked_mobile.ilike(q),
+                M.mobile_number.ilike(q),
+                M.circle_name.ilike(q),
+            ]
+            if is_admin:
+                search_ors.extend([M.retailer_code.ilike(q), M.retailer_name.ilike(q), M.reversal_txn_id.ilike(q)])
+            clauses.append(or_(*search_ors))
+
+        start_utc, end_utc = cls._parse_ist_date_bounds(date_from, date_to)
+        if start_utc is not None:
+            clauses.append(M.created_at >= start_utc)
+        if end_utc is not None:
+            clauses.append(M.created_at <= end_utc)
+
+        return clauses
+
+    @classmethod
+    async def get_transactions_report_grid(
+        cls,
+        db: AsyncSession,
+        *,
+        cmp_ref_id: Optional[int],
+        user_type_ref_id: Optional[int],
+        user_ref_id: Optional[int],
+        is_admin: bool,
+        is_super_admin: bool = False,
+        caller_cmp_ref_id: Optional[int] = None,
+        retailer_ref_id: Optional[int] = None,
+        service_mode: Optional[str] = None,
+        operator_code: Optional[str] = None,
+        status_filter: Optional[str] = None,
+        execution_mode_filter: Optional[str] = None,
+        order_id: Optional[str] = None,
+        mobile: Optional[str] = None,
+        search: Optional[str] = None,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        sort_by: str = "created_at",
+        sort_dir: str = "desc",
+        page: int = 1,
+        limit: int = 10,
+    ) -> Dict[str, Any]:
+        """
+        Dedicated Recharge Transaction Report grid mirroring PayIn Report architecture
+        with strict Recharge-only data separation, server-side summary aggregates,
+        sorting, and offset pagination.
+        """
+        M = MobileRechargeTransactionModel
+        ist = timezone(timedelta(hours=5, minutes=30))
+        safe_page = max(1, int(page or 1))
+        safe_limit = max(1, min(int(limit or 10), 100))
+        offset = (safe_page - 1) * safe_limit
+
+        clauses = cls._build_report_filters(
+            cmp_ref_id=cmp_ref_id,
+            user_type_ref_id=user_type_ref_id,
+            user_ref_id=user_ref_id,
+            is_admin=is_admin,
+            retailer_ref_id=retailer_ref_id,
+            service_mode=service_mode,
+            operator_code=operator_code,
+            status_filter=status_filter,
+            execution_mode_filter=execution_mode_filter,
+            order_id=order_id,
+            mobile=mobile,
+            search=search,
+            date_from=date_from,
+            date_to=date_to,
+        )
+
+        # 1. Single aggregate query for KPI summary cards and footer totals
+        agg_stmt = select(
+            func.count(M.mobile_recharge_transactions_ref_id).label("total_count"),
+            func.coalesce(
+                func.sum(case((M.status == "SUCCESS", M.recharge_amount), else_=0)), 0
+            ).label("total_volume"),
+            func.coalesce(
+                func.sum(case((M.status == "SUCCESS", M.total_debit_amount), else_=0)), 0
+            ).label("total_debit_amount"),
+            func.coalesce(
+                func.sum(case((M.status == "SUCCESS", M.commission_amount), else_=0)), 0
+            ).label("total_commission"),
+            func.coalesce(
+                func.sum(case((M.status == "SUCCESS", M.service_fee), else_=0)), 0
+            ).label("total_service_fee"),
+            func.coalesce(
+                func.sum(case((M.status == "SUCCESS", M.gst_amount), else_=0)), 0
+            ).label("total_gst"),
+            func.coalesce(
+                func.sum(case((M.status == "SUCCESS", 1), else_=0)), 0
+            ).label("successful_transactions"),
+            func.coalesce(
+                func.sum(case((M.status.in_(("PENDING", "INITIATED", "PROCESSING")), 1), else_=0)), 0
+            ).label("pending_transactions"),
+            func.coalesce(
+                func.sum(case((M.status.in_(("PENDING", "INITIATED", "PROCESSING")), M.recharge_amount), else_=0)),
+                0,
+            ).label("pending_amount"),
+            func.coalesce(
+                func.sum(case((M.status == "FAILED", 1), else_=0)), 0
+            ).label("failed_transactions"),
+            func.coalesce(
+                func.sum(case((M.status == "FAILED", M.recharge_amount), else_=0)), 0
+            ).label("failed_amount"),
+            func.coalesce(
+                func.sum(case((M.status == "REVERSED", 1), else_=0)), 0
+            ).label("reversed_transactions"),
+            func.coalesce(
+                func.sum(case((M.status == "REVERSED", M.recharge_amount), else_=0)), 0
+            ).label("reversed_amount"),
+        ).where(*clauses)
+
+        agg_row = (await db.execute(agg_stmt)).first()
+        total_records = int(agg_row.total_count or 0) if agg_row else 0
+        total_volume = float(agg_row.total_volume or 0) if agg_row else 0.0
+        total_debit = float(agg_row.total_debit_amount or 0) if agg_row else 0.0
+        total_commission = float(agg_row.total_commission or 0) if agg_row else 0.0
+        total_service_fee = float(agg_row.total_service_fee or 0) if agg_row else 0.0
+        total_gst = float(agg_row.total_gst or 0) if agg_row else 0.0
+        succ_txns = int(agg_row.successful_transactions or 0) if agg_row else 0
+        pending_txns = int(agg_row.pending_transactions or 0) if agg_row else 0
+        pending_amt = float(agg_row.pending_amount or 0) if agg_row else 0.0
+        failed_txns = int(agg_row.failed_transactions or 0) if agg_row else 0
+        failed_amt = float(agg_row.failed_amount or 0) if agg_row else 0.0
+        reversed_txns = int(agg_row.reversed_transactions or 0) if agg_row else 0
+        reversed_amt = float(agg_row.reversed_amount or 0) if agg_row else 0.0
+        succ_rate = round((succ_txns / total_records) * 100, 1) if total_records > 0 else 0.0
+
+        summary_data = {
+            "total_transactions": total_records,
+            "total_volume": round(total_volume, 2),
+            "total_debit_amount": round(total_debit, 2),
+            "total_commission": round(total_commission, 2),
+            "total_service_fee": round(total_service_fee, 2),
+            "total_gst": round(total_gst, 2),
+            "successful_transactions": succ_txns,
+            "successful_amount": round(total_volume, 2),
+            "pending_transactions": pending_txns,
+            "pending_amount": round(pending_amt, 2),
+            "failed_transactions": failed_txns,
+            "failed_amount": round(failed_amt, 2),
+            "reversed_transactions": reversed_txns,
+            "reversed_amount": round(reversed_amt, 2),
+            "success_rate": succ_rate,
+        }
+
+        # 2. Whitelisted sort column + direction
+        sort_map = {
+            "created_at": M.created_at,
+            "order_id": M.order_id,
+            "service_mode": M.service_mode,
+            "operator_name": M.operator_name,
+            "recharge_amount": M.recharge_amount,
+            "commission_amount": M.commission_amount,
+            "total_debit_amount": M.total_debit_amount,
+            "status": M.status,
+        }
+        sort_col = sort_map.get((sort_by or "created_at").strip(), M.created_at)
+        is_asc = str(sort_dir or "desc").strip().lower() == "asc"
+        order_exprs = (
+            (asc(sort_col), asc(M.mobile_recharge_transactions_ref_id))
+            if is_asc
+            else (desc(sort_col), desc(M.mobile_recharge_transactions_ref_id))
+        )
+
+        # 3. Column-projected paginated rows query
+        data_stmt = (
+            select(
+                M.mobile_recharge_transactions_ref_id,
+                M.public_id,
+                M.order_id,
+                M.cmp_ref_id,
+                M.user_type_ref_id,
+                M.user_ref_id,
+                M.retailer_code,
+                M.retailer_name,
+                M.service_mode,
+                M.operator_code,
+                M.operator_name,
+                M.masked_mobile,
+                M.circle_name,
+                M.recharge_amount,
+                M.service_fee,
+                M.gst_amount,
+                M.commission_amount,
+                M.vendor_commission_amount,
+                M.vendor_gst_amount,
+                M.company_commission_amount,
+                M.company_gst_amount,
+                M.total_debit_amount,
+                M.wallet_debit_txn_id,
+                M.commission_credit_txn_id,
+                M.commission_credit_status,
+                M.reversal_txn_id,
+                M.reversal_status,
+                M.reversal_amount,
+                M.vendor_txn_id,
+                M.operator_ref,
+                M.execution_environment,
+                M.execution_mode,
+                M.is_mock,
+                M.mock_scenario,
+                M.status,
+                M.status_message,
+                M.created_at,
+                M.completed_at,
+            )
+            .where(*clauses)
+            .order_by(*order_exprs)
+            .limit(safe_limit)
+            .offset(offset)
+        )
+        raw_rows = (await db.execute(data_stmt)).all()
+
+        company_lookup: Dict[int, Dict[str, str]] = {}
+        row_cmp_ids = {int(r.cmp_ref_id) for r in raw_rows if r.cmp_ref_id is not None}
+        if is_admin and row_cmp_ids:
+            comp_rows = (
+                await db.execute(
+                    select(
+                        CompanyModel.company_ref_id,
+                        CompanyModel.company_code,
+                        CompanyModel.display_name,
+                        CompanyModel.company_name,
+                    ).where(CompanyModel.company_ref_id.in_(row_cmp_ids))
+                )
+            ).all()
+            for cr in comp_rows:
+                company_lookup[int(cr.company_ref_id)] = {
+                    "company_code": cr.company_code or "",
+                    "company_name": cr.display_name or cr.company_name or cr.company_code or "",
+                }
+
+        items: List[Dict[str, Any]] = []
+        for idx, r in enumerate(raw_rows):
+            is_reversal_confirmed = bool(
+                r.status == "REVERSED"
+                and r.reversal_status == "REVERSED"
+                and r.reversal_txn_id
+                and r.reversal_amount is not None
+            )
+            customer_copy = sanitize_customer_recharge_message(
+                r.status_message,
+                status=r.status,
+                reversal_status=r.reversal_status,
+                reversal_confirmed=is_reversal_confirmed,
+            )
+            created_dt = r.created_at
+            if created_dt is not None:
+                dt_aware = created_dt if created_dt.tzinfo else created_dt.replace(tzinfo=timezone.utc)
+                dt_ist = dt_aware.astimezone(ist)
+                date_str = dt_ist.strftime("%d %b %Y")
+                time_str = dt_ist.strftime("%I:%M %p")
+            else:
+                date_str = "--"
+                time_str = "--"
+
+            comp_meta = company_lookup.get(int(r.cmp_ref_id), {}) if is_admin else {}
+            item_dict: Dict[str, Any] = {
+                "s_no": offset + idx + 1,
+                "transaction_ref_id": r.mobile_recharge_transactions_ref_id,
+                "public_id": str(r.public_id),
+                "tid": (r.vendor_txn_id or r.order_id) if is_admin else r.order_id,
+                "order_id": r.order_id,
+                "cmp_ref_id": r.cmp_ref_id,
+                "user_type_ref_id": r.user_type_ref_id,
+                "user_ref_id": r.user_ref_id,
+                "retailer_code": r.retailer_code,
+                "retailer_name": r.retailer_name,
+                "service_mode": r.service_mode,
+                "operator_code": r.operator_code,
+                "operator_name": r.operator_name,
+                "logo_url": _resolve_default_operator_logo(r.operator_code),
+                "masked_mobile": r.masked_mobile,
+                "circle_name": r.circle_name,
+                "recharge_amount": float(r.recharge_amount),
+                "service_fee": float(r.service_fee),
+                "gst_amount": float(r.gst_amount),
+                "commission_amount": float(r.commission_amount),
+                "total_debit_amount": float(r.total_debit_amount),
+                "wallet_debit_txn_id": r.wallet_debit_txn_id,
+                "commission_credit_txn_id": r.commission_credit_txn_id,
+                "commission_credit_status": r.commission_credit_status,
+                "reversal_txn_id": r.reversal_txn_id,
+                "reversal_status": r.reversal_status,
+                "reversal_amount": float(r.reversal_amount) if r.reversal_amount is not None else None,
+                "reversal_confirmed": is_reversal_confirmed,
+                "vendor_txn_id": r.vendor_txn_id if is_admin else None,
+                "operator_ref": r.operator_ref,
+                "execution_environment": r.execution_environment or "PROD",
+                "execution_mode": r.execution_mode or "LIVE",
+                "is_mock": bool(r.is_mock),
+                "mock_scenario": r.mock_scenario if (is_admin or r.is_mock) else None,
+                "status": r.status,
+                "status_message": r.status_message if is_admin else customer_copy["message"],
+                "customer_title": customer_copy["title"],
+                "customer_message": customer_copy["message"],
+                "date": date_str,
+                "time": time_str,
+                "date_time": f"{date_str} {time_str}" if date_str != "--" else "--",
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+                "completed_at": r.completed_at.isoformat() if r.completed_at else None,
+            }
+            if is_admin:
+                item_dict.update(
+                    {
+                        "company_name": comp_meta.get("company_name") or "",
+                        "company_code": comp_meta.get("company_code") or "",
+                        "vendor_commission_amount": float(r.vendor_commission_amount or 0),
+                        "vendor_gst_amount": float(r.vendor_gst_amount or 0),
+                        "company_commission_amount": float(r.company_commission_amount or 0),
+                        "company_gst_amount": float(r.company_gst_amount or 0),
+                    }
+                )
+            items.append(item_dict)
+
+        # 4. Dynamic operator filter options for company (or across companies for super admin)
+        op_stmt = select(
+            MobileRechargeOperatorModel.operator_code,
+            MobileRechargeOperatorModel.operator_name,
+            MobileRechargeOperatorModel.service_mode,
+            MobileRechargeOperatorModel.logo_url,
+        ).where(MobileRechargeOperatorModel.is_active == True)
+        if cmp_ref_id is not None:
+            op_stmt = op_stmt.where(MobileRechargeOperatorModel.cmp_ref_id == cmp_ref_id)
+        op_rows = (await db.execute(op_stmt.order_by(MobileRechargeOperatorModel.operator_name))).all()
+
+        operators_seen: Dict[str, Dict[str, Any]] = {}
+        for op in op_rows:
+            if op.operator_code not in operators_seen:
+                operators_seen[op.operator_code] = {
+                    "value": op.operator_code,
+                    "label": f"{op.operator_name} ({op.service_mode})",
+                    "operator_name": op.operator_name,
+                    "service_mode": op.service_mode,
+                    "logo_url": op.logo_url or _resolve_default_operator_logo(op.operator_code),
+                }
+        operators_options = list(operators_seen.values())
+
+        companies_options: List[Dict[str, Any]] = []
+        retailers_options: List[Dict[str, Any]] = []
+        if is_admin:
+            comp_opt_stmt = select(
+                CompanyModel.company_ref_id,
+                CompanyModel.company_code,
+                CompanyModel.display_name,
+                CompanyModel.company_name,
+            )
+            if not is_super_admin and caller_cmp_ref_id is not None:
+                comp_opt_stmt = comp_opt_stmt.where(CompanyModel.company_ref_id == caller_cmp_ref_id)
+            elif not is_super_admin and cmp_ref_id is not None:
+                comp_opt_stmt = comp_opt_stmt.where(CompanyModel.company_ref_id == cmp_ref_id)
+            comp_opt_rows = (await db.execute(comp_opt_stmt.order_by(CompanyModel.company_ref_id))).all()
+            companies_options = [
+                {
+                    "value": str(c.company_ref_id),
+                    "label": f"{c.display_name or c.company_name or c.company_code} ({c.company_code})",
+                    "company_name": c.display_name or c.company_name or c.company_code,
+                    "company_code": c.company_code,
+                }
+                for c in comp_opt_rows
+                if c.company_ref_id is not None
+            ]
+
+            ret_stmt = select(
+                M.user_ref_id,
+                func.max(M.retailer_name).label("retailer_name"),
+                func.max(M.retailer_code).label("retailer_code"),
+            ).group_by(M.user_ref_id)
+            if cmp_ref_id is not None:
+                ret_stmt = ret_stmt.where(M.cmp_ref_id == cmp_ref_id)
+            ret_rows = (await db.execute(ret_stmt.order_by(asc(func.max(M.retailer_name))))).all()
+            for rr in ret_rows:
+                rname = rr.retailer_name or f"Retailer #{rr.user_ref_id}"
+                rcode = rr.retailer_code or str(rr.user_ref_id)
+                retailers_options.append(
+                    {
+                        "value": str(rr.user_ref_id),
+                        "label": f"{rname} ({rcode})" if rcode and rcode not in rname else rname,
+                        "retailer_name": rname,
+                        "retailer_code": rcode,
+                    }
+                )
+
+        total_pages = max(1, (total_records + safe_limit - 1) // safe_limit)
+        filter_opts: Dict[str, Any] = {
+            "operators": operators_options,
+            "service_modes": [
+                {"value": "PREPAID", "label": "Prepaid"},
+                {"value": "POSTPAID", "label": "Postpaid"},
+            ],
+            "statuses": [
+                {"value": "SUCCESS", "label": "Success"},
+                {"value": "PENDING", "label": "Pending"},
+                {"value": "FAILED", "label": "Failed"},
+                {"value": "REVERSED", "label": "Reversed"},
+            ],
+        }
+        if is_admin:
+            filter_opts["companies"] = companies_options
+            filter_opts["retailers"] = retailers_options
+            filter_opts["execution_modes"] = [
+                {"value": "LIVE", "label": "Live Vendor"},
+                {"value": "MOCK", "label": "Dev / Mock"},
+            ]
+
+        return {
+            "items": items,
+            "pagination": {
+                "page": safe_page,
+                "limit": safe_limit,
+                "total_records": total_records,
+                "total_pages": total_pages,
+            },
+            "summary": summary_data,
+            "footer_totals": {
+                "total_transactions": total_records,
+                "total_volume": round(total_volume, 2),
+                "total_debit_amount": round(total_debit, 2),
+                "total_commission": round(total_commission, 2),
+                "total_service_fee": round(total_service_fee, 2),
+                "total_gst": round(total_gst, 2),
+            },
+            "filter_options": filter_opts,
+        }
+
+    @classmethod
+    async def list_report_export_rows(
+        cls,
+        db: AsyncSession,
+        *,
+        cmp_ref_id: Optional[int],
+        user_type_ref_id: Optional[int],
+        user_ref_id: Optional[int],
+        is_admin: bool,
+        retailer_ref_id: Optional[int] = None,
+        service_mode: Optional[str] = None,
+        operator_code: Optional[str] = None,
+        status_filter: Optional[str] = None,
+        execution_mode_filter: Optional[str] = None,
+        order_id: Optional[str] = None,
+        mobile: Optional[str] = None,
+        search: Optional[str] = None,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        limit: int = 5000,
+    ) -> List[Dict[str, Any]]:
+        M = MobileRechargeTransactionModel
+        clauses = cls._build_report_filters(
+            cmp_ref_id=cmp_ref_id,
+            user_type_ref_id=user_type_ref_id,
+            user_ref_id=user_ref_id,
+            is_admin=is_admin,
+            retailer_ref_id=retailer_ref_id,
+            service_mode=service_mode,
+            operator_code=operator_code,
+            status_filter=status_filter,
+            execution_mode_filter=execution_mode_filter,
+            order_id=order_id,
+            mobile=mobile,
+            search=search,
+            date_from=date_from,
+            date_to=date_to,
+        )
+        safe_limit = max(1, min(int(limit or 5000), 5000))
+        rows = (
+            await db.execute(
+                select(M)
+                .where(*clauses)
+                .order_by(desc(M.created_at), desc(M.mobile_recharge_transactions_ref_id))
+                .limit(safe_limit)
+            )
+        ).scalars().all()
+        comp_lookup: Dict[int, Dict[str, str]] = {}
+        if is_admin and rows:
+            c_ids = {int(r.cmp_ref_id) for r in rows if r.cmp_ref_id is not None}
+            if c_ids:
+                c_rows = (
+                    await db.execute(
+                        select(
+                            CompanyModel.company_ref_id,
+                            CompanyModel.company_code,
+                            CompanyModel.display_name,
+                            CompanyModel.company_name,
+                        ).where(CompanyModel.company_ref_id.in_(c_ids))
+                    )
+                ).all()
+                for cr in c_rows:
+                    comp_lookup[int(cr.company_ref_id)] = {
+                        "company_code": cr.company_code or "",
+                        "company_name": cr.display_name or cr.company_name or cr.company_code or "",
+                    }
+        serialized: List[Dict[str, Any]] = []
+        for r in rows:
+            item = cls.serialize_transaction(r, include_vendor_details=is_admin)
+            if is_admin:
+                cm = comp_lookup.get(int(r.cmp_ref_id), {})
+                item["company_name"] = cm.get("company_name") or ""
+                item["company_code"] = cm.get("company_code") or ""
+            serialized.append(item)
+        return serialized
+
     @classmethod
     async def list_transactions(
         cls,
@@ -2806,15 +3404,16 @@ class MobileRechargeService:
         db: AsyncSession,
         *,
         order_id: str,
-        cmp_ref_id: int,
+        cmp_ref_id: Optional[int],
         user_type_ref_id: int,
         user_ref_id: int,
         is_admin: bool,
     ) -> Dict[str, Any]:
         stmt = select(MobileRechargeTransactionModel).where(
             MobileRechargeTransactionModel.order_id == order_id.strip(),
-            MobileRechargeTransactionModel.cmp_ref_id == cmp_ref_id,
         )
+        if cmp_ref_id is not None:
+            stmt = stmt.where(MobileRechargeTransactionModel.cmp_ref_id == cmp_ref_id)
         if not is_admin:
             stmt = stmt.where(
                 MobileRechargeTransactionModel.user_type_ref_id == user_type_ref_id,

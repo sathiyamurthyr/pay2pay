@@ -608,6 +608,8 @@ export const RetailerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
     "/retailer/reports/payin-transactions": "PAYIN",
     "/retailer/reports/payin": "PAYIN",
     "/retailer/recharge": "RECHARGE",
+    "/retailer/reports/recharge-transactions": "RECHARGE",
+    "/retailer/reports/recharge": "RECHARGE",
   };
 
   const isItemEnabled = useCallback(
@@ -761,6 +763,7 @@ export const RetailerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
         { label: "Beneficiaries", path: "/retailer/beneficiary", icon: ContactsIcon, parentServiceCode: "DMT" },
         { label: "PayIn Report", path: "/retailer/reports/payin-transactions", icon: AssessmentIcon, parentServiceCode: "PAYIN" },
         { label: "Payout Report", path: "/retailer/reports/payout-transactions", icon: ReceiptLongIcon, parentServiceCode: "DMT" },
+        { label: "Recharge Report", path: "/retailer/reports/recharge-transactions", icon: PhoneAndroidIcon, parentServiceCode: "RECHARGE" },
         { label: "Transactions", path: "/retailer/reports/transactions", icon: AssessmentIcon },
         { label: "GST Report", path: "/retailer/reports/gst", icon: ReceiptIcon },
         { label: "Settlement", path: "/retailer/reports/settlement", icon: PointOfSaleIcon, parentServiceCode: "POS_TOPUP" },

@@ -22,6 +22,8 @@ import {
   FileText,
 } from "lucide-react";
 import { PayInStatusView } from "@/components/payin/PayInStatusView";
+import { MobileRechargeReceiptCard } from "@/components/recharge/MobileRechargeReceiptModal";
+import type { MobileRechargeReceiptPayload } from "@/services/mobile-recharge-api";
 import { resolveReceiptDomain } from "@/lib/receipt-security";
 import { useCompanyBranding, getInitialBrandingByHostname, COMPANY_PRESETS } from "@/hooks/useCompanyBranding";
 
@@ -44,7 +46,8 @@ export default function PublicReceiptPage() {
   const [countdown, setCountdown] = useState(2);
   const [showReceiptSlip, setShowReceiptSlip] = useState(false);
   const [isPayinReceipt, setIsPayinReceipt] = useState(false);
-  const [payinData, setPayinData] = useState<any>(null);
+  const [payinData, setPayinData] = useState<Record<string, unknown> | null>(null);
+  const [rechargeReceiptPayload, setRechargeReceiptPayload] = useState<MobileRechargeReceiptPayload | null>(null);
   const [receiptData, setReceiptData] = useState({
     companyName: initialBranding?.company_name || "",
     brandName: initialBranding?.display_name || "",
@@ -98,6 +101,53 @@ export default function PublicReceiptPage() {
             if (data.receiptType === "PAYIN_TOPUP") {
               setIsPayinReceipt(true);
               setPayinData(data);
+              setVerified(true);
+              setNotFound(false);
+              setLoading(false);
+              return;
+            }
+
+            if (data.receiptType === "MOBILE_RECHARGE") {
+              setRechargeReceiptPayload({
+                receipt_title: data.receiptTitle || "MOBILE RECHARGE RECEIPT",
+                transaction: {
+                  tid: data.tid || data.transactionId || data.orderId,
+                  order_id: data.orderId,
+                  service_mode: data.serviceMode || "PREPAID",
+                  service_type_label: data.serviceTypeLabel || "Prepaid Recharge",
+                  operator_code: data.operatorCode || "",
+                  operator_name: data.operatorName || "",
+                  logo_url: data.operatorLogoUrl,
+                  mobile_number: data.maskedMobile || "--",
+                  circle_name: data.circleName,
+                  operator_ref: data.operatorRef,
+                  recharge_amount: Number(data.amount || 0),
+                  status: data.status || "PENDING",
+                  status_message: data.statusText,
+                  retailer_name: data.retailerName || "Retailer Partner",
+                  retailer_id: data.retailerId || "--",
+                  transaction_date: data.transactionDate || "--",
+                  transaction_time: data.transactionTime || "--",
+                  date_time: data.dateTime || "--",
+                },
+                brand: {
+                  company_code: "NEAR4YOU",
+                  display_name: data.brandName || activeBranding?.display_name || "Near4You",
+                  tagline: data.brandTagline || null,
+                  logo_url: data.brandLogoUrl || activeBranding?.logo_url || "/branding/logo.svg",
+                  primary_colour: data.primaryColour || activeBranding?.primary_colour || "#A20A3A",
+                  secondary_colour: data.secondaryColour || "#F97316",
+                  support_phone: data.supportPhone || null,
+                  support_email: data.supportEmail || null,
+                  website: data.website || null,
+                },
+                verification: {
+                  verify_token: token,
+                  verify_url: typeof window !== "undefined" ? window.location.href : "",
+                  qr_data_uri: "",
+                },
+                pdf_filename: `Near4You_Recharge_Receipt_${data.tid || data.orderId}.pdf`,
+              });
               setVerified(true);
               setNotFound(false);
               setLoading(false);
@@ -266,6 +316,16 @@ export default function PublicReceiptPage() {
     return (
       <div className="min-h-screen bg-[#F0F4F8] text-slate-800">
         <PayInStatusView tokenProp={token} initialData={payinData} isStandalone={true} />
+      </div>
+    );
+  }
+
+  if (rechargeReceiptPayload) {
+    return (
+      <div className="min-h-screen bg-slate-50 py-6 px-3 sm:px-6 flex justify-center items-start">
+        <div className="w-full max-w-3xl">
+          <MobileRechargeReceiptCard receiptPayload={rechargeReceiptPayload} isPublicVerification />
+        </div>
       </div>
     );
   }

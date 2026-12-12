@@ -104,8 +104,11 @@ export interface RechargeStatusSummary {
 export interface MobileRechargeTransaction {
   transaction_ref_id: number;
   public_id: string;
+  tid?: string | null;
   order_id: string;
   cmp_ref_id: number;
+  company_name?: string | null;
+  company_code?: string | null;
   user_type_ref_id: number;
   user_ref_id: number;
   retailer_code?: string | null;
@@ -129,6 +132,10 @@ export interface MobileRechargeTransaction {
   service_fee: number;
   gst_amount: number;
   commission_amount: number;
+  vendor_commission_amount?: number;
+  vendor_gst_amount?: number;
+  company_commission_amount?: number;
+  company_gst_amount?: number;
   total_debit_amount: number;
   opening_balance?: number | null;
   closing_balance?: number | null;
@@ -155,6 +162,51 @@ export interface MobileRechargeTransaction {
   is_idempotent?: boolean;
   created_at?: string | null;
   completed_at?: string | null;
+}
+
+export interface MobileRechargeReceiptPayload {
+  receipt_title: string;
+  transaction: {
+    tid: string;
+    order_id: string;
+    service_mode: "PREPAID" | "POSTPAID";
+    service_type_label: string;
+    operator_code: string;
+    operator_name: string;
+    logo_url?: string | null;
+    mobile_number: string;
+    circle_name?: string | null;
+    operator_ref?: string | null;
+    recharge_amount: number;
+    status: "INITIATED" | "PENDING" | "SUCCESS" | "FAILED" | "REVERSED";
+    status_message?: string | null;
+    is_mock?: boolean;
+    mock_scenario?: string | null;
+    retailer_name: string;
+    retailer_id: string;
+    transaction_date: string;
+    transaction_time: string;
+    date_time: string;
+    created_at?: string | null;
+    completed_at?: string | null;
+  };
+  brand: {
+    company_code: string;
+    display_name: string;
+    tagline?: string | null;
+    logo_url: string;
+    primary_colour?: string;
+    secondary_colour?: string;
+    website?: string | null;
+    support_email?: string | null;
+    support_phone?: string | null;
+  };
+  verification: {
+    verify_token: string;
+    verify_url: string;
+    qr_data_uri: string;
+  };
+  pdf_filename: string;
 }
 
 export function extractApiError(err: unknown, fallback: string): string {
@@ -277,6 +329,138 @@ export const mobileRechargeApi = {
       { signal }
     );
     return res.data as { success: boolean; transaction: MobileRechargeTransaction };
+  },
+
+  getReceiptData: async (orderId: string, signal?: AbortSignal) => {
+    const res = await apiClient.get(
+      `/mobile-recharge/transactions/${encodeURIComponent(orderId)}/receipt-data`,
+      { signal }
+    );
+    return res.data as { success: boolean } & MobileRechargeReceiptPayload;
+  },
+
+  downloadReceiptPdf: async (orderId: string) => {
+    const res = await apiClient.get(
+      `/mobile-recharge/transactions/${encodeURIComponent(orderId)}/receipt-pdf`,
+      { responseType: "blob" }
+    );
+    return {
+      blob: res.data as Blob,
+      contentDisposition: String(res.headers?.["content-disposition"] || ""),
+    };
+  },
+
+  getReportGrid: async (
+    params?: {
+      from_date?: string;
+      to_date?: string;
+      service_mode?: string;
+      operator_code?: string;
+      status?: string;
+      execution_mode?: string;
+      order_id?: string;
+      mobile?: string;
+      search?: string;
+      portal?: string;
+      cmp_ref_id?: number;
+      company_ref_id?: number;
+      retailer_ref_id?: number;
+      all_companies?: boolean;
+      sort_by?: string;
+      sort_dir?: "asc" | "desc";
+      page?: number;
+      limit?: number;
+    },
+    signal?: AbortSignal
+  ) => {
+    const res = await apiClient.get("/mobile-recharge/reports/grid", { params, signal });
+    return res.data as {
+      success: boolean;
+      items: (MobileRechargeTransaction & {
+        s_no?: number;
+        date?: string;
+        time?: string;
+        date_time?: string;
+      })[];
+      pagination: {
+        page: number;
+        limit: number;
+        total_records: number;
+        total_pages: number;
+      };
+      summary: {
+        total_transactions: number;
+        total_volume: number;
+        total_debit_amount: number;
+        total_commission: number;
+        total_service_fee: number;
+        total_gst: number;
+        successful_transactions: number;
+        successful_amount: number;
+        pending_transactions: number;
+        pending_amount: number;
+        failed_transactions: number;
+        failed_amount: number;
+        reversed_transactions: number;
+        reversed_amount: number;
+        success_rate: number;
+      };
+      footer_totals: {
+        total_transactions: number;
+        total_volume: number;
+        total_debit_amount: number;
+        total_commission: number;
+        total_service_fee: number;
+        total_gst: number;
+      };
+      filter_options: {
+        operators: {
+          value: string;
+          label: string;
+          operator_name: string;
+          service_mode: string;
+          logo_url?: string | null;
+        }[];
+        service_modes: { value: string; label: string }[];
+        statuses: { value: string; label: string }[];
+        companies?: {
+          value: string;
+          label: string;
+          company_name: string;
+          company_code: string;
+        }[];
+        retailers?: {
+          value: string;
+          label: string;
+          retailer_name: string;
+          retailer_code: string;
+        }[];
+        execution_modes?: { value: string; label: string }[];
+      };
+    };
+  },
+
+  exportReportCsv: async (params?: {
+    from_date?: string;
+    to_date?: string;
+    service_mode?: string;
+    operator_code?: string;
+    status?: string;
+    execution_mode?: string;
+    order_id?: string;
+    mobile?: string;
+    search?: string;
+    portal?: string;
+    cmp_ref_id?: number;
+    company_ref_id?: number;
+    retailer_ref_id?: number;
+    all_companies?: boolean;
+  }) => {
+    const res = await apiClient.get("/mobile-recharge/reports/export", {
+      params,
+      responseType: "blob",
+    });
+    return res.data as Blob;
   },
 
   // ── Admin Configuration & Monitoring ──

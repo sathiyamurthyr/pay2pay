@@ -1,10 +1,12 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { useCompanyBranding } from "@/hooks/useCompanyBranding";
 import { useRetailerStore } from "@/stores/use-retailer-store";
 import { AuthEngine } from "@/modules/transaction-framework/services/AuthEngineAdapter";
 import { ConfirmRechargeModal } from "@/components/recharge/ConfirmRechargeModal";
+import { MobileRechargeReceiptModal } from "@/components/recharge/MobileRechargeReceiptModal";
 import { RechargeStatusModal } from "@/components/recharge/RechargeStatusModal";
 import {
   extractApiError,
@@ -31,7 +33,6 @@ import {
   FileText,
   Info,
   Lock,
-  Printer,
   Receipt,
   RefreshCw,
   Search,
@@ -123,6 +124,7 @@ export default function MobileRechargePage() {
   const [loadingReceiptOrderId, setLoadingReceiptOrderId] = useState<string | null>(null);
   const [syncingOrderId, setSyncingOrderId] = useState<string | null>(null);
   const [activeReceipt, setActiveReceipt] = useState<MobileRechargeTransaction | null>(null);
+  const [receiptModalOpen, setReceiptModalOpen] = useState(false);
   const [statusModalTxn, setStatusModalTxn] = useState<MobileRechargeTransaction | null>(null);
   const catalogAbortRef = useRef<AbortController | null>(null);
   const historyAbortRef = useRef<AbortController | null>(null);
@@ -235,6 +237,7 @@ export default function MobileRechargePage() {
       const res = await mobileRechargeApi.getTransaction(txn.order_id, controller.signal);
       if (controller.signal.aborted) return;
       setActiveReceipt(res.transaction);
+      setReceiptModalOpen(true);
     } catch (err) {
       if (
         (err as { name?: string; code?: string })?.name === "CanceledError" ||
@@ -550,11 +553,12 @@ export default function MobileRechargePage() {
       await refreshHistory();
 
       if (txn.status === "SUCCESS") {
+        setReceiptModalOpen(true);
         notificationUI.success({
           title: activeTab === "PREPAID" ? "Mobile Recharge Successful" : "Postpaid Bill Paid",
-          description: `${txn.operator_name} • ${txn.masked_mobile} • ${formatInr(txn.recharge_amount)}`,
+          description: `${txn.operator_name} • ${txn.mobile_number || txn.masked_mobile} • ${formatInr(txn.recharge_amount)}`,
           reference: txn.order_id,
-          mode: "dialog",
+          mode: "toast",
           dedupeKey: `mr-res-${txn.order_id}`,
         });
       } else if (txn.status === "PENDING") {
@@ -1217,31 +1221,29 @@ export default function MobileRechargePage() {
                       logoUrl={activeReceipt.logo_url}
                       size="sm"
                     />
-                    <p className="font-semibold text-slate-900 leading-tight">
-                      {activeReceipt.operator_name} • {activeReceipt.masked_mobile}
+                    <p className="font-semibold text-slate-900 leading-tight font-mono">
+                      {activeReceipt.operator_name} • {activeReceipt.mobile_number || activeReceipt.masked_mobile}
                     </p>
                   </div>
                 </div>
                 <div>
                   <span className="text-slate-500">Operator Ref</span>
-                  <p className="font-semibold text-slate-900">{activeReceipt.operator_ref || "—"}</p>
+                  <p className="font-semibold text-slate-900 font-mono">{activeReceipt.operator_ref || "—"}</p>
                 </div>
                 <div>
-                  <span className="text-slate-500">Debit / Amount</span>
+                  <span className="text-slate-500">Recharge Amount</span>
                   <p className="font-bold text-slate-900">
-                    {formatInr(activeReceipt.total_debit_amount)}
+                    {formatInr(activeReceipt.recharge_amount)}
                   </p>
                 </div>
                 <div>
-                  <span className="text-slate-500">Commission Credited</span>
-                  <p className="font-bold text-emerald-700">
-                    {activeReceipt.commission_credit_status === "CREDITED"
-                      ? `+${formatInr(activeReceipt.commission_amount)}`
-                      : "₹0.00"}
+                  <span className="text-slate-500">Service Type</span>
+                  <p className="font-semibold text-slate-900">
+                    {activeReceipt.service_mode === "POSTPAID" ? "Postpaid Payment" : "Prepaid Recharge"}
                   </p>
                 </div>
               </div>
-              <div className="flex items-center gap-2 pt-1">
+              <div className="flex flex-wrap items-center gap-2 pt-1">
                 {activeReceipt.status === "PENDING" && (
                   <button
                     type="button"
@@ -1258,11 +1260,12 @@ export default function MobileRechargePage() {
                 )}
                 <button
                   type="button"
-                  onClick={() => window.print()}
-                  className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 text-slate-800 hover:bg-slate-200 flex items-center gap-1"
+                  onClick={() => setReceiptModalOpen(true)}
+                  className="px-3.5 py-1.5 rounded-lg text-xs font-semibold text-white flex items-center gap-1.5 shadow-sm"
+                  style={{ backgroundColor: "var(--company-primary, #A20A3A)" }}
                 >
-                  <Printer className="w-3.5 h-3.5" />
-                  Print Receipt
+                  <Receipt className="w-3.5 h-3.5" />
+                  View Receipt / Download PDF
                 </button>
               </div>
             </div>
@@ -1279,15 +1282,24 @@ export default function MobileRechargePage() {
               Showing latest {INITIAL_REPORT_LIMIT} transactions first • Scoped strictly to your account &amp; company
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => void refreshHistory()}
-            disabled={loadingHistory}
-            className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 flex items-center gap-1.5 disabled:opacity-60"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loadingHistory ? "animate-spin" : ""}`} />
-            {loadingHistory ? "Refreshing..." : "Refresh"}
-          </button>
+          <div className="flex items-center gap-2">
+            <Link
+              href="/retailer/reports/recharge-transactions"
+              className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-200 bg-white text-[var(--company-primary,#A20A3A)] hover:bg-slate-50 flex items-center gap-1.5"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              View All Report
+            </Link>
+            <button
+              type="button"
+              onClick={() => void refreshHistory()}
+              disabled={loadingHistory}
+              className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 flex items-center gap-1.5 disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingHistory ? "animate-spin" : ""}`} />
+              {loadingHistory ? "Refreshing..." : "Refresh"}
+            </button>
+          </div>
         </div>
 
         {historyError && (
@@ -1656,6 +1668,15 @@ export default function MobileRechargePage() {
           onClose={() => setStatusModalTxn(null)}
         />
       )}
+
+      {/* Official Near4You Mobile Recharge Receipt Modal (Share / Download PDF / QR Verification) */}
+      <MobileRechargeReceiptModal
+        open={receiptModalOpen}
+        transaction={activeReceipt}
+        onClose={() => setReceiptModalOpen(false)}
+        onSyncPending={(oid) => void handleSyncStatus(oid)}
+        syncingPending={Boolean(activeReceipt && syncingOrderId === activeReceipt.order_id)}
+      />
     </div>
   );
 }

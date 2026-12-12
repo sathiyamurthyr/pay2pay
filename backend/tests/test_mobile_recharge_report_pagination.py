@@ -300,3 +300,263 @@ async def test_retailer_100_txns_loads_only_latest_5_and_paginates_without_dupli
 
         rec_iso = await client.get("/api/v1/mobile-recharge/transactions/ORD-R1-099", headers=r1b_hdr)
         assert rec_iso.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_dedicated_recharge_report_grid_filters_summary_sorting_export_and_isolation(report_db):
+    Session, ids = report_db
+    r1_hdr = _hdr(ids["r1"], 1, 101, "N4Y-101")
+    r1b_hdr = _hdr(ids["r1b"], 1, 102, "N4Y-102")
+
+    base_ts = datetime(2026, 12, 12, 6, 0, 0, tzinfo=timezone.utc)
+    async with Session() as s:
+        s.add(
+            MobileRechargeOperatorModel(
+                cmp_ref_id=1,
+                service_mode="PREPAID",
+                operator_code="JIO",
+                operator_name="Reliance Jio",
+                earthlypath_op_code="156",
+                is_verified_code=True,
+                is_active=True,
+            )
+        )
+        s.add(
+            MobileRechargeOperatorModel(
+                cmp_ref_id=1,
+                service_mode="POSTPAID",
+                operator_code="AIRTEL_POSTPAID",
+                operator_name="Airtel Postpaid",
+                earthlypath_op_code="182",
+                is_verified_code=True,
+                is_active=True,
+            )
+        )
+
+        # Retailer 101: 4 varied recharge records (Prepaid Success, Postpaid Success, Pending, Reversed)
+        t1 = _seed_txn(1, 101, ids["r1"], "RCG-G-001", base_ts, amount=299.0, status="SUCCESS")
+        t1.service_fee = 2.0
+        t1.gst_amount = 0.36
+        t1.commission_amount = 6.0
+        t1.total_debit_amount = 301.36
+
+        t2 = _seed_txn(1, 101, ids["r1"], "RCG-G-002", base_ts + timedelta(minutes=5), amount=799.0, status="SUCCESS")
+        t2.service_mode = "POSTPAID"
+        t2.operator_code = "AIRTEL_POSTPAID"
+        t2.operator_name = "Airtel Postpaid"
+        t2.mobile_number = "9988776655"
+        t2.masked_mobile = "XXXXXX6655"
+        t2.service_fee = 5.0
+        t2.gst_amount = 0.90
+        t2.commission_amount = 4.0
+        t2.total_debit_amount = 804.90
+
+        t3 = _seed_txn(1, 101, ids["r1"], "RCG-G-003", base_ts + timedelta(minutes=10), amount=199.0, status="PENDING")
+        t3.commission_amount = 0.0
+        t3.total_debit_amount = 199.0
+
+        t4 = _seed_txn(1, 101, ids["r1"], "RCG-G-004", base_ts + timedelta(minutes=15), amount=499.0, status="REVERSED")
+        t4.commission_amount = 0.0
+        t4.total_debit_amount = 499.0
+        t4.reversal_txn_id = "REV-RCG-G-004"
+        t4.reversal_status = "REVERSED"
+        t4.reversal_amount = 499.0
+
+        # Retailer 102 in same company: must be completely isolated
+        t_other = _seed_txn(1, 102, ids["r1b"], "RCG-OTHER-001", base_ts + timedelta(minutes=20), amount=555.0, status="SUCCESS")
+
+        s.add_all([t1, t2, t3, t4, t_other])
+        await s.commit()
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        # 1. Summary, pagination & PayIn field separation
+        res = await client.get(
+            "/api/v1/mobile-recharge/reports/grid",
+            headers=r1_hdr,
+            params={"page": 1, "limit": 2, "sort_by": "recharge_amount", "sort_dir": "asc"},
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["pagination"] == {"page": 1, "limit": 2, "total_records": 4, "total_pages": 2}
+        assert [x["order_id"] for x in body["items"]] == ["RCG-G-003", "RCG-G-001"]
+        summary = body["summary"]
+        assert summary["total_transactions"] == 4
+        assert summary["successful_transactions"] == 2
+        assert summary["pending_transactions"] == 1
+        assert summary["reversed_transactions"] == 1
+        assert summary["total_volume"] == 1098.0
+        assert summary["total_commission"] == 10.0
+        assert summary["total_service_fee"] == 7.0
+        assert summary["total_gst"] == 1.26
+        assert summary["total_debit_amount"] == 1106.26
+        assert summary["success_rate"] == 50.0
+        # Ensure PayIn fields & raw vendor errors never leak
+        first = body["items"][0]
+        assert "gateway" not in first
+        assert "payin_vendor_ref_id" not in first
+        assert "mobile_number" not in first
+        assert "Insufficient Balance" not in (first.get("status_message") or "")
+
+        # 2. Combined filters (Postpaid + Airtel + Mobile + Date range)
+        f_res = await client.get(
+            "/api/v1/mobile-recharge/reports/grid",
+            headers=r1_hdr,
+            params={
+                "service_mode": "POSTPAID",
+                "operator_code": "AIRTEL_POSTPAID",
+                "mobile": "6655",
+                "from_date": "2026-12-12",
+                "to_date": "2026-12-12",
+            },
+        )
+        assert f_res.status_code == 200
+        fb = f_res.json()
+        assert fb["pagination"]["total_records"] == 1
+        assert fb["items"][0]["order_id"] == "RCG-G-002"
+
+        # 3. Tenant/retailer isolation even when non-admin tries portal=admin & cmp_ref_id=1
+        iso_res = await client.get(
+            "/api/v1/mobile-recharge/reports/grid",
+            headers=r1b_hdr,
+            params={"portal": "admin", "cmp_ref_id": 1},
+        )
+        assert iso_res.status_code == 200
+        ib = iso_res.json()
+        assert ib["pagination"]["total_records"] == 1
+        assert ib["items"][0]["order_id"] == "RCG-OTHER-001"
+
+        # 4. CSV export uses strictly Recharge data & honours filters
+        exp_res = await client.get(
+            "/api/v1/mobile-recharge/reports/export",
+            headers=r1_hdr,
+            params={"status": "REVERSED"},
+        )
+        assert exp_res.status_code == 200
+        csv_text = exp_res.text
+        assert "Order ID,Service,Operator,Circle,Mobile No,Recharge Amount (INR)" in csv_text
+        assert "RCG-G-004" in csv_text
+        assert "REV-RCG-G-004" in csv_text
+        assert "RCG-G-001" not in csv_text
+        assert "RCG-OTHER-001" not in csv_text
+        assert "Insufficient Balance" not in csv_text
+
+
+def _admin_hdr(cref, roles):
+    tok = create_access_token(
+        subject=str(uuid.uuid4()),
+        tenant_id="93538c98-0b19-493c-a247-4cdb02a46c68",
+        roles=roles,
+        company_ref_id=cref,
+        user_type_ref_id=1,
+        user_ref_id=9001,
+    )
+    return {"Authorization": f"Bearer {tok}"}
+
+
+@pytest.mark.asyncio
+async def test_admin_recharge_report_company_retailer_filters_and_isolation(report_db):
+    Session, ids = report_db
+    comp_admin_hdr = _admin_hdr(1, ["ADMIN"])
+    super_admin_hdr = _admin_hdr(1, ["SUPER_ADMIN"])
+
+    base_ts = datetime(2026, 12, 12, 8, 0, 0, tzinfo=timezone.utc)
+    async with Session() as s:
+        s.add(
+            MobileRechargeOperatorModel(
+                cmp_ref_id=1,
+                service_mode="PREPAID",
+                operator_code="JIO",
+                operator_name="Reliance Jio",
+                earthlypath_op_code="156",
+                is_verified_code=True,
+                is_active=True,
+            )
+        )
+        t_c1_r1 = _seed_txn(1, 101, ids["r1"], "ADM-C1-101", base_ts, amount=199.0, status="SUCCESS")
+        t_c1_r1.vendor_txn_id = "EP-ADM-101"
+        t_c1_r1.vendor_commission_amount = 7.50
+        t_c1_r1.company_commission_amount = 1.52
+
+        t_c1_r2 = _seed_txn(1, 102, ids["r1b"], "ADM-C1-102", base_ts + timedelta(minutes=2), amount=399.0, status="REVERSED")
+        t_c1_r2.vendor_txn_id = "EP-ADM-102"
+        t_c1_r2.reversal_txn_id = "REV-ADM-102"
+        t_c1_r2.reversal_status = "REVERSED"
+        t_c1_r2.reversal_amount = 399.0
+        t_c1_r2.execution_mode = "LIVE"
+        t_c1_r2.execution_environment = "PROD"
+        t_c1_r2.is_mock = False
+
+        t_c2_r1 = _seed_txn(2, 201, ids["r2"], "ADM-C2-201", base_ts + timedelta(minutes=5), amount=499.0, status="SUCCESS")
+        t_c2_r1.vendor_txn_id = "EP-ADM-201"
+        s.add_all([t_c1_r1, t_c1_r2, t_c2_r1])
+        await s.commit()
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        # 1. Company Admin sees only Company 1 records + Retailer & Company filter options
+        res = await client.get(
+            "/api/v1/mobile-recharge/reports/grid",
+            headers=comp_admin_hdr,
+            params={"portal": "admin"},
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["pagination"]["total_records"] == 2
+        assert {x["order_id"] for x in body["items"]} == {"ADM-C1-101", "ADM-C1-102"}
+        assert body["items"][0]["company_code"] == "NEAR4YOU"
+        assert body["items"][0]["tid"] in ("EP-ADM-101", "EP-ADM-102")
+        assert len(body["filter_options"]["companies"]) == 1
+        assert body["filter_options"]["companies"][0]["company_code"] == "NEAR4YOU"
+        assert {r["value"] for r in body["filter_options"]["retailers"]} == {"101", "102"}
+
+        # 2. Company Admin filtering by retailer_ref_id & execution_mode
+        ret_res = await client.get(
+            "/api/v1/mobile-recharge/reports/grid",
+            headers=comp_admin_hdr,
+            params={"portal": "admin", "retailer_ref_id": 102, "execution_mode": "LIVE"},
+        )
+        assert ret_res.status_code == 200
+        assert ret_res.json()["pagination"]["total_records"] == 1
+        assert ret_res.json()["items"][0]["order_id"] == "ADM-C1-102"
+
+        # 3. Company Admin blocked from cross-company access
+        blocked_all = await client.get(
+            "/api/v1/mobile-recharge/reports/grid",
+            headers=comp_admin_hdr,
+            params={"portal": "admin", "all_companies": "true"},
+        )
+        assert blocked_all.status_code == 403
+
+        blocked_other = await client.get(
+            "/api/v1/mobile-recharge/reports/grid",
+            headers=comp_admin_hdr,
+            params={"portal": "admin", "cmp_ref_id": 2},
+        )
+        assert blocked_other.status_code == 403
+
+        # 4. Super Admin can query all companies & export Admin CSV with Company/Retailer/TID
+        sa_res = await client.get(
+            "/api/v1/mobile-recharge/reports/grid",
+            headers=super_admin_hdr,
+            params={"portal": "admin", "all_companies": "true"},
+        )
+        assert sa_res.status_code == 200
+        assert sa_res.json()["pagination"]["total_records"] == 3
+        assert len(sa_res.json()["filter_options"]["companies"]) == 2
+
+        exp_res = await client.get(
+            "/api/v1/mobile-recharge/reports/export",
+            headers=super_admin_hdr,
+            params={"portal": "admin", "all_companies": "true", "retailer_ref_id": 201},
+        )
+        assert exp_res.status_code == 200
+        assert "Order ID,Company,Retailer,Retailer ID,Vendor Txn ID" in exp_res.text
+        assert "ADM-C2-201" in exp_res.text
+        assert "SMSPay" in exp_res.text
+        assert "EP-ADM-201" in exp_res.text
+        assert "ADM-C1-101" not in exp_res.text
+
+        # 5. Super Admin can fetch detail & receipt across companies
+        det_res = await client.get("/api/v1/mobile-recharge/transactions/ADM-C2-201", headers=super_admin_hdr)
+        assert det_res.status_code == 200
+        assert det_res.json()["transaction"]["cmp_ref_id"] == 2
+

@@ -93,6 +93,7 @@ async def get_public_receipt(
     decrypted_tid: Optional[str] = None
     expected_company_ref_id: Optional[int] = None
     short_link_meta: Optional[Dict[str, Any]] = None
+    decrypted_payload: Optional[Dict[str, Any]] = None
 
     # 1. Primary lookup: Bitly-style short capability code (e.g. /r/aB72xK9p)
     if SHORT_CODE_REGEX.match(clean_token):
@@ -124,6 +125,60 @@ async def get_public_receipt(
 
     # Authoritative request domain context for tenant isolation
     domain_comp_ref = resolve_request_company_ref(request) if request else None
+
+    # 2B. Mobile Recharge Opaque Capability Token Verification
+    if decrypted_payload and decrypted_payload.get("type") == "MOBILE_RECHARGE" and decrypted_tid:
+        from app.application.mobile_recharge_receipt_service import MobileRechargeReceiptService, _format_ist_parts, _format_service_label
+        from app.infrastructure.db.mobile_recharge_models import MobileRechargeTransactionModel
+        from app.application.mobile_recharge_service import _resolve_default_operator_logo
+
+        mr_stmt = select(MobileRechargeTransactionModel).where(
+            MobileRechargeTransactionModel.order_id == decrypted_tid
+        )
+        mr_txn = (await db.execute(mr_stmt)).scalars().first()
+        if mr_txn:
+            if expected_company_ref_id is not None and int(mr_txn.cmp_ref_id) != int(expected_company_ref_id):
+                raise HTTPException(status_code=403, detail="Receipt verification failed: tenant mismatch")
+            if domain_comp_ref is not None and int(mr_txn.cmp_ref_id) != int(domain_comp_ref):
+                raise HTTPException(status_code=403, detail="Receipt verification failed: tenant mismatch")
+
+            brand_info, retailer_info = await MobileRechargeReceiptService.resolve_brand_support_and_retailer(db, mr_txn)
+            date_str, time_str, date_time_str = _format_ist_parts(mr_txn.completed_at or mr_txn.created_at)
+            tid_val = mr_txn.wallet_debit_txn_id or mr_txn.vendor_txn_id or mr_txn.order_id
+            st_norm = (mr_txn.status or "").upper()
+            return {
+                "valid": True,
+                "receiptToken": clean_token,
+                "receiptType": "MOBILE_RECHARGE",
+                "receiptTitle": "MOBILE RECHARGE RECEIPT",
+                "brandName": brand_info["display_name"],
+                "brandLogoUrl": brand_info["logo_url"],
+                "brandTagline": brand_info.get("tagline"),
+                "primaryColour": brand_info.get("primary_colour"),
+                "secondaryColour": brand_info.get("secondary_colour"),
+                "status": st_norm,
+                "statusText": "Recharge Successful" if st_norm == "SUCCESS" else f"Transaction {st_norm}",
+                "tid": tid_val,
+                "transactionId": tid_val,
+                "orderId": mr_txn.order_id,
+                "serviceMode": mr_txn.service_mode,
+                "serviceTypeLabel": _format_service_label(mr_txn.service_mode),
+                "operatorCode": mr_txn.operator_code,
+                "operatorName": mr_txn.operator_name,
+                "operatorLogoUrl": _resolve_default_operator_logo(mr_txn.operator_code),
+                "maskedMobile": mr_txn.masked_mobile,
+                "circleName": mr_txn.circle_name,
+                "operatorRef": mr_txn.operator_ref,
+                "amount": float(mr_txn.recharge_amount),
+                "retailerName": retailer_info["retailer_name"],
+                "retailerId": retailer_info["retailer_id"],
+                "transactionDate": date_str,
+                "transactionTime": time_str,
+                "dateTime": date_time_str,
+                "supportPhone": brand_info.get("support_phone"),
+                "supportEmail": brand_info.get("support_email"),
+                "website": brand_info.get("website"),
+            }
 
     u_tok: Optional[uuid.UUID] = None
     try:

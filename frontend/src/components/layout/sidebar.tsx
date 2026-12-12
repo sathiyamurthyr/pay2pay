@@ -226,6 +226,7 @@ const ADMIN_NAV: NavCategory[] = [
       { label: "Master Transaction Report", href: "/admin/reports/transactions", icon: FileText, badge: "Master" },
       { label: "Transaction Ledger", href: "/admin/reports/transaction-ledger", icon: ScrollText },
       { label: "PayIn Report", href: "/admin/reports/payin-transactions", icon: TrendingUp, badge: "Live" },
+      { label: "Recharge Report", href: "/admin/reports/recharge-transactions", icon: Smartphone, badge: "Live" },
       { label: "Payout Report", href: "/admin/reports/payout-transactions", icon: FileText },
       { label: "GST Report", href: "/admin/reports/gst", icon: Receipt, badge: "P0" },
       { label: "Daily Open/Close Report", href: "/admin/reports/daily-open-close", icon: BarChart3 },
@@ -427,7 +428,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ alwaysExpanded = true }) => {
           "Platform Configuration & Policies": ["Customer Policy"],
           "Communications & Alerts": ["System Notifications", "Announcements"],
           "Approvals & Operations": ["Retailer KYC Approvals", "Distributor KYC Approvals", "Super Distributor KYC Approvals"],
-          "Reports, Monitoring & Error Audit": ["Master Transaction Report", "Transaction Ledger", "PayIn Report", "Payout Report", "GST Report", "Settlement Processing Batches", "Settlement Journals", "Retailer Analytics", "POS Machine Analytics", "Audit Explorer", "MIS Reconciliation"],
+          "Reports, Monitoring & Error Audit": ["Master Transaction Report", "Transaction Ledger", "PayIn Report", "Recharge Report", "Payout Report", "GST Report", "Settlement Processing Batches", "Settlement Journals", "Retailer Analytics", "POS Machine Analytics", "Audit Explorer", "MIS Reconciliation"],
         };
         baseNav = ADMIN_NAV.map((cat) => {
           const allowed = allowedLabels[cat.category];
@@ -440,7 +441,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ alwaysExpanded = true }) => {
           "Overview": ["Dashboard"],
           "Company & Organization": ["Organization Hierarchy", "Relationship Managers", "Hierarchy Transfers", "Super Distributors", "Distributors", "Retailers", "POS Machines"],
           "Approvals & Operations": ["Retailer KYC Approvals", "Distributor KYC Approvals", "Super Distributor KYC Approvals"],
-          "Reports, Monitoring & Error Audit": ["Master Transaction Report", "Transaction Ledger", "PayIn Report", "Payout Report", "GST Report", "Retailer Analytics", "POS Machine Analytics"],
+          "Reports, Monitoring & Error Audit": ["Master Transaction Report", "Transaction Ledger", "PayIn Report", "Recharge Report", "Payout Report", "GST Report", "Retailer Analytics", "POS Machine Analytics"],
         };
         baseNav = ADMIN_NAV.map((cat) => {
           const allowed = allowedLabels[cat.category];
@@ -454,7 +455,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ alwaysExpanded = true }) => {
           "Approvals & Operations": ["Topup Requests", "Financial Approvals", "Wallet Adjustments"],
           "Wallet, Banking & Settlements": ["Manual Top-up", "Payout Switch", "Entity Wallets", "Chart of Accounts", "Settlement Transactions", "Settlement Batches"],
           "Platform Configuration & Policies": ["Financial MDR Rules", "Financial GST Rules", "Financial TDS Rules", "Financial Commission Rules", "Financial Settlement Rules"],
-          "Reports, Monitoring & Error Audit": ["Master Transaction Report", "Transaction Ledger", "PayIn Report", "Payout Report", "GST Report", "Daily Open/Close Report", "Settlement Processing Batches", "Settlement Journals", "MIS Reconciliation"],
+          "Reports, Monitoring & Error Audit": ["Master Transaction Report", "Transaction Ledger", "PayIn Report", "Recharge Report", "Payout Report", "GST Report", "Daily Open/Close Report", "Settlement Processing Batches", "Settlement Journals", "MIS Reconciliation"],
         };
         baseNav = ADMIN_NAV.map((cat) => {
           const allowed = allowedLabels[cat.category];
