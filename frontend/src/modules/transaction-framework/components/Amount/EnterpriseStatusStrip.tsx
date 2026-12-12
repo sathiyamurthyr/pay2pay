@@ -1,12 +1,11 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useRef } from "react";
 import { Paper, Stack, Typography } from "@mui/material";
 import CheckCircleIcon from "@mui/icons-material/CheckCircle";
 import WarningAmberIcon from "@mui/icons-material/WarningAmber";
 import ErrorIcon from "@mui/icons-material/Error";
 import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
 import { ComprehensiveValidationResult } from "../../services/RuleEngineAdapter";
-import { bankingSounds } from "../../utils/bankingSounds";
-import { useRetailerStore } from "@/stores/use-retailer-store";
+import { notificationUI } from "@/services/notification-ui-service";
 
 export interface EnterpriseStatusStripProps {
   validationResult: ComprehensiveValidationResult;
@@ -17,25 +16,37 @@ export interface EnterpriseStatusStripProps {
 export const EnterpriseStatusStrip: React.FC<EnterpriseStatusStripProps> = ({
   validationResult,
 }) => {
-  const { soundboxEnabled } = useRetailerStore();
+  const prevAlertRef = useRef<boolean>(false);
+
+  const hasInsufficientWallet =
+    validationResult.amount > 0 &&
+    Number(validationResult.totalPayable || 0) > Number(validationResult.walletBalance ?? 0);
+  const hasLimitIssue =
+    validationResult.amount > 0 &&
+    (!validationResult.allowed || validationResult.validationWarnings.length > 0);
+  const isAlertState = hasInsufficientWallet || hasLimitIssue;
 
   useEffect(() => {
-    bankingSounds.setMuted(!soundboxEnabled);
-  }, [soundboxEnabled]);
-
-  useEffect(() => {
-    if (validationResult.amount <= 0) return;
-
-    if (validationResult.allowed) {
-      bankingSounds.playSuccess(`success-${validationResult.amount}`);
-    } else if (validationResult.validationErrors.some((e) => e.severity === "CRITICAL")) {
-      bankingSounds.playError(`critical-${validationResult.amount}`);
-    } else if (validationResult.validationErrors.length > 0) {
-      bankingSounds.playError(`error-${validationResult.amount}`);
-    } else if (validationResult.validationWarnings.length > 0) {
-      bankingSounds.playWarning(`warning-${validationResult.amount}`);
+    if (isAlertState && !prevAlertRef.current) {
+      if (hasInsufficientWallet) {
+        notificationUI.warning({
+          title: "Insufficient Wallet Balance",
+          description: `Available ₹${Number(validationResult.walletBalance || 0).toLocaleString("en-IN")} is less than ₹${Number(validationResult.totalPayable || 0).toLocaleString("en-IN")}. Please top up wallet or reduce transfer amount.`,
+          dedupeKey: "dmt-insufficient-wallet",
+        });
+      } else {
+        notificationUI.warning({
+          title: "Transfer Limit Warning",
+          description:
+            validationResult.validationWarnings[0]?.message ||
+            validationResult.validationErrors[0]?.message ||
+            "Entered amount exceeds configured transfer limit.",
+          dedupeKey: "dmt-limit-warning",
+        });
+      }
     }
-  }, [validationResult]);
+    prevAlertRef.current = isAlertState;
+  }, [isAlertState, hasInsufficientWallet, validationResult]);
 
   // ── Determine status strip state ──────────────────────────────────────────
   // Priority 1: API failed to load limits
@@ -58,17 +69,17 @@ export const EnterpriseStatusStrip: React.FC<EnterpriseStatusStripProps> = ({
 
   // ── Colour tokens ──────────────────────────────────────────────────────────
   const getBgColor = () => {
-    if (limitLoadFailed || isBeneficiaryBlocked) return "rgba(245, 158, 11, 0.15)";
-    if (isExhausted) return "rgba(239, 68, 68, 0.15)";
-    if (isLowLimit)  return "rgba(245, 158, 11, 0.15)";
-    return "rgba(34, 197, 94, 0.12)";
+    if (limitLoadFailed || isBeneficiaryBlocked) return "#FEF3C7";
+    if (isExhausted) return "#FEE2E2";
+    if (isLowLimit) return "#FEF3C7";
+    return "#F0FDF4";
   };
 
   const getBorderColor = () => {
-    if (limitLoadFailed || isBeneficiaryBlocked) return "rgba(245, 158, 11, 0.4)";
-    if (isExhausted) return "rgba(239, 68, 68, 0.4)";
-    if (isLowLimit)  return "rgba(245, 158, 11, 0.4)";
-    return "rgba(34, 197, 94, 0.35)";
+    if (limitLoadFailed || isBeneficiaryBlocked) return "#FCD34D";
+    if (isExhausted) return "#FECACA";
+    if (isLowLimit) return "#FCD34D";
+    return "#86EFAC";
   };
 
   // ── Render label ───────────────────────────────────────────────────────────
@@ -76,8 +87,8 @@ export const EnterpriseStatusStrip: React.FC<EnterpriseStatusStripProps> = ({
     if (limitLoadFailed) {
       return (
         <>
-          <InfoOutlinedIcon sx={{ color: "#F59E0B", fontSize: 18 }} />
-          <Typography sx={{ fontWeight: 800, color: "#A20A3A", fontSize: "12.5px" }}>
+          <InfoOutlinedIcon sx={{ color: "#D97706", fontSize: 18 }} />
+          <Typography sx={{ fontWeight: 800, color: "#92400E", fontSize: "12.5px" }}>
             ⚠ Unable to load beneficiary limits
           </Typography>
         </>
@@ -86,8 +97,8 @@ export const EnterpriseStatusStrip: React.FC<EnterpriseStatusStripProps> = ({
     if (isBeneficiaryBlocked) {
       return (
         <>
-          <ErrorIcon sx={{ color: "#EF4444", fontSize: 18 }} />
-          <Typography sx={{ fontWeight: 800, color: "#FF6B6B", fontSize: "12.5px" }}>
+          <ErrorIcon sx={{ color: "#DC2626", fontSize: 18 }} />
+          <Typography sx={{ fontWeight: 800, color: "#991B1B", fontSize: "12.5px" }}>
             ❌ Beneficiary is Inactive / Blocked
           </Typography>
         </>
@@ -99,8 +110,8 @@ export const EnterpriseStatusStrip: React.FC<EnterpriseStatusStripProps> = ({
         : `Monthly Limit Exhausted (₹${monthlyRemaining.toLocaleString()} left)`;
       return (
         <>
-          <ErrorIcon sx={{ color: "#EF4444", fontSize: 18 }} />
-          <Typography sx={{ fontWeight: 800, color: "#FF6B6B", fontSize: "12.5px" }}>
+          <ErrorIcon sx={{ color: "#DC2626", fontSize: 18 }} />
+          <Typography sx={{ fontWeight: 800, color: "#991B1B", fontSize: "12.5px" }}>
             ❌ {label}
           </Typography>
         </>
@@ -109,8 +120,8 @@ export const EnterpriseStatusStrip: React.FC<EnterpriseStatusStripProps> = ({
     if (isLowLimit) {
       return (
         <>
-          <WarningAmberIcon sx={{ color: "#F59E0B", fontSize: 18 }} />
-          <Typography sx={{ fontWeight: 800, color: "#A20A3A", fontSize: "12.5px" }}>
+          <WarningAmberIcon sx={{ color: "#D97706", fontSize: 18 }} />
+          <Typography sx={{ fontWeight: 800, color: "#92400E", fontSize: "12.5px" }}>
             ⚠ Low Limit — ₹{monthlyRemaining.toLocaleString()} monthly remaining
           </Typography>
         </>
@@ -118,8 +129,8 @@ export const EnterpriseStatusStrip: React.FC<EnterpriseStatusStripProps> = ({
     }
     return (
       <>
-        <CheckCircleIcon sx={{ color: "#4ADE80", fontSize: 18 }} />
-        <Typography sx={{ fontWeight: 800, color: "#4ADE80", fontSize: "12.5px" }}>
+        <CheckCircleIcon sx={{ color: "#16A34A", fontSize: 18 }} />
+        <Typography sx={{ fontWeight: 800, color: "#166534", fontSize: "12.5px" }}>
           ✔ Beneficiary Monthly Left ₹{monthlyRemaining.toLocaleString()}
         </Typography>
       </>

@@ -1,0 +1,512 @@
+"use client";
+
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import Image from "next/image";
+import { OperatorLogo } from "@/components/recharge/OperatorLogo";
+import {
+  AlertCircle,
+  Coins,
+  FileText,
+  Loader2,
+  Lock,
+  Phone,
+  ShieldCheck,
+  Smartphone,
+  Wallet,
+  X,
+} from "lucide-react";
+
+const formatInr = (val?: number | null) =>
+  `₹${Number(val || 0).toLocaleString("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+
+export interface ConfirmRechargeModalProps {
+  serviceMode: "PREPAID" | "POSTPAID";
+  mobileNumber: string;
+  operatorCode: string;
+  providerOpCode?: string | null;
+  operatorName: string;
+  operatorLogoUrl?: string | null;
+  principalAmount: number;
+  walletDebitTotal: number;
+  pinLength: 4 | 6;
+  mpinLocked?: boolean;
+  submitting: boolean;
+  errorMessage: string | null;
+  companyLogoUrl?: string | null;
+  companyName?: string | null;
+  onClose: () => void;
+  /**
+   * Automatically invoked once when all `pinLength` digits are entered.
+   * Return `true` when authorization completed/closed or `false` to reset PIN for retry.
+   */
+  onAutoSubmit: (mpin: string) => Promise<boolean>;
+}
+
+export function ConfirmRechargeModal({
+  serviceMode,
+  mobileNumber,
+  operatorCode,
+  providerOpCode,
+  operatorName,
+  operatorLogoUrl,
+  principalAmount,
+  walletDebitTotal,
+  pinLength,
+  mpinLocked = false,
+  submitting,
+  errorMessage,
+  companyLogoUrl,
+  companyName,
+  onClose,
+  onAutoSubmit,
+}: ConfirmRechargeModalProps) {
+  const effectiveLength: 4 | 6 = pinLength === 6 ? 6 : 4;
+  const [digits, setDigits] = useState<string[]>(() => Array(effectiveLength).fill(""));
+  const [companyLogoFailed, setCompanyLogoFailed] = useState(false);
+  const digitsRef = useRef<string[]>(Array(effectiveLength).fill(""));
+  const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const localSubmitGuardRef = useRef<boolean>(false);
+
+  const brandName = (companyName || "Near4You").trim();
+  const logoSrc = (companyLogoUrl || "/branding/logo.svg").trim();
+  const showCompanyLogoImg = Boolean(logoSrc && !companyLogoFailed);
+
+  // Focus first PIN box on open and clear digits cleanly on unmount
+  useEffect(() => {
+    const raf = window.requestAnimationFrame(() => {
+      if (!mpinLocked) {
+        inputRefs.current[0]?.focus();
+      }
+    });
+    return () => {
+      window.cancelAnimationFrame(raf);
+      digitsRef.current = Array(effectiveLength).fill("");
+      localSubmitGuardRef.current = false;
+    };
+  }, [effectiveLength, mpinLocked]);
+
+  // Allow Escape to close ONLY when authorization is not actively in flight
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !submitting && !localSubmitGuardRef.current) {
+        onClose();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose, submitting]);
+
+  const resetDigitsForRetry = useCallback(() => {
+    const empty = Array(effectiveLength).fill("");
+    digitsRef.current = empty;
+    setDigits(empty);
+    localSubmitGuardRef.current = false;
+    window.requestAnimationFrame(() => {
+      if (!mpinLocked) {
+        inputRefs.current[0]?.focus();
+      }
+    });
+  }, [effectiveLength, mpinLocked]);
+
+  const triggerAutoSubmit = useCallback(
+    async (completePin: string) => {
+      // Strict synchronous lock prevents double API calls across rapid events/rerenders/paste
+      if (localSubmitGuardRef.current || submitting || mpinLocked) {
+        return;
+      }
+      if (!/^\d+$/.test(completePin) || completePin.length !== effectiveLength) {
+        return;
+      }
+      localSubmitGuardRef.current = true;
+      const succeeded = await onAutoSubmit(completePin);
+      if (!succeeded) {
+        resetDigitsForRetry();
+      }
+    },
+    [effectiveLength, mpinLocked, onAutoSubmit, resetDigitsForRetry, submitting]
+  );
+
+  const applyDigitsFromIndex = (startIndex: number, numericChars: string) => {
+    if (localSubmitGuardRef.current || submitting || mpinLocked) return;
+    if (!numericChars) return;
+
+    const next = [...digitsRef.current];
+    const chars = numericChars.split("");
+
+    // If user typed in a box that already had content, overwrite cleanly or spread full paste from 0
+    if (chars.length >= effectiveLength) {
+      for (let i = 0; i < effectiveLength; i++) {
+        next[i] = chars[i] || "";
+      }
+    } else {
+      let cursor = startIndex;
+      for (const ch of chars) {
+        if (cursor >= effectiveLength) break;
+        next[cursor] = ch;
+        cursor += 1;
+      }
+    }
+
+    digitsRef.current = next;
+    setDigits(next);
+
+    if (next.every((d) => /^\d$/.test(d)) && next.length === effectiveLength) {
+      void triggerAutoSubmit(next.join(""));
+      return;
+    }
+
+    const nextEmpty = next.findIndex((d, idx) => idx > startIndex && d === "");
+    const fallbackTarget = next.findIndex((d) => d === "");
+    const focusTarget =
+      nextEmpty !== -1 ? nextEmpty : fallbackTarget !== -1 ? fallbackTarget : effectiveLength - 1;
+    inputRefs.current[focusTarget]?.focus();
+  };
+
+  const handleBoxChange = (idx: number, rawValue: string) => {
+    if (localSubmitGuardRef.current || submitting || mpinLocked) return;
+    const clean = rawValue.replace(/\D/g, "");
+    if (!clean) {
+      const next = [...digitsRef.current];
+      next[idx] = "";
+      digitsRef.current = next;
+      setDigits(next);
+      return;
+    }
+    // Mobile soft keyboards or quick single-digit overwrite: take newest digit if length 2 when replacing
+    const prevVal = digitsRef.current[idx];
+    const payload =
+      prevVal && clean.length === 2
+        ? clean.startsWith(prevVal)
+          ? clean.slice(1)
+          : clean.slice(0, 1)
+        : clean;
+    applyDigitsFromIndex(idx, payload);
+  };
+
+  const handleBoxKeyDown = (idx: number, e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (localSubmitGuardRef.current || submitting || mpinLocked) {
+      e.preventDefault();
+      return;
+    }
+    if (e.key === "Backspace") {
+      e.preventDefault();
+      const next = [...digitsRef.current];
+      if (next[idx]) {
+        next[idx] = "";
+        digitsRef.current = next;
+        setDigits(next);
+      } else if (idx > 0) {
+        next[idx - 1] = "";
+        digitsRef.current = next;
+        setDigits(next);
+        inputRefs.current[idx - 1]?.focus();
+      }
+      return;
+    }
+    if (e.key === "ArrowLeft" && idx > 0) {
+      e.preventDefault();
+      inputRefs.current[idx - 1]?.focus();
+      return;
+    }
+    if (e.key === "ArrowRight" && idx < effectiveLength - 1) {
+      e.preventDefault();
+      inputRefs.current[idx + 1]?.focus();
+    }
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+    e.preventDefault();
+    if (localSubmitGuardRef.current || submitting || mpinLocked) return;
+    const pasted = e.clipboardData.getData("text").replace(/\D/g, "").slice(0, effectiveLength);
+    if (!pasted) return;
+    applyDigitsFromIndex(0, pasted);
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-[120] flex items-center justify-center p-3 sm:p-4 overflow-hidden bg-slate-950/45 backdrop-blur-md"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="confirm-recharge-modal-title"
+      data-testid="confirm-recharge-modal"
+    >
+      <div
+        data-testid="confirm-recharge-card"
+        className="recharge-confirm-modal relative rounded-[24px] sm:rounded-[26px] border border-white/80 transition-all"
+        style={{
+          background:
+            "radial-gradient(circle at 0% 100%, rgba(162, 10, 58, 0.14) 0%, transparent 45%), radial-gradient(circle at 100% 0%, rgba(255, 153, 51, 0.16) 0%, transparent 45%), linear-gradient(155deg, rgba(255,255,255,0.95) 0%, rgba(250,248,249,0.90) 62%, rgba(255,243,238,0.93) 100%)",
+          backdropFilter: "blur(26px) saturate(160%)",
+          WebkitBackdropFilter: "blur(26px) saturate(160%)",
+          boxShadow:
+            "0 28px 70px -14px rgba(162, 10, 58, 0.28), 0 0 0 1px rgba(255, 255, 255, 0.6)",
+        }}
+      >
+        {/* 1. Frosted Burgundy-to-Orange Header */}
+        <div
+          className="relative px-3.5 sm:px-5 py-3 sm:py-3.5 flex items-center justify-between gap-2 text-white border-b border-white/25"
+          style={{
+            background:
+              "linear-gradient(125deg, var(--company-primary, #A20A3A) 0%, #BA243D 55%, var(--company-secondary, #FF9933) 100%)",
+          }}
+        >
+          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
+            <div className="bg-white/95 px-2 sm:px-2.5 py-1 rounded-xl shadow-sm flex items-center gap-1.5 shrink-0">
+              {showCompanyLogoImg ? (
+                <Image
+                  src={logoSrc}
+                  alt={brandName}
+                  width={22}
+                  height={22}
+                  unoptimized
+                  onError={() => setCompanyLogoFailed(true)}
+                  className="w-[22px] h-[22px] object-contain"
+                />
+              ) : (
+                <span
+                  className="w-5 h-5 rounded-md flex items-center justify-center text-[11px] font-black text-white"
+                  style={{ backgroundColor: "var(--company-primary, #A20A3A)" }}
+                >
+                  {brandName.charAt(0).toUpperCase()}
+                </span>
+              )}
+              <span
+                className="hidden sm:inline text-xs sm:text-[13px] font-extrabold tracking-tight"
+                style={{ color: "var(--company-primary, #A20A3A)" }}
+              >
+                {brandName}
+              </span>
+            </div>
+
+            <span className="h-5 w-px bg-white/35 shrink-0" aria-hidden="true" />
+
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-7 h-7 rounded-lg bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
+                <Smartphone className="w-4 h-4 text-white" aria-hidden="true" />
+              </span>
+              <h3
+                id="confirm-recharge-modal-title"
+                className="text-[13.5px] sm:text-[15px] font-bold tracking-tight text-white truncate"
+              >
+                {serviceMode === "PREPAID"
+                  ? "Confirm Mobile Recharge"
+                  : "Confirm Postpaid Bill Payment"}
+              </h3>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={submitting}
+            aria-label="Close confirmation modal"
+            className="w-8 h-8 rounded-full bg-white/20 hover:bg-white/30 border border-white/30 text-white flex items-center justify-center transition-colors shrink-0 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Modal Body */}
+        <div className="relative p-3.5 sm:p-5 space-y-3.5 sm:space-y-4">
+          {/* 2. Frosted Transaction Summary Panel */}
+          <div
+            className="rounded-2xl bg-white/75 backdrop-blur-md border border-white/90 px-3.5 sm:px-4 py-0.5 divide-y divide-slate-200/65"
+            style={{
+              boxShadow:
+                "0 6px 22px rgba(162, 10, 58, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.9)",
+            }}
+          >
+            <div className="py-2 sm:py-2.5 flex items-center justify-between gap-3 text-xs sm:text-[13px] min-w-0">
+              <span className="flex items-center gap-2 text-slate-600 font-medium shrink-0">
+                <Phone
+                  className="w-4 h-4 shrink-0"
+                  style={{ color: "var(--company-primary, #A20A3A)" }}
+                  aria-hidden="true"
+                />
+                <span>Mobile Number</span>
+              </span>
+              <span className="font-bold text-slate-900 tabular-nums truncate">{mobileNumber}</span>
+            </div>
+
+            <div className="py-2 sm:py-2.5 flex items-center justify-between gap-3 text-xs sm:text-[13px] min-w-0">
+              <span className="flex items-center gap-2 text-slate-600 font-medium shrink-0">
+                <FileText
+                  className="w-4 h-4 shrink-0"
+                  style={{ color: "var(--company-primary, #A20A3A)" }}
+                  aria-hidden="true"
+                />
+                <span>Operator</span>
+              </span>
+              <span className="inline-flex items-center justify-end gap-2 font-semibold text-slate-900 min-w-0">
+                <OperatorLogo
+                  operatorCode={operatorCode}
+                  providerOpCode={providerOpCode}
+                  operatorName={operatorName}
+                  logoUrl={operatorLogoUrl}
+                  size="sm"
+                />
+                <span className="break-words text-right">{operatorName}</span>
+              </span>
+            </div>
+
+            <div className="py-2 sm:py-2.5 flex items-center justify-between gap-3 text-xs sm:text-[13px] min-w-0">
+              <span className="flex items-center gap-2 text-slate-600 font-medium shrink-0">
+                <Coins
+                  className="w-4 h-4 shrink-0"
+                  style={{ color: "var(--company-primary, #A20A3A)" }}
+                  aria-hidden="true"
+                />
+                <span>Principal Amount</span>
+              </span>
+              <span className="font-bold text-slate-900 tabular-nums shrink-0">
+                {formatInr(principalAmount)}
+              </span>
+            </div>
+
+            <div className="py-2 sm:py-2.5 flex items-center justify-between gap-3 text-xs sm:text-[13px] min-w-0">
+              <span className="flex items-center gap-2 text-slate-700 font-semibold shrink-0">
+                <Wallet
+                  className="w-4 h-4 shrink-0"
+                  style={{ color: "var(--company-primary, #A20A3A)" }}
+                  aria-hidden="true"
+                />
+                <span>Wallet Debit Total</span>
+              </span>
+              <span
+                className="text-sm sm:text-[15px] font-extrabold tabular-nums shrink-0"
+                style={{ color: "var(--company-primary, #A20A3A)" }}
+              >
+                {formatInr(walletDebitTotal)}
+              </span>
+            </div>
+          </div>
+
+          {/* 3. Operator MPIN Primary Authorization Control */}
+          <div className="space-y-2.5 sm:space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <label
+                htmlFor="mr-mpin-box-0"
+                className="inline-flex flex-wrap items-center gap-1.5 text-xs sm:text-[13px] font-bold text-slate-900"
+              >
+                <ShieldCheck
+                  className="w-4 h-4 shrink-0"
+                  style={{ color: "var(--company-primary, #A20A3A)" }}
+                  aria-hidden="true"
+                />
+                <span>Operator MPIN</span>
+                <span className="font-medium text-slate-500">
+                  (Required if MPIN is enabled)
+                </span>
+              </label>
+            </div>
+
+            <p id="mr-mpin-helper" className="sr-only">
+              Enter 4 or 6 digit MPIN. Configured length is {effectiveLength} digits.
+            </p>
+
+            {/* Segmented Masked PIN Boxes */}
+            <div
+              className={`flex items-center justify-center py-0.5 ${
+                effectiveLength === 6 ? "gap-1.5 sm:gap-2.5" : "gap-2.5 sm:gap-3"
+              }`}
+              role="group"
+              aria-label={`Enter ${effectiveLength}-digit Operator MPIN`}
+              aria-describedby="mr-mpin-helper"
+            >
+              {digits.map((digit, idx) => {
+                const isFilled = digit !== "";
+                return (
+                  <input
+                    key={idx}
+                    id={`mr-mpin-box-${idx}`}
+                    ref={(el) => {
+                      inputRefs.current[idx] = el;
+                    }}
+                    type="password"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    autoComplete={idx === 0 ? "one-time-code" : "off"}
+                    maxLength={effectiveLength}
+                    value={digit}
+                    disabled={submitting || mpinLocked}
+                    aria-label={`Operator MPIN digit ${idx + 1} of ${effectiveLength}`}
+                    placeholder="•"
+                    data-testid={`mpin-digit-${idx}`}
+                    onChange={(e) => handleBoxChange(idx, e.target.value)}
+                    onKeyDown={(e) => handleBoxKeyDown(idx, e)}
+                    onPaste={handlePaste}
+                    className={`${
+                      effectiveLength === 6
+                        ? "w-10 h-11 sm:w-12 sm:h-12 text-lg"
+                        : "w-12 h-12 sm:w-14 sm:h-14 text-xl"
+                    } rounded-2xl text-center font-black tracking-widest bg-white/90 text-[#A20A3A] placeholder:text-slate-300 border-2 transition-all focus:outline-none disabled:opacity-60 disabled:cursor-not-allowed ${
+                      errorMessage
+                        ? "border-rose-400 focus:border-rose-500 focus:ring-4 focus:ring-rose-500/15"
+                        : isFilled
+                          ? "border-[var(--company-primary,#A20A3A)] shadow-[0_4px_14px_rgba(162,10,58,0.12)]"
+                          : "border-[#A20A3A]/35 focus:border-[var(--company-primary,#A20A3A)] focus:ring-4 focus:ring-[#A20A3A]/15"
+                    }`}
+                  />
+                );
+              })}
+            </div>
+
+            {/* Failure / Lockout Alert */}
+            {errorMessage && (
+              <div
+                role="alert"
+                aria-live="assertive"
+                className="rounded-xl border border-rose-200 bg-rose-50/90 px-3.5 py-2.5 text-xs text-rose-800 flex items-start gap-2"
+              >
+                {mpinLocked ? (
+                  <Lock className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" aria-hidden="true" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" aria-hidden="true" />
+                )}
+                <span className="font-medium leading-snug">{errorMessage}</span>
+              </div>
+            )}
+
+            {/* Status / Loading Pill + Cancel Only (No Confirm/Pay/Submit Button) */}
+            {submitting ? (
+              <div className="flex justify-center pt-1">
+                <div
+                  role="status"
+                  aria-live="polite"
+                  data-testid="authorizing-status-pill"
+                  className="inline-flex items-center gap-2.5 px-5 py-2.5 rounded-full border text-xs sm:text-[13px] font-bold shadow-sm"
+                  style={{
+                    backgroundColor: "rgba(162, 10, 58, 0.10)",
+                    borderColor: "rgba(162, 10, 58, 0.22)",
+                    color: "var(--company-primary, #A20A3A)",
+                  }}
+                >
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
+                  <span>Authorizing transaction...</span>
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <span className="text-[11px] font-medium text-slate-600">
+                  {mpinLocked
+                    ? "Operator MPIN is locked. Contact administrator to unlock."
+                    : `Enter ${effectiveLength}-digit MPIN — authorizes automatically`}
+                </span>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-3.5 py-1.5 rounded-xl text-xs font-semibold border border-slate-300/80 bg-white/80 text-slate-700 hover:bg-white transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

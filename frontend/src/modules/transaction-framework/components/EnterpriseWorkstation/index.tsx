@@ -18,6 +18,7 @@ export interface EnterpriseWorkstationProps {
   selectedBeneficiary: BeneficiaryData | null;
   onSelectCustomer: (cust: CustomerData) => void;
   onSelectBeneficiary: (b: BeneficiaryData) => void;
+  onToggleBeneficiaryFavorite?: (beneficiaryId: string) => Promise<any>;
   onSearchCustomer: (q: string) => void;
   onResetCustomer?: () => void;
   isSearching?: boolean;
@@ -36,6 +37,7 @@ export const EnterpriseWorkstationModule: React.FC<EnterpriseWorkstationProps> =
   selectedBeneficiary,
   onSelectCustomer,
   onSelectBeneficiary,
+  onToggleBeneficiaryFavorite,
   onSearchCustomer,
   onResetCustomer,
   isSearching = false,
@@ -93,8 +95,8 @@ export const EnterpriseWorkstationModule: React.FC<EnterpriseWorkstationProps> =
       sx={{
         width: "100%",
         minHeight: "calc(100vh - 56px)",
-        bgcolor: "#FFFFFF",
-        color: "#FFFFFF",
+        bgcolor: "var(--background-secondary, #F8FAFC)",
+        color: "var(--text-primary, #0F172A)",
         overflowY: "auto",
         overflowX: "hidden",
         display: "flex",
@@ -127,6 +129,7 @@ export const EnterpriseWorkstationModule: React.FC<EnterpriseWorkstationProps> =
             beneficiaries={beneficiaries}
             selectedBeneficiary={selectedBeneficiary}
             onSelectBeneficiary={onSelectBeneficiary}
+            onToggleBeneficiaryFavorite={onToggleBeneficiaryFavorite}
             amount={amount}
             onAmountChange={onAmountChange}
             pricingResult={pricingResult}
@@ -144,6 +147,7 @@ export const EnterpriseWorkstationModule: React.FC<EnterpriseWorkstationProps> =
             beneficiary={selectedBeneficiary}
             amount={amount}
             charges={pricingResult.convenienceFee}
+            gstAmount={pricingResult.gstAmount}
             totalPayable={pricingResult.totalPayable}
             transactionMode={selectedMode}
             onBack={() => setCurrentStep(2)}

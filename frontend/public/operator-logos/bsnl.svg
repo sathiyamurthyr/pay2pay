@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" width="40" height="40" fill="none">
+  <circle cx="20" cy="20" r="17.5" fill="#FFFFFF" stroke="#0054A6" stroke-width="2.2"/>
+  <path d="M9.5 16.5C12.2 10.8 17.8 8 24.5 9.2l-2.4 2.2c-4.3-.4-8.2 1.7-10.1 5.6l-2.5-.5Z" fill="#F37021"/>
+  <path d="M30.5 23.5c-2.7 5.7-8.3 8.5-15 7.3l2.4-2.2c4.3.4 8.2-1.7 10.1-5.6l2.5.5Z" fill="#008B45"/>
+  <path d="M13 13.5l14 3.2-2.7 2.2-11.3-5.4Z" fill="#F37021"/>
+  <path d="M27 26.5l-14-3.2 2.7-2.2L27 26.5Z" fill="#0054A6"/>
+  <text x="20" y="22.8" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="900" font-size="8.2" letter-spacing="0.4" fill="#0054A6">BSNL</text>
+</svg>

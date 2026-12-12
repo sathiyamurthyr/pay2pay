@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useCallback, useMemo, useRef } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
   Box,
   Typography,
@@ -21,6 +21,7 @@ import {
   IconButton,
   Divider,
   TablePagination,
+  TableSortLabel,
   Skeleton,
   Menu,
   InputAdornment,
@@ -70,6 +71,37 @@ import PendingIcon from "@mui/icons-material/Pending";
 import { useCompanyBranding } from "@/hooks/useCompanyBranding";
 import { useRetailerStore } from "@/stores/use-retailer-store";
 import { getPublicReceiptUrl } from "@/lib/receipt-security";
+
+export const formatToIstYmd = (dateObj: Date = new Date()): string => {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(dateObj);
+};
+
+export interface FilterOptionItem {
+  value: string;
+  label: string;
+}
+
+const DEFAULT_GATEWAY_OPTIONS: FilterOptionItem[] = [
+  { value: "G-1", label: "Gateway G-1" },
+  { value: "G-2", label: "Gateway G-2" },
+];
+
+const DEFAULT_METHOD_OPTIONS: FilterOptionItem[] = [
+  { value: "UPI", label: "UPI" },
+  { value: "QR", label: "QR" },
+  { value: "VISA", label: "Visa" },
+  { value: "MASTERCARD", label: "Mastercard" },
+  { value: "RUPAY", label: "RuPay" },
+  { value: "NETBANKING", label: "Net Banking" },
+  { value: "CARD", label: "Debit / Credit Card" },
+  { value: "WALLET", label: "Wallet" },
+  { value: "POS", label: "POS" },
+];
 
 export interface PayinReportSummary {
   total_transactions: number;
@@ -191,7 +223,22 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
   title = "PayIn Transaction Report",
   subtitle = "Live collections, wallet credits & gateway routing master journal",
 }) => {
+  const isAdmin = portalType === "admin";
   const branding = useCompanyBranding();
+  const brandPrimary =
+    branding?.primary_colour ||
+    (branding?.company_code === "NEAR4YOU"
+      ? "#A20A3A"
+      : branding?.company_code === "PAY2PAY"
+      ? "#2563EB"
+      : "#0F3B7D");
+  const brandSecondary =
+    branding?.secondary_colour ||
+    (branding?.company_code === "NEAR4YOU"
+      ? "#EDC11E"
+      : branding?.company_code === "PAY2PAY"
+      ? "#1E40AF"
+      : "#D4AF37");
   const { outlet } = useRetailerStore();
 
   // State: Authoritative Data
@@ -205,6 +252,8 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
     total_customer_payable: number;
     total_retailer_credit: number;
   } | null>(null);
+  const [gatewayOptions, setGatewayOptions] = useState<FilterOptionItem[]>(DEFAULT_GATEWAY_OPTIONS);
+  const [methodOptions, setMethodOptions] = useState<FilterOptionItem[]>(DEFAULT_METHOD_OPTIONS);
 
   // Requirement 7: Explicit Loading Behaviour (No auto-fetch on initial page load)
   const [hasLoaded, setHasLoaded] = useState<boolean>(false);
@@ -221,23 +270,20 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
   const [gatewayFilter, setGatewayFilter] = useState<string>("ALL");
   const [paymentModeFilter, setPaymentModeFilter] = useState<string>("ALL");
   const [activePreset, setActivePreset] = useState<string>("TODAY");
-  const [fromDate, setFromDate] = useState<string>(() => {
-    const d = new Date();
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-  });
-  const [toDate, setToDate] = useState<string>(() => {
-    const d = new Date();
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-  });
+  const [fromDate, setFromDate] = useState<string>(() => formatToIstYmd());
+  const [toDate, setToDate] = useState<string>(() => formatToIstYmd());
 
-  // Custom Date Dialog
+  // Custom Date Dialog & Inline Pickers
   const [customDateOpen, setCustomDateOpen] = useState<boolean>(false);
-  const [customFrom, setCustomFrom] = useState<string>(fromDate);
-  const [customTo, setCustomTo] = useState<string>(toDate);
+  const [customFrom, setCustomFrom] = useState<string>(() => formatToIstYmd());
+  const [customTo, setCustomTo] = useState<string>(() => formatToIstYmd());
+  const didMountSearchRef = useRef<boolean>(false);
 
   // Pagination & Layout Controls
   const [page, setPage] = useState<number>(0);
   const [rowsPerPage, setRowsPerPage] = useState<number>(10);
+  const [sortBy, setSortBy] = useState<string>("created_at");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const [density, setDensity] = useState<"compact" | "medium" | "comfortable">("medium");
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
@@ -249,7 +295,6 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
   const [filterAnchorEl, setFilterAnchorEl] = useState<null | HTMLElement>(null);
 
   // Bottom Toolbar Filter Anchors
-  const [dateRangeAnchorEl, setDateRangeAnchorEl] = useState<null | HTMLElement>(null);
   const [tidAnchorEl, setTidAnchorEl] = useState<null | HTMLElement>(null);
   const [mobileAnchorEl, setMobileAnchorEl] = useState<null | HTMLElement>(null);
   const [gatewayAnchorEl, setGatewayAnchorEl] = useState<null | HTMLElement>(null);
@@ -283,62 +328,80 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
     }
   };
 
-  const executeReportFetch = useCallback(async (targetPage: number = page, targetLimit: number = rowsPerPage) => {
+  const getAuthHeaders = (): Record<string, string> => {
+    if (typeof window === "undefined") return {};
+    const cookieToken =
+      document.cookie
+        .split("; ")
+        .find(
+          (r) =>
+            r.startsWith("p2p_access_token=") ||
+            r.startsWith("pay2pay_access_token=") ||
+            r.startsWith("pay2pay_auth_token=") ||
+            r.startsWith("access_token=")
+        )
+        ?.split("=")[1] || "";
+    const token =
+      localStorage.getItem("p2p_access_token") ||
+      localStorage.getItem("pay2pay_access_token") ||
+      localStorage.getItem("p2p_admin_token") ||
+      localStorage.getItem("p2p_retailer_token") ||
+      localStorage.getItem("access_token") ||
+      cookieToken;
+    return token && token.trim().length > 10
+      ? { Authorization: `Bearer ${token.trim()}` }
+      : {};
+  };
+
+  const executeReportFetch = useCallback(async (
+    targetPage: number = page,
+    targetLimit: number = rowsPerPage,
+    filterOverrides?: {
+      fromDate?: string;
+      toDate?: string;
+      tid?: string;
+      mobile?: string;
+      search?: string;
+      status?: string;
+      gateway?: string;
+      paymentMode?: string;
+    },
+    targetSortBy: string = sortBy,
+    targetSortDir: string = sortDir
+  ) => {
     setIsLoading(true);
     setHasLoaded(true);
 
     try {
+      const activeFrom = filterOverrides?.fromDate !== undefined ? filterOverrides.fromDate : fromDate;
+      const activeTo = filterOverrides?.toDate !== undefined ? filterOverrides.toDate : toDate;
+      const activeTid = filterOverrides?.tid !== undefined ? filterOverrides.tid : tidFilter;
+      const activeMobile = filterOverrides?.mobile !== undefined ? filterOverrides.mobile : mobileFilter;
+      const activeSearch = filterOverrides?.search !== undefined ? filterOverrides.search : globalSearch;
+      const activeStatus = filterOverrides?.status !== undefined ? filterOverrides.status : statusFilter;
+      const activeGateway = filterOverrides?.gateway !== undefined ? filterOverrides.gateway : gatewayFilter;
+      const activeMode = filterOverrides?.paymentMode !== undefined ? filterOverrides.paymentMode : paymentModeFilter;
+
       const q = new URLSearchParams({
         page: (targetPage + 1).toString(),
         limit: targetLimit.toString(),
       });
 
-      if (fromDate) q.append("from_date", fromDate);
-      if (toDate) q.append("to_date", toDate);
-      if (tidFilter.trim()) q.append("tid", tidFilter.trim());
-      if (mobileFilter.trim()) q.append("mobile", mobileFilter.trim());
-      if (globalSearch.trim()) q.append("search", globalSearch.trim());
-      if (statusFilter !== "ALL") q.append("status", statusFilter);
-      if (gatewayFilter !== "ALL") q.append("gateway", gatewayFilter);
-      if (paymentModeFilter !== "ALL") q.append("payment_mode", paymentModeFilter);
+      if (activeFrom) q.append("from_date", activeFrom);
+      if (activeTo) q.append("to_date", activeTo);
+      if (activeTid.trim()) q.append("tid", activeTid.trim());
+      if (activeMobile.trim()) q.append("mobile", activeMobile.trim());
+      if (activeSearch.trim()) q.append("search", activeSearch.trim());
+      if (activeStatus !== "ALL") q.append("status", activeStatus);
+      if (activeGateway !== "ALL") q.append("gateway", activeGateway);
+      if (activeMode !== "ALL") q.append("payment_mode", activeMode);
+      if (targetSortBy) q.append("sort_by", targetSortBy);
+      if (targetSortDir) q.append("sort_dir", targetSortDir);
 
-      const token = typeof window !== "undefined" ? (
-        localStorage.getItem("p2p_access_token") ||
-        localStorage.getItem("pay2pay_access_token") ||
-        localStorage.getItem("p2p_admin_token") ||
-        localStorage.getItem("p2p_retailer_token") ||
-        localStorage.getItem("access_token") ||
-        document.cookie.split("; ").find(r => r.startsWith("p2p_access_token=") || r.startsWith("pay2pay_access_token="))?.split("=")[1] ||
-        ""
-      ) : "";
-
-      const headers: Record<string, string> = {};
-      if (token && token.trim().length > 10) {
-        headers["Authorization"] = `Bearer ${token.trim()}`;
-      }
-
-      // Fetch Grid
+      // Fetch Grid: single request returning both grid rows and calculated summary metrics
       const gridUrl = `/api/v1/payin/reports/grid?${q.toString()}`;
       const res = await fetch(gridUrl, {
-        headers,
-        credentials: "include",
-        cache: "no-store",
-      });
-
-      // Fetch Summary
-      const summaryQ = new URLSearchParams();
-      if (fromDate) summaryQ.append("from_date", fromDate);
-      if (toDate) summaryQ.append("to_date", toDate);
-      if (tidFilter.trim()) summaryQ.append("tid", tidFilter.trim());
-      if (mobileFilter.trim()) summaryQ.append("mobile", mobileFilter.trim());
-      if (globalSearch.trim()) summaryQ.append("search", globalSearch.trim());
-      if (statusFilter !== "ALL") summaryQ.append("status", statusFilter);
-      if (gatewayFilter !== "ALL") summaryQ.append("gateway", gatewayFilter);
-      if (paymentModeFilter !== "ALL") summaryQ.append("payment_mode", paymentModeFilter);
-
-      const summaryUrl = `/api/v1/payin/reports/summary?${summaryQ.toString()}`;
-      const summaryRes = await fetch(summaryUrl, {
-        headers,
+        headers: getAuthHeaders(),
         credentials: "include",
         cache: "no-store",
       });
@@ -348,8 +411,8 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
         const rawItems: PayinReportItem[] = Array.isArray(data.items)
           ? data.items
           : Array.isArray(data.data?.items)
-          ? data.data.items
-          : [];
+            ? data.data.items
+            : [];
         const total = data.pagination?.total_records ?? data.data?.pagination?.total_records ?? rawItems.length;
 
         setItems(rawItems);
@@ -358,9 +421,16 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
           setFooterTotals(data.footer_totals);
         }
 
-        if (summaryRes.ok) {
-          const summaryJson = await summaryRes.json();
-          const d = summaryJson.data || summaryJson;
+        const dynOptions = data.filter_options || data.data?.filter_options;
+        if (dynOptions?.gateways && Array.isArray(dynOptions.gateways) && dynOptions.gateways.length > 0) {
+          setGatewayOptions(dynOptions.gateways);
+        }
+        if (dynOptions?.methods && Array.isArray(dynOptions.methods) && dynOptions.methods.length > 0) {
+          setMethodOptions(dynOptions.methods);
+        }
+
+        const d = data.summary || data.data?.summary;
+        if (d) {
           setSummary({
             total_transactions: Number(d.total_transactions ?? total),
             total_volume: Number(d.total_volume ?? 0),
@@ -394,11 +464,38 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
       setIsLoading(false);
       setIsRefreshing(false);
     }
-  }, [page, rowsPerPage, fromDate, toDate, tidFilter, mobileFilter, globalSearch, statusFilter, gatewayFilter, paymentModeFilter]);
+  }, [page, rowsPerPage, fromDate, toDate, tidFilter, mobileFilter, globalSearch, statusFilter, gatewayFilter, paymentModeFilter, sortBy, sortDir]);
+
+  // Initial load
+  useEffect(() => {
+    executeReportFetch(0, rowsPerPage);
+  }, []);
+
+  // Debounced live search once mounted
+  useEffect(() => {
+    if (!didMountSearchRef.current) {
+      didMountSearchRef.current = true;
+      return;
+    }
+    const timer = setTimeout(() => {
+      setPage(0);
+      executeReportFetch(0, rowsPerPage, { search: globalSearch });
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [globalSearch]);
+
+  const handleSort = (field: string) => {
+    const isAsc = sortBy === field && sortDir === "asc";
+    const newDir: "asc" | "desc" = isAsc ? "desc" : "asc";
+    setSortBy(field);
+    setSortDir(newDir);
+    executeReportFetch(page, rowsPerPage, undefined, field, newDir);
+  };
 
   const handleApplyFilters = () => {
     setPage(0);
     executeReportFetch(0, rowsPerPage);
+    showToast("Filters applied.");
   };
 
   const handleRefresh = () => {
@@ -407,60 +504,188 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
   };
 
   const handleResetFilters = () => {
+    const today = formatToIstYmd();
     setGlobalSearch("");
     setTidFilter("");
     setMobileFilter("");
     setStatusFilter("ALL");
     setGatewayFilter("ALL");
     setPaymentModeFilter("ALL");
-    handleDatePreset("TODAY");
+    setActivePreset("TODAY");
+    setFromDate(today);
+    setToDate(today);
+    setCustomFrom(today);
+    setCustomTo(today);
+    setPage(0);
+    executeReportFetch(0, rowsPerPage, {
+      fromDate: today,
+      toDate: today,
+      tid: "",
+      mobile: "",
+      search: "",
+      status: "ALL",
+      gateway: "ALL",
+      paymentMode: "ALL",
+    });
     showToast("Filters reset to default.");
   };
 
   const handleDatePreset = (preset: string) => {
     setActivePreset(preset);
-    const dNow = new Date();
-    const today = `${dNow.getFullYear()}-${String(dNow.getMonth() + 1).padStart(2, "0")}-${String(dNow.getDate()).padStart(2, "0")}`;
-    setPage(0);
+    const today = formatToIstYmd();
+    let nextFrom = "";
+    let nextTo = "";
+
     if (preset === "ALL" || preset === "all") {
-      setFromDate("");
-      setToDate("");
+      nextFrom = "";
+      nextTo = "";
     } else if (preset === "TODAY" || preset === "today") {
-      setFromDate(today);
-      setToDate(today);
+      nextFrom = today;
+      nextTo = today;
     } else if (preset === "YESTERDAY" || preset === "yesterday") {
       const y = new Date();
       y.setDate(y.getDate() - 1);
-      const yStr = `${y.getFullYear()}-${String(y.getMonth() + 1).padStart(2, "0")}-${String(y.getDate()).padStart(2, "0")}`;
-      setFromDate(yStr);
-      setToDate(yStr);
+      const yStr = formatToIstYmd(y);
+      nextFrom = yStr;
+      nextTo = yStr;
+    } else if (preset === "THIS_MONTH" || preset === "this_month") {
+      nextFrom = `${today.slice(0, 7)}-01`;
+      nextTo = today;
+    } else if (preset === "SEPTEMBER" || preset === "september" || preset === "SEP_2026") {
+      nextFrom = "2026-09-01";
+      nextTo = "2026-09-30";
     } else if (preset === "7D" || preset === "7_DAYS") {
       const d = new Date();
       d.setDate(d.getDate() - 7);
-      setFromDate(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`);
-      setToDate(today);
+      nextFrom = formatToIstYmd(d);
+      nextTo = today;
     } else if (preset === "30D" || preset === "30_DAYS") {
       const d = new Date();
       d.setDate(d.getDate() - 30);
-      setFromDate(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`);
-      setToDate(today);
+      nextFrom = formatToIstYmd(d);
+      nextTo = today;
     } else if (preset === "60D") {
       const d = new Date();
       d.setDate(d.getDate() - 60);
-      setFromDate(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`);
-      setToDate(today);
+      nextFrom = formatToIstYmd(d);
+      nextTo = today;
     } else if (preset === "90D") {
       const d = new Date();
       d.setDate(d.getDate() - 90);
-      setFromDate(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`);
-      setToDate(today);
+      nextFrom = formatToIstYmd(d);
+      nextTo = today;
     }
+
+    setFromDate(nextFrom);
+    setToDate(nextTo);
+    setCustomFrom(nextFrom);
+    setCustomTo(nextTo);
+    setPage(0);
+    executeReportFetch(0, rowsPerPage, { fromDate: nextFrom, toDate: nextTo });
+  };
+
+  const handleApplyCustomDates = () => {
+    let f = customFrom?.trim() || "";
+    let t = customTo?.trim() || "";
+    const today = formatToIstYmd();
+
+    if (!f && !t) {
+      handleDatePreset("ALL");
+      setCustomDateOpen(false);
+      return;
+    }
+
+    if (!f && t) {
+      f = t;
+      setCustomFrom(t);
+    } else if (f && !t) {
+      t = today;
+      setCustomTo(today);
+    }
+
+    if (f > t) {
+      showToast("From Date cannot be later than To Date");
+      return;
+    }
+
+    setFromDate(f);
+    setToDate(t);
+    setActivePreset("CUSTOM");
+    setPage(0);
+    setCustomDateOpen(false);
+    executeReportFetch(0, rowsPerPage, { fromDate: f, toDate: t });
+    showToast("Custom date range applied");
+  };
+
+  const exportItemsToCsv = (itemsToExport: PayinReportItem[]) => {
+    if (!itemsToExport || itemsToExport.length === 0) {
+      showToast("No records available to export.");
+      return;
+    }
+    const headers = [
+      "TID",
+      ...(isAdmin ? ["ReferenceID", "Retailer"] : []),
+      "Amount (₹)",
+      "Charges (₹)",
+      "GST (₹)",
+      "Total Amount (₹)",
+      "Wallet Credit (₹)",
+      "MobileNo",
+      "Gateway",
+      ...(isAdmin ? ["Vendor"] : []),
+      "Method",
+      "Status",
+      "Date & Time",
+    ];
+
+    const rows = itemsToExport.map((item) => {
+      const rowArr: (string | number)[] = [item.tid || "--"];
+      if (isAdmin) {
+        rowArr.push(item.reference_id || item.merchant_ref_id || item.provider_ref_id || "--");
+        const retName = item.retailer_name || "";
+        const retId = item.retailer_id || "";
+        const retDisplay = retName && retId && !retName.includes(retId) ? `${retName} (${retId})` : (retName || retId || "--");
+        rowArr.push(retDisplay);
+      }
+      rowArr.push(
+        Number(item.amount || 0).toFixed(2),
+        Number(item.charges || 0).toFixed(2),
+        Number(item.gst || 0).toFixed(2),
+        Number(item.total_amount || 0).toFixed(2),
+        Number(item.wallet_credit || 0).toFixed(2),
+        item.customer_mobile || "--",
+        item.gateway || "G-1",
+      );
+      if (isAdmin) {
+        rowArr.push(item.vendor_name || item.gateway || "G-1");
+      }
+      rowArr.push(
+        item.method || item.payment_mode || "--",
+        (item.status || "SUCCESS").toUpperCase(),
+        item.date_time || "--",
+      );
+      return rowArr;
+    });
+
+    const csvContent =
+      "data:text/csv;charset=utf-8," +
+      [headers.join(","), ...rows.map((e) => e.map(val => `"${String(val).replace(/"/g, '""')}"`).join(","))].join("\n");
+
+    const encodedUri = encodeURI(csvContent);
+    const link = document.createElement("a");
+    link.setAttribute("href", encodedUri);
+    link.setAttribute("download", `PayIn_Report_${new Date().toISOString().slice(0, 10)}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    showToast("PayIn CSV exported successfully.");
   };
 
   const handleExportCsv = async () => {
     try {
       showToast("Preparing PayIn CSV export...");
       const q = new URLSearchParams();
+      if (portalType) q.append("portal", portalType);
       if (fromDate) q.append("from_date", fromDate);
       if (toDate) q.append("to_date", toDate);
       if (tidFilter.trim()) q.append("tid", tidFilter.trim());
@@ -470,17 +695,16 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
       if (gatewayFilter !== "ALL") q.append("gateway", gatewayFilter);
       if (paymentModeFilter !== "ALL") q.append("payment_mode", paymentModeFilter);
 
-      const token = typeof window !== "undefined" ? (
-        localStorage.getItem("p2p_access_token") ||
-        localStorage.getItem("pay2pay_access_token") ||
-        localStorage.getItem("access_token") || ""
-      ) : "";
-
       const res = await fetch(`/api/v1/payin/reports/export?${q.toString()}`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        headers: getAuthHeaders(),
+        credentials: "include",
       });
 
-      if (!res.ok) throw new Error("Export request failed");
+      if (!res.ok) {
+        exportItemsToCsv(items);
+        setExportAnchorEl(null);
+        return;
+      }
 
       const blob = await res.blob();
       const url = window.URL.createObjectURL(blob);
@@ -494,8 +718,9 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
       setExportAnchorEl(null);
       showToast("PayIn CSV exported successfully.");
     } catch (err) {
-      console.error("Export failed:", err);
-      showToast("Export failed. Please try again.");
+      console.warn("Backend export failed, falling back to filtered items:", err);
+      exportItemsToCsv(items);
+      setExportAnchorEl(null);
     }
   };
 
@@ -513,41 +738,55 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
 
   const toggleFullscreen = () => {
     if (!document.fullscreenElement) {
-      document.documentElement.requestFullscreen().catch(() => {});
+      document.documentElement.requestFullscreen().catch(() => { });
       setIsFullscreen(true);
     } else {
-      document.exitFullscreen().catch(() => {});
+      document.exitFullscreen().catch(() => { });
       setIsFullscreen(false);
     }
   };
 
   const formatDisplayDateRange = (from: string, to: string, preset: string) => {
-    if (preset === "TODAY") {
+    const today = formatToIstYmd();
+    if (preset === "TODAY" || (from === today && to === today)) {
       const d = new Date();
-      return `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}/${d.getFullYear()}`;
+      return `${d.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric" })} (Today)`;
     }
-    if (preset === "YESTERDAY") {
-      const d = new Date();
-      d.setDate(d.getDate() - 1);
-      return `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}/${d.getFullYear()}`;
+    const y = new Date();
+    y.setDate(y.getDate() - 1);
+    const yesterday = formatToIstYmd(y);
+    if (preset === "YESTERDAY" || (from === yesterday && to === yesterday)) {
+      return `${y.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric" })} (Yesterday)`;
     }
-    if (!from && !to) return "All Time";
-    return `${from || "Start"} to ${to || "Today"}`;
+    if (preset === "ALL" || (!from && !to)) {
+      return "All Time";
+    }
+    const formatStr = (s: string) => {
+      if (!s) return "";
+      try {
+        const parts = s.split("-");
+        if (parts.length === 3) {
+          const d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+          return d.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+        }
+        return s;
+      } catch {
+        return s;
+      }
+    };
+    if (from === to && from) {
+      return formatStr(from);
+    }
+    return `${formatStr(from) || "Start"} – ${formatStr(to) || "Today"}`;
   };
 
   const openDetailsBreakdown = async (item: PayinReportItem) => {
     setSelectedTxn(item);
     setBreakdownModalOpen(true);
     try {
-      const token = typeof window !== "undefined" ? (
-        localStorage.getItem("p2p_access_token") ||
-        localStorage.getItem("pay2pay_access_token") ||
-        localStorage.getItem("p2p_admin_token") ||
-        localStorage.getItem("p2p_retailer_token") ||
-        localStorage.getItem("access_token") || ""
-      ) : "";
       const res = await fetch(`/api/v1/payin/reports/${encodeURIComponent(item.tid)}/details`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        headers: getAuthHeaders(),
+        credentials: "include",
       });
       if (res.ok) {
         const json = await res.json();
@@ -751,7 +990,7 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
             </Typography>
           )}
           <Typography sx={{ color: "#6B7280", fontSize: "11.5px", fontWeight: 600 }}>
-            {summary?.total_transactions ?? 0} PayIn Transactions
+            {summary?.successful_transactions ?? 0} Completed Successfully ({summary?.total_transactions ?? 0} Total)
           </Typography>
         </Paper>
 
@@ -855,12 +1094,356 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
             </Typography>
           )}
           <Typography sx={{ color: "#6B7280", fontSize: "11.5px", fontWeight: 600 }}>
-            {summary?.successful_transactions ?? 0} Settled · {summary?.pending_transactions ?? 0} Pending · {summary?.failed_transactions ?? 0} Failed
+            {summary?.successful_transactions ?? 0} Completed Successfully · {summary?.failed_transactions ?? 0} Failed · {summary?.pending_transactions ?? 0} Pending
           </Typography>
         </Paper>
       </Box>
 
-      {/* ── 3. TOP MASTER TOOLBAR (SEARCH, DENSITY, EXPORT, REFRESH) ── */}
+      {/* ── 3. DATE RANGE FILTER BAR (MATCHING TRANSACTION REPORT) ── */}
+      <Paper
+        elevation={0}
+        sx={{
+          p: 1.5,
+          px: { xs: 1.5, sm: 2 },
+          borderRadius: "14px",
+          bgcolor: "#FFFFFF",
+          border: "1px solid #E2E8F0",
+          boxShadow: "0 2px 8px rgba(0, 0, 0, 0.04)",
+          mb: 2,
+        }}
+      >
+        <Stack
+          direction={{ xs: "column", lg: "row" }}
+          alignItems={{ xs: "stretch", lg: "center" }}
+          justifyContent="space-between"
+          spacing={1.5}
+        >
+          {/* Presets */}
+          <Box
+            sx={{
+              display: "flex",
+              alignItems: "center",
+              gap: 0.8,
+              overflowX: "auto",
+              scrollbarWidth: "thin",
+              scrollbarColor: "#CBD5E1 transparent",
+              "&::-webkit-scrollbar": { height: "4px" },
+              "&::-webkit-scrollbar-thumb": { bgcolor: "#CBD5E1", borderRadius: "4px" },
+              pb: { xs: 0.5, lg: 0 },
+            }}
+          >
+            <Stack direction="row" alignItems="center" spacing={0.6} sx={{ color: brandPrimary, mr: 0.8, flexShrink: 0 }}>
+              <CalendarMonthIcon sx={{ fontSize: 18 }} />
+              <Typography sx={{ fontSize: "11.5px", fontWeight: 800, color: "#0F172A", textTransform: "uppercase", letterSpacing: "0.6px" }}>
+                Date Range:
+              </Typography>
+            </Stack>
+
+            {[
+              { key: "ALL", label: "All" },
+              { key: "TODAY", label: "Today" },
+              { key: "YESTERDAY", label: "Yesterday" },
+              { key: "7_DAYS", label: "7 Days" },
+              { key: "30_DAYS", label: "30 Days" },
+              { key: "THIS_MONTH", label: "This Month" },
+              { key: "CUSTOM", label: "Custom Range" },
+            ].map((preset) => {
+              const isSelected = activePreset === preset.key || (preset.key === "7_DAYS" && activePreset === "7D") || (preset.key === "30_DAYS" && activePreset === "30D");
+              return (
+                <Box
+                  key={preset.key}
+                  onClick={() => {
+                    if (preset.key === "CUSTOM") {
+                      setCustomDateOpen(true);
+                    } else {
+                      handleDatePreset(preset.key);
+                    }
+                  }}
+                  sx={{
+                    px: 1.8,
+                    py: 0.6,
+                    borderRadius: "999px",
+                    cursor: "pointer",
+                    whiteSpace: "nowrap",
+                    fontSize: "12px",
+                    fontWeight: isSelected ? 700 : 600,
+                    color: isSelected ? "#FFFFFF" : "#475569",
+                    bgcolor: isSelected ? brandPrimary : "#F8FAFC",
+                    border: isSelected ? `1px solid ${brandPrimary}` : "1px solid #E2E8F0",
+                    boxShadow: isSelected ? `0 2px 8px ${brandPrimary}40` : "none",
+                    transition: "all 0.15s ease-in-out",
+                    flexShrink: 0,
+                    "&:hover": {
+                      bgcolor: isSelected ? brandPrimary : "#F1F5F9",
+                      color: isSelected ? "#FFFFFF" : "#0F172A",
+                      borderColor: isSelected ? brandPrimary : "#CBD5E1",
+                    },
+                  }}
+                >
+                  {preset.label}
+                </Box>
+              );
+            })}
+          </Box>
+
+          {/* Inline Custom Date Pickers (From / To / Apply) */}
+          <Stack
+            direction="row"
+            alignItems="center"
+            spacing={1}
+            sx={{
+              flexShrink: 0,
+              flexWrap: "nowrap",
+              justifyContent: { xs: "space-between", sm: "flex-end" },
+              pt: { xs: 1, lg: 0 },
+              borderTop: { xs: "1px solid #E2E8F0", lg: "none" },
+            }}
+          >
+            <TextField
+              type="date"
+              size="small"
+              label="From Date"
+              value={customFrom}
+              onChange={(e) => setCustomFrom(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter") handleApplyCustomDates(); }}
+              InputLabelProps={{ shrink: true, sx: { color: "#475569", fontSize: "11px", fontWeight: 700 } }}
+              inputProps={{ sx: { color: "#0F172A", fontSize: "12px", py: 0.5, px: 1, height: "18px" } }}
+              sx={{
+                width: { xs: "40%", sm: 145 },
+                bgcolor: "#F8FAFC",
+                borderRadius: "8px",
+                border: "1px solid #CBD5E1",
+                "& fieldset": { border: "none" },
+                "&:hover": { borderColor: "#94A3B8" },
+              }}
+            />
+            <TextField
+              type="date"
+              size="small"
+              label="To Date"
+              value={customTo}
+              onChange={(e) => setCustomTo(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter") handleApplyCustomDates(); }}
+              InputLabelProps={{ shrink: true, sx: { color: "#475569", fontSize: "11px", fontWeight: 700 } }}
+              inputProps={{ sx: { color: "#0F172A", fontSize: "12px", py: 0.5, px: 1, height: "18px" } }}
+              sx={{
+                width: { xs: "40%", sm: 145 },
+                bgcolor: "#F8FAFC",
+                borderRadius: "8px",
+                border: "1px solid #CBD5E1",
+                "& fieldset": { border: "none" },
+                "&:hover": { borderColor: "#94A3B8" },
+              }}
+            />
+            <Button
+              size="small"
+              variant="contained"
+              onClick={handleApplyCustomDates}
+              sx={{
+                minWidth: "auto",
+                px: 1.8,
+                py: 0.6,
+                fontSize: "12px",
+                fontWeight: 700,
+                textTransform: "none",
+                borderRadius: "8px",
+                bgcolor: brandPrimary,
+                color: "#FFFFFF",
+                boxShadow: `0 2px 6px ${brandPrimary}40`,
+                "&:hover": {
+                  bgcolor: brandSecondary,
+                },
+              }}
+            >
+              Apply
+            </Button>
+          </Stack>
+        </Stack>
+
+        {/* Active Range Context Feedback */}
+        <Divider sx={{ my: 1, borderColor: "#E2E8F0" }} />
+        <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ flexWrap: "wrap", gap: 1 }}>
+          <Typography sx={{ fontSize: "12px", color: "#64748B", fontWeight: 500 }}>
+            Showing records for <strong style={{ color: "#0F172A" }}>{formatDisplayDateRange(fromDate, toDate, activePreset)}</strong>
+          </Typography>
+          <Typography sx={{ fontSize: "11.5px", color: brandPrimary, fontWeight: 700 }}>
+            {hasLoaded ? totalRecords : 0} {(hasLoaded ? totalRecords : 0) === 1 ? "transaction" : "transactions"} found
+          </Typography>
+        </Stack>
+      </Paper>
+
+      {/* ── 3B. FILTER PILL TOOLBAR (TID, MOBILE, GATEWAY, METHOD, STATUS, APPLY, RESET) ── */}
+      <Box
+        sx={{
+          mb: 2,
+          p: 1.5,
+          borderRadius: "14px",
+          bgcolor: "#FFFFFF",
+          border: "1px solid #E5E7EB",
+          boxShadow: "0 2px 8px rgba(0,0,0,0.03)",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          flexWrap: "wrap",
+          gap: 1.5,
+        }}
+      >
+        {/* Left Filter Buttons Group */}
+        <Stack direction="row" alignItems="center" spacing={1} sx={{ flexWrap: "wrap", gap: 0.8 }}>
+          {/* 1. Transaction ID ⌄ */}
+          <Button
+            size="small"
+            variant="outlined"
+            onClick={(e) => setTidAnchorEl(e.currentTarget)}
+            endIcon={<ArrowDropDownIcon sx={{ fontSize: 16 }} />}
+            sx={{
+              borderRadius: "20px",
+              height: 36,
+              px: 1.8,
+              fontSize: "12px",
+              fontWeight: 700,
+              textTransform: "none",
+              color: tidFilter ? brandPrimary : "#374151",
+              borderColor: tidFilter ? brandPrimary : "#D1D5DB",
+              bgcolor: tidFilter ? `${brandPrimary}10` : "#FFFFFF",
+            }}
+          >
+            {tidFilter ? `TID: ${tidFilter.slice(0, 12)}${tidFilter.length > 12 ? "..." : ""}` : "Transaction ID"}
+          </Button>
+
+          {/* 2. Mobile Number ⌄ */}
+          <Button
+            size="small"
+            variant="outlined"
+            onClick={(e) => setMobileAnchorEl(e.currentTarget)}
+            endIcon={<ArrowDropDownIcon sx={{ fontSize: 16 }} />}
+            sx={{
+              borderRadius: "20px",
+              height: 36,
+              px: 1.8,
+              fontSize: "12px",
+              fontWeight: 700,
+              textTransform: "none",
+              color: mobileFilter ? brandPrimary : "#374151",
+              borderColor: mobileFilter ? brandPrimary : "#D1D5DB",
+              bgcolor: mobileFilter ? `${brandPrimary}10` : "#FFFFFF",
+            }}
+          >
+            {mobileFilter ? `Mobile: ${mobileFilter}` : "Mobile Number"}
+          </Button>
+
+          {/* 3. Gateway ⌄ */}
+          <Button
+            size="small"
+            variant="outlined"
+            onClick={(e) => setGatewayAnchorEl(e.currentTarget)}
+            endIcon={<ArrowDropDownIcon sx={{ fontSize: 16 }} />}
+            sx={{
+              borderRadius: "20px",
+              height: 36,
+              px: 1.8,
+              fontSize: "12px",
+              fontWeight: 700,
+              textTransform: "none",
+              color: gatewayFilter !== "ALL" ? brandPrimary : "#374151",
+              borderColor: gatewayFilter !== "ALL" ? brandPrimary : "#D1D5DB",
+              bgcolor: gatewayFilter !== "ALL" ? `${brandPrimary}10` : "#FFFFFF",
+            }}
+          >
+            {gatewayFilter !== "ALL" ? `Gateway: ${gatewayFilter}` : "Gateway"}
+          </Button>
+
+          {/* 4. Method ⌄ */}
+          <Button
+            size="small"
+            variant="outlined"
+            onClick={(e) => setMethodAnchorEl(e.currentTarget)}
+            endIcon={<ArrowDropDownIcon sx={{ fontSize: 16 }} />}
+            sx={{
+              borderRadius: "20px",
+              height: 36,
+              px: 1.8,
+              fontSize: "12px",
+              fontWeight: 700,
+              textTransform: "none",
+              color: paymentModeFilter !== "ALL" ? brandPrimary : "#374151",
+              borderColor: paymentModeFilter !== "ALL" ? brandPrimary : "#D1D5DB",
+              bgcolor: paymentModeFilter !== "ALL" ? `${brandPrimary}10` : "#FFFFFF",
+            }}
+          >
+            {paymentModeFilter !== "ALL" ? `Method: ${methodOptions.find((m) => m.value === paymentModeFilter)?.label || paymentModeFilter}` : "Method"}
+          </Button>
+
+          {/* 5. Status ⌄ */}
+          <Button
+            size="small"
+            variant="outlined"
+            onClick={(e) => setStatusAnchorEl(e.currentTarget)}
+            endIcon={<ArrowDropDownIcon sx={{ fontSize: 16 }} />}
+            sx={{
+              borderRadius: "20px",
+              height: 36,
+              px: 1.8,
+              fontSize: "12px",
+              fontWeight: 700,
+              textTransform: "none",
+              color: statusFilter !== "ALL" ? brandPrimary : "#374151",
+              borderColor: statusFilter !== "ALL" ? brandPrimary : "#D1D5DB",
+              bgcolor: statusFilter !== "ALL" ? `${brandPrimary}10` : "#FFFFFF",
+            }}
+          >
+            {statusFilter !== "ALL" ? `Status: ${statusFilter}` : "Status"}
+          </Button>
+
+          {/* 6. Reset */}
+          <Button
+            size="small"
+            variant="outlined"
+            onClick={handleResetFilters}
+            sx={{
+              borderRadius: "20px",
+              height: 36,
+              px: 2,
+              fontSize: "12.5px",
+              fontWeight: 700,
+              textTransform: "none",
+              color: "#4B5563",
+              borderColor: "#D1D5DB",
+            }}
+          >
+            Reset
+          </Button>
+        </Stack>
+
+        {/* Right Toast Pill Notification (Matching screenshot) */}
+        {toastOpen && (
+          <Box
+            sx={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 1,
+              bgcolor: "#ECFDF5",
+              border: "1px solid #10B981",
+              color: "#065F46",
+              borderRadius: "20px",
+              px: 2,
+              py: 0.7,
+              boxShadow: "0 2px 8px rgba(16, 185, 129, 0.15)",
+              animation: "fadeIn 0.2s ease-in-out",
+            }}
+          >
+            <CheckCircleIcon sx={{ fontSize: 18, color: "#10B981" }} />
+            <Typography sx={{ fontSize: "12.5px", fontWeight: 700 }}>
+              {toastMessage}
+            </Typography>
+            <IconButton size="small" onClick={() => setToastOpen(false)} sx={{ p: 0.2, ml: 0.5, color: "#065F46" }}>
+              <CloseIcon sx={{ fontSize: 14 }} />
+            </IconButton>
+          </Box>
+        )}
+      </Box>
+
+      {/* ── 4. MASTER ACTIONS TOOLBAR (SEARCH, DENSITY, EXPORT, REFRESH) ── */}
       <Paper
         elevation={0}
         sx={{
@@ -885,19 +1468,29 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
             size="small"
             placeholder="Search TID, Order ID, Mobile, Customer..."
             value={globalSearch}
-            onChange={(e) => setGlobalSearch(e.target.value)}
+            onChange={(e) => {
+              setGlobalSearch(e.target.value);
+              setPage(0);
+            }}
             onKeyDown={(e) => {
               if (e.key === "Enter") handleApplyFilters();
             }}
             InputProps={{
               startAdornment: (
                 <InputAdornment position="start">
-                  <SearchIcon sx={{ color: "#059669", fontSize: 18 }} />
+                  <SearchIcon sx={{ color: brandPrimary, fontSize: 18 }} />
                 </InputAdornment>
               ),
               endAdornment: globalSearch ? (
                 <InputAdornment position="end">
-                  <IconButton size="small" onClick={() => setGlobalSearch("")}>
+                  <IconButton
+                    size="small"
+                    onClick={() => {
+                      setGlobalSearch("");
+                      setPage(0);
+                      executeReportFetch(0, rowsPerPage, { search: "" });
+                    }}
+                  >
                     <ClearIcon sx={{ fontSize: 16 }} />
                   </IconButton>
                 </InputAdornment>
@@ -1067,6 +1660,10 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
         <Divider sx={{ my: 0.5 }} />
         {[
           { id: "tid", label: "TID" },
+          ...(isAdmin ? [
+            { id: "reference_id", label: "ReferenceID" },
+            { id: "retailer", label: "Retailer" },
+          ] : []),
           { id: "amount", label: "Amount (₹)" },
           { id: "charges", label: "Charges (₹)" },
           { id: "gst", label: "GST (₹)" },
@@ -1074,6 +1671,9 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
           { id: "wallet_credit", label: "Wallet Credit (₹)" },
           { id: "customer_mobile", label: "MobileNo" },
           { id: "gateway", label: "Gateway" },
+          ...(isAdmin ? [
+            { id: "vendor", label: "Vendor" },
+          ] : []),
           { id: "method", label: "Method" },
           { id: "status", label: "Status" },
           { id: "date_time", label: "Date & Time" },
@@ -1127,14 +1727,66 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
                 <TableRow sx={{ bgcolor: "#F9FAFB", borderBottom: "1px solid #E5E7EB" }}>
                   {/* 1. TID */}
                   {!hiddenColumns.has("tid") && (
-                    <TableCell sx={{ color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, pl: 2, whiteSpace: "nowrap" }}>
-                      TID
+                    <TableCell
+                      onClick={() => handleSort("tid")}
+                      sx={{ color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, pl: 2, whiteSpace: "nowrap", cursor: "pointer" }}
+                    >
+                      <TableSortLabel
+                        active={sortBy === "tid"}
+                        direction={sortBy === "tid" ? sortDir : "desc"}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleSort("tid");
+                        }}
+                        sx={{
+                          "&.MuiTableSortLabel-root": { color: "#059669", fontWeight: 800 },
+                          "&.MuiTableSortLabel-root:hover": { color: "#047857" },
+                          "&.Mui-active": { color: "#059669" },
+                          "& .MuiTableSortLabel-icon": { color: "#059669 !important" },
+                        }}
+                      >
+                        TID
+                      </TableSortLabel>
+                    </TableCell>
+                  )}
+                  {/* ReferenceID (Admin Only) */}
+                  {isAdmin && !hiddenColumns.has("reference_id") && (
+                    <TableCell
+                      sx={{ color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, whiteSpace: "nowrap" }}
+                    >
+                      REFERENCEID
+                    </TableCell>
+                  )}
+                  {/* Retailer (Admin Only) */}
+                  {isAdmin && !hiddenColumns.has("retailer") && (
+                    <TableCell
+                      sx={{ color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, whiteSpace: "nowrap" }}
+                    >
+                      RETAILER
                     </TableCell>
                   )}
                   {/* 2. Amount (₹) */}
                   {!hiddenColumns.has("amount") && (
-                    <TableCell sx={{ color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, textAlign: "right", whiteSpace: "nowrap" }}>
-                      AMOUNT (₹)
+                    <TableCell
+                      onClick={() => handleSort("txn_amount")}
+                      sx={{ color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, textAlign: "right", whiteSpace: "nowrap", cursor: "pointer" }}
+                    >
+                      <TableSortLabel
+                        active={sortBy === "txn_amount"}
+                        direction={sortBy === "txn_amount" ? sortDir : "desc"}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleSort("txn_amount");
+                        }}
+                        sx={{
+                          "&.MuiTableSortLabel-root": { color: "#059669", fontWeight: 800 },
+                          "&.MuiTableSortLabel-root:hover": { color: "#047857" },
+                          "&.Mui-active": { color: "#059669" },
+                          "& .MuiTableSortLabel-icon": { color: "#059669 !important" },
+                        }}
+                      >
+                        AMOUNT (₹)
+                      </TableSortLabel>
                     </TableCell>
                   )}
                   {/* 3. Charges (₹) */}
@@ -1151,14 +1803,50 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
                   )}
                   {/* 5. Total Amount (₹) */}
                   {!hiddenColumns.has("total_amount") && (
-                    <TableCell sx={{ color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, textAlign: "right", whiteSpace: "nowrap" }}>
-                      TOTAL AMOUNT (₹)
+                    <TableCell
+                      onClick={() => handleSort("customer_payable")}
+                      sx={{ color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, textAlign: "right", whiteSpace: "nowrap", cursor: "pointer" }}
+                    >
+                      <TableSortLabel
+                        active={sortBy === "customer_payable"}
+                        direction={sortBy === "customer_payable" ? sortDir : "desc"}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleSort("customer_payable");
+                        }}
+                        sx={{
+                          "&.MuiTableSortLabel-root": { color: "#059669", fontWeight: 800 },
+                          "&.MuiTableSortLabel-root:hover": { color: "#047857" },
+                          "&.Mui-active": { color: "#059669" },
+                          "& .MuiTableSortLabel-icon": { color: "#059669 !important" },
+                        }}
+                      >
+                        TOTAL AMOUNT (₹)
+                      </TableSortLabel>
                     </TableCell>
                   )}
                   {/* 6. Wallet Credit (₹) */}
                   {!hiddenColumns.has("wallet_credit") && (
-                    <TableCell sx={{ color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, textAlign: "right", whiteSpace: "nowrap" }}>
-                      WALLET CREDIT (₹)
+                    <TableCell
+                      onClick={() => handleSort("retailer_credit")}
+                      sx={{ color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, textAlign: "right", whiteSpace: "nowrap", cursor: "pointer" }}
+                    >
+                      <TableSortLabel
+                        active={sortBy === "retailer_credit"}
+                        direction={sortBy === "retailer_credit" ? sortDir : "desc"}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleSort("retailer_credit");
+                        }}
+                        sx={{
+                          "&.MuiTableSortLabel-root": { color: "#059669", fontWeight: 800 },
+                          "&.MuiTableSortLabel-root:hover": { color: "#047857" },
+                          "&.Mui-active": { color: "#059669" },
+                          "& .MuiTableSortLabel-icon": { color: "#059669 !important" },
+                        }}
+                      >
+                        WALLET CREDIT (₹)
+                      </TableSortLabel>
                     </TableCell>
                   )}
                   {/* 7. MobileNo */}
@@ -1173,6 +1861,12 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
                       GATEWAY
                     </TableCell>
                   )}
+                  {/* Vendor (Admin Only) */}
+                  {isAdmin && !hiddenColumns.has("vendor") && (
+                    <TableCell sx={{ color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, whiteSpace: "nowrap" }}>
+                      VENDOR
+                    </TableCell>
+                  )}
                   {/* 9. Method */}
                   {!hiddenColumns.has("method") && (
                     <TableCell sx={{ color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, whiteSpace: "nowrap" }}>
@@ -1181,14 +1875,50 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
                   )}
                   {/* 10. Status */}
                   {!hiddenColumns.has("status") && (
-                    <TableCell sx={{ color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, whiteSpace: "nowrap" }}>
-                      STATUS
+                    <TableCell
+                      onClick={() => handleSort("txn_status")}
+                      sx={{ color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, whiteSpace: "nowrap", cursor: "pointer" }}
+                    >
+                      <TableSortLabel
+                        active={sortBy === "txn_status"}
+                        direction={sortBy === "txn_status" ? sortDir : "desc"}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleSort("txn_status");
+                        }}
+                        sx={{
+                          "&.MuiTableSortLabel-root": { color: "#059669", fontWeight: 800 },
+                          "&.MuiTableSortLabel-root:hover": { color: "#047857" },
+                          "&.Mui-active": { color: "#059669" },
+                          "& .MuiTableSortLabel-icon": { color: "#059669 !important" },
+                        }}
+                      >
+                        STATUS
+                      </TableSortLabel>
                     </TableCell>
                   )}
                   {/* 11. Date & Time */}
                   {!hiddenColumns.has("date_time") && (
-                    <TableCell sx={{ color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, whiteSpace: "nowrap" }}>
-                      DATE &amp; TIME
+                    <TableCell
+                      onClick={() => handleSort("created_at")}
+                      sx={{ color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, whiteSpace: "nowrap", cursor: "pointer" }}
+                    >
+                      <TableSortLabel
+                        active={sortBy === "created_at"}
+                        direction={sortBy === "created_at" ? sortDir : "desc"}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleSort("created_at");
+                        }}
+                        sx={{
+                          "&.MuiTableSortLabel-root": { color: "#059669", fontWeight: 800 },
+                          "&.MuiTableSortLabel-root:hover": { color: "#047857" },
+                          "&.Mui-active": { color: "#059669" },
+                          "& .MuiTableSortLabel-icon": { color: "#059669 !important" },
+                        }}
+                      >
+                        DATE &amp; TIME
+                      </TableSortLabel>
                     </TableCell>
                   )}
                   {/* 12. Action */}
@@ -1201,14 +1931,14 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
                 {isLoading ? (
                   [1, 2, 3, 4, 5].map((n) => (
                     <TableRow key={n}>
-                      <TableCell colSpan={12} sx={{ py: 2.5 }}>
+                      <TableCell colSpan={isAdmin ? 15 : 12} sx={{ py: 2.5 }}>
                         <Skeleton variant="text" height={26} />
                       </TableCell>
                     </TableRow>
                   ))
                 ) : !hasLoaded ? (
                   <TableRow>
-                    <TableCell colSpan={12} align="center" sx={{ py: 8 }}>
+                    <TableCell colSpan={isAdmin ? 15 : 12} align="center" sx={{ py: 8 }}>
                       <AssessmentIcon sx={{ fontSize: 48, color: "#9CA3AF", mb: 1.5 }} />
                       <Typography sx={{ fontWeight: 800, fontSize: "16px", color: "#111827" }}>
                         Ready to Generate PayIn Report
@@ -1228,7 +1958,7 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
                   </TableRow>
                 ) : items.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={12} align="center" sx={{ py: 8 }}>
+                    <TableCell colSpan={isAdmin ? 15 : 12} align="center" sx={{ py: 8 }}>
                       <ReceiptIcon sx={{ fontSize: 44, color: "#9CA3AF", mb: 1 }} />
                       <Typography sx={{ fontWeight: 800, fontSize: "15px", color: "#111827" }}>
                         No PayIn Records Found
@@ -1272,6 +2002,43 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
                                 </IconButton>
                               </Tooltip>
                             </Box>
+                          </TableCell>
+                        )}
+
+                        {/* ReferenceID (Admin Only) */}
+                        {isAdmin && !hiddenColumns.has("reference_id") && (
+                          <TableCell sx={{ fontSize: "12px", fontFamily: "monospace", color: "#111827", whiteSpace: "nowrap" }}>
+                            <Box sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
+                              <span>{row.reference_id || row.merchant_ref_id || row.provider_ref_id || "--"}</span>
+                              {Boolean(row.reference_id || row.merchant_ref_id) && (
+                                <Tooltip title="Copy ReferenceID">
+                                  <IconButton
+                                    size="small"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      copyToClipboard(row.reference_id || row.merchant_ref_id || "", "ReferenceID");
+                                    }}
+                                    sx={{ p: 0.3, opacity: 0.6, "&:hover": { opacity: 1 } }}
+                                  >
+                                    <ContentCopyIcon sx={{ fontSize: 13 }} />
+                                  </IconButton>
+                                </Tooltip>
+                              )}
+                            </Box>
+                          </TableCell>
+                        )}
+
+                        {/* Retailer (Admin Only) */}
+                        {isAdmin && !hiddenColumns.has("retailer") && (
+                          <TableCell sx={{ fontSize: "12px", whiteSpace: "nowrap" }}>
+                            <Typography sx={{ fontSize: "12px", color: "#111827", fontWeight: 600 }}>
+                              {row.retailer_name || "--"}
+                            </Typography>
+                            {row.retailer_id && (
+                              <Typography sx={{ fontSize: "10.5px", color: "#6B7280", fontFamily: "monospace" }}>
+                                {row.retailer_id}
+                              </Typography>
+                            )}
                           </TableCell>
                         )}
 
@@ -1335,10 +2102,28 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
                           </TableCell>
                         )}
 
+                        {/* Vendor (Admin Only) */}
+                        {isAdmin && !hiddenColumns.has("vendor") && (
+                          <TableCell sx={{ fontSize: "12px", fontWeight: 700, whiteSpace: "nowrap" }}>
+                            <Chip
+                              label={row.vendor_name || row.gateway || "G-1"}
+                              size="small"
+                              sx={{
+                                fontWeight: 800,
+                                fontSize: "10.5px",
+                                height: 22,
+                                bgcolor: "rgba(37, 99, 235, 0.08)",
+                                color: "#2563EB",
+                                border: "1px solid rgba(37, 99, 235, 0.25)",
+                              }}
+                            />
+                          </TableCell>
+                        )}
+
                         {/* 9. Method */}
                         {!hiddenColumns.has("method") && (
                           <TableCell sx={{ fontSize: "12px", color: "#374151", fontWeight: 600, whiteSpace: "nowrap" }}>
-                            {row.method || row.payment_mode || "UPI"}
+                            {row.method || row.payment_mode || "Pending Classification"}
                           </TableCell>
                         )}
 
@@ -1395,20 +2180,20 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
           {hasLoaded && items.length > 0 && footerTotals && (
             <Box sx={{ p: 1.5, px: 2, bgcolor: "#F9FAFB", borderTop: "1px solid #E5E7EB", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 1 }}>
               <Typography sx={{ fontSize: "12px", fontWeight: 700, color: "#374151" }}>
-                Filtered Total: <strong style={{ color: "#059669" }}>{footerTotals.total_transactions} Orders</strong>
+                Filtered Total: <strong style={{ color: "#059669" }}>{footerTotals.total_transactions ?? items.length} Orders</strong>
               </Typography>
               <Stack direction="row" spacing={2.5}>
                 <Typography sx={{ fontSize: "12px", color: "#4B5563" }}>
-                  Volume: <strong style={{ color: "#111827" }}>₹{footerTotals.total_amount.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</strong>
+                  Volume: <strong style={{ color: "#111827" }}>₹{Number(footerTotals.total_amount ?? footerTotals.total_txn_amount ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</strong>
                 </Typography>
                 <Typography sx={{ fontSize: "12px", color: "#4B5563" }}>
-                  Total Charges: <strong style={{ color: "#2563EB" }}>₹{footerTotals.total_charges.toFixed(2)}</strong>
+                  Total Charges: <strong style={{ color: "#2563EB" }}>₹{Number(footerTotals.total_charges ?? 0).toFixed(2)}</strong>
                 </Typography>
                 <Typography sx={{ fontSize: "12px", color: "#4B5563" }}>
-                  Total GST: <strong style={{ color: "#2563EB" }}>₹{footerTotals.total_gst.toFixed(2)}</strong>
+                  Total GST: <strong style={{ color: "#2563EB" }}>₹{Number(footerTotals.total_gst ?? footerTotals.total_tax_amount ?? 0).toFixed(2)}</strong>
                 </Typography>
                 <Typography sx={{ fontSize: "12px", color: "#4B5563" }}>
-                  Wallet Credit: <strong style={{ color: "#10B981" }}>+₹{footerTotals.total_retailer_credit.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</strong>
+                  Wallet Credit: <strong style={{ color: "#10B981" }}>+₹{Number(footerTotals.total_retailer_credit ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</strong>
                 </Typography>
               </Stack>
             </Box>
@@ -1506,9 +2291,19 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
                       Customer: <strong>{row.customer_mobile || row.mobile_no || "--"}</strong>
                     </Typography>
                     <Typography sx={{ fontSize: "11px", color: "#4B5563" }}>
-                      Gateway: <strong>{row.gateway || "G-1"}</strong> · {row.method || row.payment_mode || "UPI"}
+                      Gateway: <strong>{row.gateway || "G-1"}</strong> · {row.method || row.payment_mode || "--"}
                     </Typography>
                   </Stack>
+                  {isAdmin && (
+                    <Box sx={{ mt: 1, pt: 1, borderTop: "1px dashed #E5E7EB" }}>
+                      <Typography sx={{ fontSize: "11px", color: "#4B5563" }}>
+                        Retailer: <strong>{row.retailer_name || "--"}</strong> {row.retailer_id ? `(${row.retailer_id})` : ""}
+                      </Typography>
+                      <Typography sx={{ fontSize: "11px", color: "#4B5563" }}>
+                        Ref ID: <strong>{row.reference_id || row.merchant_ref_id || "--"}</strong> · Vendor: <strong>{row.vendor_name || row.gateway || "G-1"}</strong>
+                      </Typography>
+                    </Box>
+                  )}
                   <Box sx={{ mt: 1, textAlign: "right" }}>
                     <Button size="small" onClick={(e) => { e.stopPropagation(); openDetailsBreakdown(row); }} sx={{ fontSize: "11px", textTransform: "none", color: "#059669", fontWeight: 700 }}>
                       View Details →
@@ -1521,264 +2316,7 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
         )}
       </Box>
 
-      {/* ── 6. BOTTOM FILTER TOOLBAR (MATCHING REFERENCE SCREENSHOT) ── */}
-      <Box
-        sx={{
-          mt: 2.5,
-          p: 1.5,
-          borderRadius: "14px",
-          bgcolor: "#FFFFFF",
-          border: "1px solid #E5E7EB",
-          boxShadow: "0 2px 8px rgba(0,0,0,0.03)",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          flexWrap: "wrap",
-          gap: 1.5,
-        }}
-      >
-        {/* Left Filter Buttons Group */}
-        <Stack direction="row" alignItems="center" spacing={1} sx={{ flexWrap: "wrap" }}>
-          {/* 1. Date Range ⌄ */}
-          <Button
-            size="small"
-            variant="outlined"
-            onClick={(e) => setDateRangeAnchorEl(e.currentTarget)}
-            startIcon={<CalendarMonthIcon sx={{ fontSize: 16, color: "#059669" }} />}
-            endIcon={<ArrowDropDownIcon sx={{ fontSize: 16 }} />}
-            sx={{
-              borderRadius: "20px",
-              height: 36,
-              px: 1.8,
-              fontSize: "12px",
-              fontWeight: 700,
-              textTransform: "none",
-              color: "#374151",
-              borderColor: activePreset !== "TODAY" ? "#059669" : "#D1D5DB",
-              bgcolor: activePreset !== "TODAY" ? "rgba(5, 150, 105, 0.05)" : "#FFFFFF",
-            }}
-          >
-            {activePreset === "TODAY"
-              ? "Date Range"
-              : activePreset === "CUSTOM"
-              ? `${fromDate || "Start"} - ${toDate || "End"}`
-              : activePreset}
-          </Button>
-
-          {/* 2. Transaction ID ⌄ */}
-          <Button
-            size="small"
-            variant="outlined"
-            onClick={(e) => setTidAnchorEl(e.currentTarget)}
-            endIcon={<ArrowDropDownIcon sx={{ fontSize: 16 }} />}
-            sx={{
-              borderRadius: "20px",
-              height: 36,
-              px: 1.8,
-              fontSize: "12px",
-              fontWeight: 700,
-              textTransform: "none",
-              color: tidFilter ? "#059669" : "#374151",
-              borderColor: tidFilter ? "#059669" : "#D1D5DB",
-              bgcolor: tidFilter ? "rgba(5, 150, 105, 0.05)" : "#FFFFFF",
-            }}
-          >
-            {tidFilter ? `TID: ${tidFilter.slice(0, 12)}...` : "Transaction ID"}
-          </Button>
-
-          {/* 3. Mobile Number ⌄ */}
-          <Button
-            size="small"
-            variant="outlined"
-            onClick={(e) => setMobileAnchorEl(e.currentTarget)}
-            endIcon={<ArrowDropDownIcon sx={{ fontSize: 16 }} />}
-            sx={{
-              borderRadius: "20px",
-              height: 36,
-              px: 1.8,
-              fontSize: "12px",
-              fontWeight: 700,
-              textTransform: "none",
-              color: mobileFilter ? "#059669" : "#374151",
-              borderColor: mobileFilter ? "#059669" : "#D1D5DB",
-              bgcolor: mobileFilter ? "rgba(5, 150, 105, 0.05)" : "#FFFFFF",
-            }}
-          >
-            {mobileFilter ? `Mobile: ${mobileFilter}` : "Mobile Number"}
-          </Button>
-
-          {/* 4. Gateway ⌄ */}
-          <Button
-            size="small"
-            variant="outlined"
-            onClick={(e) => setGatewayAnchorEl(e.currentTarget)}
-            endIcon={<ArrowDropDownIcon sx={{ fontSize: 16 }} />}
-            sx={{
-              borderRadius: "20px",
-              height: 36,
-              px: 1.8,
-              fontSize: "12px",
-              fontWeight: 700,
-              textTransform: "none",
-              color: gatewayFilter !== "ALL" ? "#059669" : "#374151",
-              borderColor: gatewayFilter !== "ALL" ? "#059669" : "#D1D5DB",
-              bgcolor: gatewayFilter !== "ALL" ? "rgba(5, 150, 105, 0.05)" : "#FFFFFF",
-            }}
-          >
-            {gatewayFilter !== "ALL" ? `Gateway: ${gatewayFilter}` : "Gateway"}
-          </Button>
-
-          {/* 5. Method ⌄ */}
-          <Button
-            size="small"
-            variant="outlined"
-            onClick={(e) => setMethodAnchorEl(e.currentTarget)}
-            endIcon={<ArrowDropDownIcon sx={{ fontSize: 16 }} />}
-            sx={{
-              borderRadius: "20px",
-              height: 36,
-              px: 1.8,
-              fontSize: "12px",
-              fontWeight: 700,
-              textTransform: "none",
-              color: paymentModeFilter !== "ALL" ? "#059669" : "#374151",
-              borderColor: paymentModeFilter !== "ALL" ? "#059669" : "#D1D5DB",
-              bgcolor: paymentModeFilter !== "ALL" ? "rgba(5, 150, 105, 0.05)" : "#FFFFFF",
-            }}
-          >
-            {paymentModeFilter !== "ALL" ? `Method: ${paymentModeFilter}` : "Method"}
-          </Button>
-
-          {/* 6. Status ⌄ */}
-          <Button
-            size="small"
-            variant="outlined"
-            onClick={(e) => setStatusAnchorEl(e.currentTarget)}
-            endIcon={<ArrowDropDownIcon sx={{ fontSize: 16 }} />}
-            sx={{
-              borderRadius: "20px",
-              height: 36,
-              px: 1.8,
-              fontSize: "12px",
-              fontWeight: 700,
-              textTransform: "none",
-              color: statusFilter !== "ALL" ? "#059669" : "#374151",
-              borderColor: statusFilter !== "ALL" ? "#059669" : "#D1D5DB",
-              bgcolor: statusFilter !== "ALL" ? "rgba(5, 150, 105, 0.05)" : "#FFFFFF",
-            }}
-          >
-            {statusFilter !== "ALL" ? `Status: ${statusFilter}` : "Status"}
-          </Button>
-
-          {/* 7. Apply */}
-          <Button
-            size="small"
-            variant="contained"
-            onClick={handleApplyFilters}
-            disabled={isLoading}
-            sx={{
-              borderRadius: "20px",
-              height: 36,
-              px: 2.5,
-              fontSize: "12.5px",
-              fontWeight: 800,
-              textTransform: "none",
-              bgcolor: "#059669",
-              color: "#FFFFFF",
-              "&:hover": { bgcolor: "#047857" },
-            }}
-          >
-            Apply
-          </Button>
-
-          {/* 8. Reset */}
-          <Button
-            size="small"
-            variant="outlined"
-            onClick={handleResetFilters}
-            sx={{
-              borderRadius: "20px",
-              height: 36,
-              px: 2,
-              fontSize: "12.5px",
-              fontWeight: 700,
-              textTransform: "none",
-              color: "#4B5563",
-              borderColor: "#D1D5DB",
-            }}
-          >
-            Reset
-          </Button>
-        </Stack>
-
-        {/* Right Toast Pill Notification (Matching screenshot) */}
-        {toastOpen && (
-          <Box
-            sx={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 1,
-              bgcolor: "#ECFDF5",
-              border: "1px solid #10B981",
-              color: "#065F46",
-              borderRadius: "20px",
-              px: 2,
-              py: 0.7,
-              boxShadow: "0 2px 8px rgba(16, 185, 129, 0.15)",
-              animation: "fadeIn 0.2s ease-in-out",
-            }}
-          >
-            <CheckCircleIcon sx={{ fontSize: 18, color: "#10B981" }} />
-            <Typography sx={{ fontSize: "12.5px", fontWeight: 700 }}>
-              {toastMessage}
-            </Typography>
-            <IconButton size="small" onClick={() => setToastOpen(false)} sx={{ p: 0.2, ml: 0.5, color: "#065F46" }}>
-              <CloseIcon sx={{ fontSize: 14 }} />
-            </IconButton>
-          </Box>
-        )}
-      </Box>
-
-      {/* ── 7. POPUP MENUS FOR BOTTOM FILTER BUTTONS ── */}
-
-      {/* Date Range Menu */}
-      <Menu
-        anchorEl={dateRangeAnchorEl}
-        open={Boolean(dateRangeAnchorEl)}
-        onClose={() => setDateRangeAnchorEl(null)}
-        slotProps={{ paper: { sx: { borderRadius: "12px", width: 180, p: 0.5 } } }}
-      >
-        {[
-          { key: "TODAY", label: "Today" },
-          { key: "YESTERDAY", label: "Yesterday" },
-          { key: "7D", label: "Last 7 Days" },
-          { key: "30D", label: "Last 30 Days" },
-          { key: "60D", label: "Last 60 Days" },
-          { key: "90D", label: "Last 90 Days" },
-          { key: "ALL", label: "All Time" },
-        ].map((p) => (
-          <MenuItem
-            key={p.key}
-            onClick={() => {
-              handleDatePreset(p.key);
-              setDateRangeAnchorEl(null);
-            }}
-            sx={{ fontSize: "12px", fontWeight: activePreset === p.key ? 800 : 500 }}
-          >
-            {p.label}
-          </MenuItem>
-        ))}
-        <Divider sx={{ my: 0.5 }} />
-        <MenuItem
-          onClick={() => {
-            setDateRangeAnchorEl(null);
-            setCustomDateOpen(true);
-          }}
-          sx={{ fontSize: "12px", fontWeight: activePreset === "CUSTOM" ? 800 : 600, color: "#059669" }}
-        >
-          Custom Date Range...
-        </MenuItem>
-      </Menu>
+      {/* ── 6. POPUP MENUS FOR FILTER BUTTONS ── */}
 
       {/* Transaction ID Popover */}
       <Popover
@@ -1788,7 +2326,7 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
         anchorOrigin={{ vertical: "bottom", horizontal: "left" }}
         slotProps={{ paper: { sx: { borderRadius: "12px", width: 280, p: 2, boxShadow: "0 8px 24px rgba(0,0,0,0.12)" } } }}
       >
-        <Typography sx={{ fontSize: "12px", fontWeight: 800, color: "#059669", mb: 1, textTransform: "uppercase" }}>
+        <Typography sx={{ fontSize: "12px", fontWeight: 800, color: brandPrimary, mb: 1, textTransform: "uppercase" }}>
           Filter by Transaction ID
         </Typography>
         <TextField
@@ -1797,6 +2335,13 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
           placeholder="e.g. BPAY2011261..."
           value={tidFilter}
           onChange={(e) => setTidFilter(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              setTidAnchorEl(null);
+              setPage(0);
+              executeReportFetch(0, rowsPerPage, { tid: tidFilter });
+            }
+          }}
           sx={{ mb: 1.5, "& input": { fontSize: "12px", fontFamily: "monospace" } }}
         />
         <Stack direction="row" spacing={1}>
@@ -1804,10 +2349,14 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
             fullWidth
             size="small"
             variant="contained"
-            onClick={() => setTidAnchorEl(null)}
-            sx={{ bgcolor: "#059669", color: "#FFFFFF", fontWeight: 700, textTransform: "none" }}
+            onClick={() => {
+              setTidAnchorEl(null);
+              setPage(0);
+              executeReportFetch(0, rowsPerPage, { tid: tidFilter });
+            }}
+            sx={{ bgcolor: brandPrimary, color: "#FFFFFF", fontWeight: 700, textTransform: "none", "&:hover": { bgcolor: brandSecondary } }}
           >
-            Set Filter
+            Apply Filter
           </Button>
           <Button
             fullWidth
@@ -1816,6 +2365,8 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
             onClick={() => {
               setTidFilter("");
               setTidAnchorEl(null);
+              setPage(0);
+              executeReportFetch(0, rowsPerPage, { tid: "" });
             }}
             sx={{ color: "#6B7280", borderColor: "#D1D5DB", textTransform: "none" }}
           >
@@ -1832,7 +2383,7 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
         anchorOrigin={{ vertical: "bottom", horizontal: "left" }}
         slotProps={{ paper: { sx: { borderRadius: "12px", width: 280, p: 2, boxShadow: "0 8px 24px rgba(0,0,0,0.12)" } } }}
       >
-        <Typography sx={{ fontSize: "12px", fontWeight: 800, color: "#059669", mb: 1, textTransform: "uppercase" }}>
+        <Typography sx={{ fontSize: "12px", fontWeight: 800, color: brandPrimary, mb: 1, textTransform: "uppercase" }}>
           Filter by Customer Mobile
         </Typography>
         <TextField
@@ -1841,6 +2392,13 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
           placeholder="e.g. 9845678901"
           value={mobileFilter}
           onChange={(e) => setMobileFilter(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              setMobileAnchorEl(null);
+              setPage(0);
+              executeReportFetch(0, rowsPerPage, { mobile: mobileFilter });
+            }
+          }}
           sx={{ mb: 1.5, "& input": { fontSize: "12px", fontFamily: "monospace" } }}
         />
         <Stack direction="row" spacing={1}>
@@ -1848,10 +2406,14 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
             fullWidth
             size="small"
             variant="contained"
-            onClick={() => setMobileAnchorEl(null)}
-            sx={{ bgcolor: "#059669", color: "#FFFFFF", fontWeight: 700, textTransform: "none" }}
+            onClick={() => {
+              setMobileAnchorEl(null);
+              setPage(0);
+              executeReportFetch(0, rowsPerPage, { mobile: mobileFilter });
+            }}
+            sx={{ bgcolor: brandPrimary, color: "#FFFFFF", fontWeight: 700, textTransform: "none", "&:hover": { bgcolor: brandSecondary } }}
           >
-            Set Filter
+            Apply Filter
           </Button>
           <Button
             fullWidth
@@ -1860,6 +2422,8 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
             onClick={() => {
               setMobileFilter("");
               setMobileAnchorEl(null);
+              setPage(0);
+              executeReportFetch(0, rowsPerPage, { mobile: "" });
             }}
             sx={{ color: "#6B7280", borderColor: "#D1D5DB", textTransform: "none" }}
           >
@@ -1873,17 +2437,33 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
         anchorEl={gatewayAnchorEl}
         open={Boolean(gatewayAnchorEl)}
         onClose={() => setGatewayAnchorEl(null)}
-        slotProps={{ paper: { sx: { borderRadius: "12px", width: 170, p: 0.5 } } }}
+        slotProps={{ paper: { sx: { borderRadius: "12px", width: 185, p: 0.5 } } }}
       >
-        <MenuItem onClick={() => { setGatewayFilter("ALL"); setGatewayAnchorEl(null); }} sx={{ fontSize: "12px", fontWeight: gatewayFilter === "ALL" ? 800 : 500 }}>
+        <MenuItem
+          onClick={() => {
+            setGatewayFilter("ALL");
+            setGatewayAnchorEl(null);
+            setPage(0);
+            executeReportFetch(0, rowsPerPage, { gateway: "ALL" });
+          }}
+          sx={{ fontSize: "12px", fontWeight: gatewayFilter === "ALL" ? 800 : 500 }}
+        >
           All Gateways
         </MenuItem>
-        <MenuItem onClick={() => { setGatewayFilter("G-1"); setGatewayAnchorEl(null); }} sx={{ fontSize: "12px", fontWeight: gatewayFilter === "G-1" ? 800 : 500 }}>
-          Gateway G-1
-        </MenuItem>
-        <MenuItem onClick={() => { setGatewayFilter("G-2"); setGatewayAnchorEl(null); }} sx={{ fontSize: "12px", fontWeight: gatewayFilter === "G-2" ? 800 : 500 }}>
-          Gateway G-2
-        </MenuItem>
+        {gatewayOptions.map((gw) => (
+          <MenuItem
+            key={gw.value}
+            onClick={() => {
+              setGatewayFilter(gw.value);
+              setGatewayAnchorEl(null);
+              setPage(0);
+              executeReportFetch(0, rowsPerPage, { gateway: gw.value });
+            }}
+            sx={{ fontSize: "12px", fontWeight: gatewayFilter === gw.value ? 800 : 500 }}
+          >
+            {gw.label}
+          </MenuItem>
+        ))}
       </Menu>
 
       {/* Method Menu */}
@@ -1891,18 +2471,31 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
         anchorEl={methodAnchorEl}
         open={Boolean(methodAnchorEl)}
         onClose={() => setMethodAnchorEl(null)}
-        slotProps={{ paper: { sx: { borderRadius: "12px", width: 190, p: 0.5 } } }}
+        slotProps={{ paper: { sx: { borderRadius: "12px", width: 200, p: 0.5, maxHeight: 320 } } }}
       >
-        {["ALL", "UPI", "QR", "NETBANKING", "CARD", "POS"].map((m) => (
+        <MenuItem
+          onClick={() => {
+            setPaymentModeFilter("ALL");
+            setMethodAnchorEl(null);
+            setPage(0);
+            executeReportFetch(0, rowsPerPage, { paymentMode: "ALL" });
+          }}
+          sx={{ fontSize: "12px", fontWeight: paymentModeFilter === "ALL" ? 800 : 500 }}
+        >
+          All Methods
+        </MenuItem>
+        {methodOptions.map((m) => (
           <MenuItem
-            key={m}
+            key={m.value}
             onClick={() => {
-              setPaymentModeFilter(m);
+              setPaymentModeFilter(m.value);
               setMethodAnchorEl(null);
+              setPage(0);
+              executeReportFetch(0, rowsPerPage, { paymentMode: m.value });
             }}
-            sx={{ fontSize: "12px", fontWeight: paymentModeFilter === m ? 800 : 500 }}
+            sx={{ fontSize: "12px", fontWeight: paymentModeFilter === m.value ? 800 : 500 }}
           >
-            {m === "ALL" ? "All Methods" : m === "NETBANKING" ? "Net Banking" : m === "CARD" ? "Debit / Credit Card" : m}
+            {m.label}
           </MenuItem>
         ))}
       </Menu>
@@ -1926,6 +2519,8 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
             onClick={() => {
               setStatusFilter(s.key);
               setStatusAnchorEl(null);
+              setPage(0);
+              executeReportFetch(0, rowsPerPage, { status: s.key });
             }}
             sx={{ fontSize: "12px", fontWeight: statusFilter === s.key ? 800 : 500 }}
           >
@@ -1949,6 +2544,7 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
             InputLabelProps={{ shrink: true }}
             value={customFrom}
             onChange={(e) => setCustomFrom(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter") handleApplyCustomDates(); }}
           />
           <TextField
             label="To Date"
@@ -1957,24 +2553,20 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
             InputLabelProps={{ shrink: true }}
             value={customTo}
             onChange={(e) => setCustomTo(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter") handleApplyCustomDates(); }}
           />
         </DialogContent>
         <DialogActions sx={{ p: 2, pt: 0 }}>
           <Button onClick={() => setCustomDateOpen(false)} sx={{ textTransform: "none" }}>Cancel</Button>
           <Button
             variant="contained"
-            onClick={() => {
-              if (customFrom) setFromDate(customFrom);
-              if (customTo) setToDate(customTo);
-              setActivePreset("CUSTOM");
-              setCustomDateOpen(false);
-              setPage(0);
-            }}
+            onClick={handleApplyCustomDates}
             sx={{
-              bgcolor: "#059669",
+              bgcolor: brandPrimary,
               color: "#FFFFFF",
               textTransform: "none",
               fontWeight: 800,
+              "&:hover": { bgcolor: brandSecondary },
             }}
           >
             Apply Range
@@ -2429,7 +3021,7 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
                 <Box>
                   <Typography sx={{ fontSize: "10.5px", color: "#6B7280" }}>Method</Typography>
                   <Typography sx={{ fontSize: "12px", fontWeight: 800, color: "#111827" }}>
-                    {selectedTxn.method || selectedTxn.payment_mode || "UPI"}
+                    {selectedTxn.method || selectedTxn.payment_mode || "--"}
                   </Typography>
                 </Box>
               </Box>
@@ -2498,7 +3090,7 @@ function generateReceiptPrintHtml(item: PayinReportItem, brand: any) {
   const retName = item.retailer_name || "Retailer Partner";
   const custMob = item.customer_mobile || item.mobile_no || "--";
   const gw = item.gateway || "G-1";
-  const method = item.method || item.payment_mode || "UPI";
+  const method = item.method || item.payment_mode || "--";
 
   return `<!DOCTYPE html>
 <html>

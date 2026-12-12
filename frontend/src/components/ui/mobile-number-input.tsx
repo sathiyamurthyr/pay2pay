@@ -4,56 +4,17 @@ import React, { useState, useEffect, useRef, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { CheckCircle2, AlertCircle, AlertTriangle, Loader2, Phone } from "lucide-react";
 import { normalizePhoneNumber } from "@/lib/utils";
+import { notificationSoundService } from "@/services/notification-sound-service";
 
 // ─────────────────────────────────────────────────────────────────────────────
-// AUDIO & HAPTICS SYNTHESIZER
+// AUDIO & HAPTICS (Delegated to centralized NotificationSoundService)
 // ─────────────────────────────────────────────────────────────────────────────
 
 const playTone = (type: "SUCCESS" | "WARNING" | "ERROR" | "CLICK") => {
   if (typeof window === "undefined") return;
-  try {
-    const Ctx = window.AudioContext || (window as any).webkitAudioContext;
-    if (!Ctx) return;
-    const ctx = new Ctx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    const now = ctx.currentTime;
-
-    if (type === "SUCCESS") {
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(523.25, now);
-      osc.frequency.exponentialRampToValueAtTime(783.99, now + 0.15);
-      gain.gain.setValueAtTime(0.08, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
-      osc.start(now);
-      osc.stop(now + 0.22);
-    } else if (type === "WARNING") {
-      osc.type = "sawtooth";
-      osc.frequency.setValueAtTime(330, now);
-      osc.frequency.setValueAtTime(261.63, now + 0.08);
-      gain.gain.setValueAtTime(0.07, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
-      osc.start(now);
-      osc.stop(now + 0.18);
-    } else if (type === "ERROR") {
-      osc.type = "sawtooth";
-      osc.frequency.setValueAtTime(220, now);
-      osc.frequency.setValueAtTime(140, now + 0.1);
-      gain.gain.setValueAtTime(0.1, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
-      osc.start(now);
-      osc.stop(now + 0.25);
-    } else {
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(600, now);
-      gain.gain.setValueAtTime(0.03, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.04);
-      osc.start(now);
-      osc.stop(now + 0.04);
-    }
-  } catch (e) {}
+  if (type === "SUCCESS") notificationSoundService.playSuccess("mobile-input-success");
+  else if (type === "WARNING") notificationSoundService.playWarning("mobile-input-warning");
+  else if (type === "ERROR") notificationSoundService.playError("mobile-input-error");
 };
 
 const triggerVibration = (ms: number = 20) => {

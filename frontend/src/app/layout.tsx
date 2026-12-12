@@ -1,8 +1,8 @@
 import { headers } from "next/headers";
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
-import "./(dashboard)/retailer/payin/payin.css";
 import Providers from "./providers";
+import { resolveBrandingByHost } from "@/lib/company-branding";
 
 export async function generateMetadata(): Promise<Metadata> {
   try {
@@ -11,6 +11,21 @@ export async function generateMetadata(): Promise<Metadata> {
     const rawHost = headersList.get("host") || "";
     const host = (forwardedHost || rawHost).toLowerCase();
     const port = host.includes(":") ? host.split(":")[1] : "";
+
+    if (host.startsWith("inspel.")) {
+      return {
+        title: {
+          default: "INSPEL TECHNOLOGIES SOLUTIONS | Product Sales & Payment Portal",
+          template: "%s | INSPEL TECHNOLOGIES SOLUTIONS",
+        },
+        description:
+          "Official Vendor Product Catalogue & BankMe Pay-in Demonstration Portal for INSPEL TECHNOLOGIES SOLUTIONS.",
+        icons: {
+          icon: [{ url: "/branding/inspel-favicon.svg", type: "image/svg+xml" }],
+          shortcut: "/branding/inspel-favicon.svg",
+        },
+      };
+    }
 
     if (host.includes("smspay") || port === "4002") {
       return {
@@ -72,7 +87,7 @@ export async function generateMetadata(): Promise<Metadata> {
       },
       manifest: "/site.webmanifest",
     };
-  } catch {}
+  } catch { }
 
   // Fallback default: Pay2Pay
   return {
@@ -101,13 +116,50 @@ export const viewport: Viewport = {
   userScalable: false,
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  let ssrHost = "";
+  try {
+    const headersList = await headers();
+    ssrHost = (headersList.get("x-forwarded-host") || headersList.get("host") || "").trim();
+  } catch { }
+  const ssrBranding = resolveBrandingByHost(ssrHost);
+  const ssrPrimary = ssrBranding?.primary_colour || "";
+  const ssrSecondary = ssrBranding?.secondary_colour || "";
+  const htmlStyle: React.CSSProperties = {
+    overflowX: "hidden",
+    maxWidth: "100vw",
+    ...(ssrPrimary
+      ? ({
+          "--company-primary": ssrPrimary,
+          "--company-accent": ssrPrimary,
+          "--company-button": ssrPrimary,
+          "--company-button-text": "#FFFFFF",
+          "--company-background": ssrBranding?.company_code === "NEAR4YOU" ? "#FAF8F9" : "#F8FAFC",
+          "--company-surface": "#FFFFFF",
+          "--company-text": ssrBranding?.company_code === "NEAR4YOU" ? "#292329" : "#0F172A",
+          "--company-border": ssrBranding?.company_code === "NEAR4YOU" ? "#E8E2E5" : "#E2E8F0",
+        } as React.CSSProperties)
+      : {}),
+    ...(ssrSecondary
+      ? ({
+          "--company-secondary": ssrSecondary,
+        } as React.CSSProperties)
+      : {}),
+  };
+
   return (
-    <html lang="en" className="light" suppressHydrationWarning style={{ overflowX: "hidden", maxWidth: "100vw" }}>
+    <html
+      lang="en"
+      className="light"
+      data-company={ssrBranding?.company_code || ""}
+      data-company-theme={ssrBranding?.company_code || "NEUTRAL"}
+      suppressHydrationWarning
+      style={htmlStyle}
+    >
       <body className="antialiased min-h-screen bg-[#FFFFFF] text-[var(--text-primary,#0F172A)]" suppressHydrationWarning style={{ overflowX: "hidden", maxWidth: "100vw" }}>
         <script
           id="form-input-sanitizer"
@@ -175,7 +227,7 @@ export default function RootLayout({
             `,
           }}
         />
-        <Providers>{children}</Providers>
+        <Providers initialHost={ssrHost}>{children}</Providers>
       </body>
     </html>
   );

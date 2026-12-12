@@ -29,11 +29,15 @@ export interface CustomerData {
   photo_url?: string;
   photo_avatar?: string;
   aadhaar_verified?: boolean;
+  pan_verified?: boolean;
+  verification_method?: "PAN" | "AADHAAR" | string | null;
+  kyc_verification_status?: "VERIFIED" | "PENDING" | "FAILED" | "NOT_VERIFIED" | string;
   aadhaarVerificationStatus?: "VERIFIED" | "PENDING" | "FAILED" | "NOT_VERIFIED";
   aadhaar_verification_status?: string;
   aadhaar_status?: string;
   aadhaarMasked?: string;
   aadhaar_masked?: string;
+  masked_pan?: string;
   full_address?: string;
   beneficiaries?: any[];
 }
@@ -82,12 +86,12 @@ export function useCustomer() {
           c.aadhaar_verified === true ||
           c.aadhaar_verification_status === "VERIFIED" ||
           c.aadhaarVerificationStatus === "VERIFIED" ||
-          c.aadhaar_status === "VERIFIED" ||
-          c.kyc_status === "VERIFIED" ||
-          c.kyc_status === "APPROVED" ||
-          c.kycStatus === "VERIFIED" ||
-          c.kyc_level === "FULL_KYC" ||
-          c.kycLevel === "FULL_KYC"
+          c.aadhaar_status === "VERIFIED"
+        );
+        const isPanVerified = Boolean(
+          c.pan_verified === true ||
+          (String(c.verification_method || "").toUpperCase() === "PAN" &&
+            String(c.kyc_verification_status || "").toUpperCase() === "VERIFIED")
         );
 
         const custData: CustomerData = {
@@ -102,10 +106,10 @@ export function useCustomer() {
           email: c.email || "",
           photo_url: c.photo_url || c.photo_avatar || c.profile_image_url || "",
           photo_avatar: c.photo_url || c.photo_avatar || c.profile_image_url || "",
-          kycStatus: c.kyc_status === "APPROVED" || c.kyc_status === "VERIFIED" ? "VERIFIED" : (c.kyc_status || "VERIFIED"),
-          kyc_status: c.kyc_status || "VERIFIED",
-          kycLevel: c.kyc_level || "FULL_KYC",
-          kyc_level: c.kyc_level || "FULL_KYC",
+          kycStatus: c.kyc_status === "APPROVED" || c.kyc_status === "VERIFIED" ? "VERIFIED" : (c.kyc_status || "PENDING"),
+          kyc_status: c.kyc_status || "PENDING",
+          kycLevel: c.kyc_level || "MINIMUM_KYC",
+          kyc_level: c.kyc_level || "MINIMUM_KYC",
           category: c.customer_category || c.category || "REGULAR",
           dailyLimitRemaining: Number(c.daily_limit_remaining ?? c.daily_remaining ?? 25000),
           monthlyLimitRemaining: Number(c.monthly_limit_remaining ?? c.monthly_remaining ?? 200000),
@@ -115,11 +119,15 @@ export function useCustomer() {
           relationshipManager: c.relationship_manager || c.rm_name || "Account Manager",
           mpin_enabled: c.mpin_enabled !== false,
           aadhaar_verified: isAadhaarVerified,
+          pan_verified: isPanVerified,
+          verification_method: c.verification_method ?? null,
+          kyc_verification_status: c.kyc_verification_status || (isAadhaarVerified || isPanVerified ? "VERIFIED" : "NOT_VERIFIED"),
           aadhaarVerificationStatus: (isAadhaarVerified ? "VERIFIED" : "NOT_VERIFIED") as any,
           aadhaar_verification_status: isAadhaarVerified ? "VERIFIED" : "NOT_VERIFIED",
           aadhaar_status: isAadhaarVerified ? "VERIFIED" : "NOT_VERIFIED",
           aadhaarMasked: c.aadhaar_masked || c.masked_aadhaar || "",
           aadhaar_masked: c.aadhaar_masked || c.masked_aadhaar || "",
+          masked_pan: c.masked_pan || "",
           full_address: c.full_address || "",
           beneficiaries: c.beneficiaries || [],
         };

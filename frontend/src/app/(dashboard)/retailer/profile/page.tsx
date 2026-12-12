@@ -69,8 +69,13 @@ import {
   Landmark,
   Check,
   FileSpreadsheet,
+  Sparkles,
+  BadgeCheck,
 } from "lucide-react";
+import { motion, AnimatePresence } from "framer-motion";
 import { retailerApi } from "@/services/retailer-api";
+import api from "@/lib/api";
+import { useCompanyBranding } from "@/hooks/useCompanyBranding";
 
 export interface KycDocument {
   id: string;
@@ -105,6 +110,8 @@ export interface BankAccountItem {
 interface ProfileResponse {
   personal: {
     retailer_name?: string | null;
+    owner_name?: string | null;
+    store_name?: string | null;
     first_name?: string | null;
     middle_name?: string | null;
     last_name?: string | null;
@@ -247,26 +254,76 @@ interface ProfileResponse {
     last_updated?: string | null;
   };
   company?: {
+    company_ref_id?: number | null;
+    company_code?: string | null;
+    logo_url?: string | null;
     company_name?: string | null;
+    company_legal_name?: string | null;
+    legal_name?: string | null;
     brand_name?: string | null;
+    operating_partner_info?: string | null;
+    corporate_portal_url?: string | null;
+    regulatory_status_badge?: string | null;
+    entity_badge?: string | null;
     cin?: string | null;
+    cin_number?: string | null;
     gstin?: string | null;
+    business_entity_type?: string | null;
+    industry_sector?: string | null;
+    operating_status?: string | null;
     support_email?: string | null;
     support_phone?: string | null;
+    support_helpline?: string | null;
     direct_phone?: string | null;
+    direct_operations_line?: string | null;
     whatsapp_number?: string | null;
     grievance_email?: string | null;
+    grievance_escalation_email?: string | null;
     nodal_officer?: string | null;
+    grievance_officer_name?: string | null;
+    grievance_officer_designation?: string | null;
     support_hours?: string | null;
+    operating_hours?: string | null;
     headquarters?: string | null;
+    registered_office_address?: string | null;
     helpdesk_url?: string | null;
     website_url?: string | null;
+    official_website_url?: string | null;
+    tat_level_1?: string | null;
+    tat_level_2?: string | null;
+    resolution_tat?: string | null;
   } | null;
 }
 
 export default function RetailerProfilePage() {
+  const branding = useCompanyBranding();
+  const isSmsPay = branding?.company_code === "SMSPAY";
+  const isNear4You = branding?.company_code === "NEAR4YOU";
+  const isPay2Pay = branding?.company_code === "PAY2PAY";
+
+  const brandDisplayName = branding?.display_name || branding?.company_name || "";
+  const brandCompanyName = branding?.company_name || branding?.legal_name || "";
+  const brandPrimary =
+    branding?.primary_colour ||
+    (isNear4You ? "#A20A3A" : isPay2Pay ? "#2563EB" : "#0F3B7D");
+  const brandSecondary =
+    branding?.secondary_colour ||
+    (isNear4You ? "#EDC11E" : isPay2Pay ? "#1E40AF" : "#D4AF37");
+  const brandLight = `${brandPrimary}12`;
+  const brandHover = brandSecondary;
+  const brandBorder = `${brandPrimary}40`;
+  const brandLogo = branding?.logo_url || "";
+  const brandMark =
+    branding?.favicon_url ||
+    (isSmsPay
+      ? "/branding/smspay-favicon-32x32.png"
+      : isNear4You
+      ? "/branding/near4you-favicon.png"
+      : "/branding/pay2pay-favicon.png");
+  const defaultWebsiteUrl = branding?.website || "";
   const [activeTab, setActiveTab] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [avatarError, setAvatarError] = useState(false);
   const [saving, setSaving] = useState(false);
   const [profile, setProfile] = useState<ProfileResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -363,13 +420,14 @@ export default function RetailerProfilePage() {
       setEmailModalError(null);
       const res = await retailerApi.verifyEmailUpdateOtp(newEmail.trim().toLowerCase(), emailOtp.trim());
       if (res?.success) {
+        retailerApi.invalidateProfileCache();
         setToast({
           open: true,
           message: res.message || "Email address updated and verified successfully!",
           severity: "success",
         });
         setEmailModalOpen(false);
-        await fetchProfile();
+        await fetchProfile(true);
       } else {
         setEmailModalError(res?.message || "Invalid verification code. Email not updated.");
       }
@@ -477,13 +535,21 @@ export default function RetailerProfilePage() {
     pinForm.new_pin === pinForm.confirm_pin
   );
 
-  const fetchProfile = useCallback(async () => {
+  const fetchProfile = useCallback(async (forceRefresh = false) => {
     try {
       setLoading(true);
       setError(null);
-      const data = await retailerApi.getProfile();
+      const [data, compRes] = await Promise.all([
+        retailerApi.getProfile(forceRefresh),
+        api.get("/api/v1/company-profile/current").catch(() => null),
+      ]);
+      const companyProfileData = compRes?.data?.data || null;
       if (data) {
-        setProfile(data);
+        setAvatarError(false);
+        const mergedProfile = companyProfileData
+          ? { ...data, company: { ...(data.company || {}), ...companyProfileData } }
+          : data;
+        setProfile(mergedProfile);
         setContactForm({
           alternate_mobile: data.contact?.alternate_mobile || "",
           whatsapp_number: data.contact?.whatsapp_number || "",
@@ -514,6 +580,10 @@ export default function RetailerProfilePage() {
     fetchProfile();
   }, [fetchProfile]);
 
+  useEffect(() => {
+    setAvatarError(false);
+  }, [profile?.photo?.photo_url]);
+
   const handleCopy = (text?: string | null, label?: string) => {
     if (!text) return;
     navigator.clipboard.writeText(text);
@@ -525,7 +595,7 @@ export default function RetailerProfilePage() {
       setSaving(true);
       await retailerApi.updateContact(contactForm);
       setToast({ open: true, message: "Contact details updated successfully!", severity: "success" });
-      await fetchProfile();
+      await fetchProfile(true);
     } catch (err: any) {
       setToast({ open: true, message: err?.message || "Unable to update contact details. Please try again.", severity: "error" });
     } finally {
@@ -538,7 +608,7 @@ export default function RetailerProfilePage() {
       setSaving(true);
       await retailerApi.updateAddress(addressForm);
       setToast({ open: true, message: "Registered address updated successfully!", severity: "success" });
-      await fetchProfile();
+      await fetchProfile(true);
     } catch (err: any) {
       setToast({ open: true, message: err?.message || "Unable to update address. Please try again.", severity: "error" });
     } finally {
@@ -548,6 +618,7 @@ export default function RetailerProfilePage() {
 
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
 
     try {
@@ -556,8 +627,22 @@ export default function RetailerProfilePage() {
       fd.append("file", file);
       const res = await retailerApi.uploadProfilePhoto(fd);
       if (res?.photo_url) {
-        setToast({ open: true, message: "Profile photo uploaded and persisted in Backblaze B2 & Database successfully!", severity: "success" });
-        await fetchProfile();
+        retailerApi.invalidateProfileCache();
+        setAvatarError(false);
+        setProfile((prev: any) =>
+          prev
+            ? {
+                ...prev,
+                photo: {
+                  ...(prev.photo || {}),
+                  photo_url: res.photo_url,
+                  has_photo: true,
+                },
+              }
+            : prev
+        );
+        setToast({ open: true, message: "Profile photo updated successfully.", severity: "success" });
+        await fetchProfile(true);
       }
     } catch (err: any) {
       setToast({ open: true, message: err?.message || "Unable to upload photo. Please try again.", severity: "error" });
@@ -645,7 +730,7 @@ export default function RetailerProfilePage() {
         setToast({ open: true, message: res?.message || "Account password updated successfully!", severity: "success" });
         setPwdForm({ current_password: "", new_password: "", confirm_password: "" });
         setSecOtpModalOpen(false);
-        await fetchProfile();
+        await fetchProfile(true);
       } else {
         const res = await retailerApi.changeMpin({
           current_pin: pinForm.current_pin || undefined,
@@ -656,7 +741,7 @@ export default function RetailerProfilePage() {
         setToast({ open: true, message: res?.message || "Transaction MPIN updated successfully!", severity: "success" });
         setPinForm({ current_pin: "", new_pin: "", confirm_pin: "" });
         setSecOtpModalOpen(false);
-        await fetchProfile();
+        await fetchProfile(true);
       }
     } catch (err: any) {
       const msg = err?.response?.data?.detail || err?.response?.data?.message || err?.message || "Invalid WhatsApp OTP code. Changes were NOT saved to the database.";
@@ -682,7 +767,7 @@ export default function RetailerProfilePage() {
   if (loading) {
     return (
       <Box sx={{ minHeight: "75vh", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 2 }}>
-        <CircularProgress size={48} sx={{ color: "#3B82F6" }} />
+        <CircularProgress size={48} sx={{ color: brandPrimary }} />
         <Typography variant="body1" sx={{ color: "#625B60", fontWeight: 600 }}>
           Loading profile...
         </Typography>
@@ -696,75 +781,298 @@ export default function RetailerProfilePage() {
         <Alert severity="error" sx={{ mb: 3, borderRadius: 3 }}>
           {error || "Unable to load profile information."}
         </Alert>
-        <Button variant="contained" onClick={fetchProfile} startIcon={<RefreshCw size={18} />} sx={{ bgcolor: "#2563EB" }}>
+        <Button variant="contained" onClick={() => fetchProfile(true)} startIcon={<RefreshCw size={18} />} sx={{ bgcolor: brandPrimary, "&:hover": { bgcolor: brandHover } }}>
           Retry
         </Button>
       </Box>
     );
   }
 
+  const normalizeAssetUrl = (u?: string | null) => {
+    if (!u || typeof u !== "string") return "";
+    const trimmed = u.trim();
+    if (!trimmed) return "";
+    if (trimmed.startsWith("uploads/")) return `/${trimmed}`;
+    return trimmed;
+  };
+  const resolvedCompanyLogo = normalizeAssetUrl(profile.company?.logo_url) || normalizeAssetUrl(brandLogo) || brandMark;
+  const resolvedCompanyBrand = profile.company?.brand_name || brandDisplayName;
+  const resolvedCompanyLegal = profile.company?.company_legal_name || profile.company?.company_name || brandCompanyName;
+  const resolvedCompanyWebsite = profile.company?.official_website_url || profile.company?.website_url || defaultWebsiteUrl;
+  const siteHostClean = resolvedCompanyWebsite ? resolvedCompanyWebsite.replace(/^https?:\/\//, "").replace(/\/.*$/, "") : "";
+  const defaultSupportEmail = profile.company?.support_email || (siteHostClean ? `support@${siteHostClean}` : "");
+  const defaultGrievanceEmail = profile.company?.grievance_escalation_email || profile.company?.grievance_email || (siteHostClean ? `grievance@${siteHostClean}` : "");
+  const defaultHeadquarters = profile.company?.registered_office_address || profile.company?.headquarters || (resolvedCompanyLegal ? `${resolvedCompanyLegal}, India` : "");
+  const resolvedProfilePhoto = normalizeAssetUrl(profile.photo?.photo_url);
+
   return (
     <Box sx={{ maxWidth: 1400, mx: "auto", pb: 8 }}>
-      {/* ── PAGE HEADER & SUBTITLE ── */}
-      <Box sx={{ mb: 3 }}>
-        <Typography variant="h4" sx={{ fontWeight: 800, color: "#FFFFFF", letterSpacing: "-0.02em" }}>
-          Retailer Profile
-        </Typography>
-        <Typography variant="body2" sx={{ color: "#625B60", mt: 0.5 }}>
-          Manage your registered profile, KYC, bank, security, relationship manager and registered location information.
-        </Typography>
-      </Box>
-
-      {/* ── TAB BAR ── */}
-      <Paper
-        elevation={0}
-        sx={{
-          borderRadius: 3,
-          bgcolor: "#FFFFFF",
-          border: "1px solid rgba(255, 255, 255, 0.1)",
-          mb: 3.5,
-          p: 0.5,
+      {/* ── 1. DOMAIN-BRANDED ENTERPRISE PROFILE HERO ── */}
+      <motion.div
+        initial={{ opacity: 0, y: -16 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+        className="relative mb-6 overflow-hidden rounded-3xl border shadow-xl transition-all duration-300"
+        style={{
+          background: `var(--brand-gradient, linear-gradient(115deg, var(--brand-primary, ${brandPrimary}) 0%, var(--brand-primary, ${brandPrimary}) 60%, var(--brand-secondary, ${brandSecondary}) 100%))`,
+          borderColor: `var(--brand-border, ${brandBorder})`,
+          boxShadow: `0 18px 36px -14px ${brandPrimary}55`,
         }}
       >
-        <Tabs
-          value={activeTab}
-          onChange={(_, val) => setActiveTab(val)}
-          variant="scrollable"
-          scrollButtons="auto"
-          sx={{
-            minHeight: 48,
-            "& .MuiTabs-indicator": {
-              backgroundColor: "#3B82F6",
-              height: 3,
-              borderRadius: "3px 3px 0 0",
-            },
-            "& .MuiTab-root": {
-              minHeight: 48,
-              textTransform: "none",
-              fontWeight: 600,
-              fontSize: "0.9rem",
-              color: "#625B60",
-              px: 2.2,
-              "&.Mui-selected": {
-                color: "#60A5FA",
-                fontWeight: 700,
-              },
-              "&:hover": {
-                color: "#FFFFFF",
-              },
-            },
+        {/* Crisp readability depth overlay */}
+        <div
+          className="absolute inset-0 pointer-events-none"
+          style={{
+            background: "linear-gradient(120deg, rgba(15, 23, 42, 0.28) 0%, rgba(15, 23, 42, 0.16) 55%, rgba(15, 23, 42, 0.32) 100%)",
           }}
+        />
+        <div
+          className="absolute inset-x-0 top-0 h-[2px] pointer-events-none"
+          style={{
+            background: `linear-gradient(90deg, transparent, #FFFFFF88, transparent)`,
+          }}
+        />
+
+        <div className="relative z-10 p-5 sm:p-7 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6">
+          {/* Left: Avatar + Retailer Identity Details */}
+          <div className="flex flex-col sm:flex-row items-start sm:items-center gap-5 w-full lg:w-auto">
+            {/* Animated Profile Avatar */}
+            <div className="relative group shrink-0">
+              <div
+                className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl p-1 shadow-2xl transition-transform duration-300 group-hover:scale-105 bg-white/25 backdrop-blur-sm"
+                style={{
+                  border: "1.5px solid rgba(255, 255, 255, 0.55)",
+                }}
+              >
+                <div
+                  className="w-full h-full rounded-[14px] overflow-hidden flex items-center justify-center relative"
+                  style={{ backgroundColor: "rgba(15, 23, 42, 0.65)" }}
+                >
+                  {resolvedProfilePhoto && !avatarError ? (
+                    <img
+                      src={resolvedProfilePhoto}
+                      alt={profile.personal.owner_name || profile.personal.retailer_name || "Profile"}
+                      className="w-full h-full object-cover"
+                      onError={() => setAvatarError(true)}
+                    />
+                  ) : (
+                    <span className="text-2xl sm:text-3xl font-black text-white tracking-tight">
+                      {profile.personal.owner_name
+                        ? String(profile.personal.owner_name).charAt(0).toUpperCase()
+                        : profile.personal.retailer_name
+                        ? String(profile.personal.retailer_name).charAt(0).toUpperCase()
+                        : "R"}
+                    </span>
+                  )}
+                  {/* Photo Upload Overlay Button on Hover */}
+                  <label
+                    htmlFor="hero-avatar-upload"
+                    className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 flex flex-col items-center justify-center cursor-pointer transition-opacity duration-200"
+                    title="Change Profile Photo"
+                  >
+                    <Camera className="w-6 h-6 text-white drop-shadow-md" />
+                    <span className="text-[10px] font-bold text-white mt-1">Upload</span>
+                  </label>
+                  <input
+                    id="hero-avatar-upload"
+                    type="file"
+                    accept="image/*"
+                    onChange={handlePhotoUpload}
+                    className="hidden"
+                  />
+                </div>
+              </div>
+              {/* Online / Active Terminal Pulse Indicator */}
+              <div
+                className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full border-2 border-white flex items-center justify-center shadow-lg"
+                style={{ backgroundColor: "#16A34A" }}
+                title="Active Retailer Terminal"
+              >
+                <div className="w-2 h-2 rounded-full bg-white animate-pulse" />
+              </div>
+            </div>
+
+            {/* Retailer Name, Store & Badges */}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-xl sm:text-2xl font-black tracking-tight text-white drop-shadow-xs flex items-center gap-2">
+                  <span>{profile.personal.owner_name || profile.personal.retailer_name || "Retailer Partner"}</span>
+                </h1>
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-950/60 text-emerald-200 border border-emerald-400/40 shadow-sm">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Verified Retailer</span>
+                </span>
+                <span
+                  className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-black uppercase tracking-wider shadow-sm bg-slate-950/45 border border-white/25 text-white"
+                >
+                  <span className="w-4 h-4 rounded bg-white p-0.5 flex items-center justify-center shrink-0">
+                    <img
+                      src={resolvedCompanyLogo}
+                      alt={resolvedCompanyBrand}
+                      className="w-full h-full object-contain"
+                      onError={(e) => {
+                        (e.currentTarget as HTMLImageElement).src = brandMark;
+                      }}
+                    />
+                  </span>
+                  <span>{resolvedCompanyBrand} Network</span>
+                </span>
+              </div>
+
+              <p className="text-xs sm:text-sm text-white/90 font-medium">
+                {profile.personal.store_name ? `${profile.personal.store_name} · ` : ""}{profile.personal.store_type || "Retailer Business"} · {profile.personal.business_category || "FinTech & Banking Correspondent"}
+              </p>
+
+              {/* Quick Interactive Meta Chips */}
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {/* Retailer ID Pill with Copy */}
+                <button
+                  type="button"
+                  onClick={() => handleCopy(profile.personal.retailer_id, "Retailer ID")}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-slate-950/40 hover:bg-slate-950/55 border border-white/25 text-white text-xs font-mono font-bold transition-all active:scale-95 cursor-pointer"
+                  title="Click to copy Retailer ID"
+                >
+                  <span className="text-white/75 font-sans font-normal">ID:</span>
+                  <span className="text-amber-200">{profile.personal.retailer_id || "RET"}</span>
+                  <Copy className="w-3.5 h-3.5 text-white/75" />
+                </button>
+
+                {/* Phone Pill */}
+                {profile.contact?.mobile_raw && (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-slate-950/35 border border-white/20 text-white text-xs font-mono">
+                    <Phone className="w-3.5 h-3.5 text-white/80" />
+                    <span>{profile.contact.mobile_raw}</span>
+                  </span>
+                )}
+
+                {/* Email Pill */}
+                {profile.contact?.email_raw && (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-slate-950/35 border border-white/20 text-white text-xs">
+                    <Mail className="w-3.5 h-3.5 text-white/80" />
+                    <span className="truncate max-w-[180px] sm:max-w-none">{profile.contact.email_raw}</span>
+                  </span>
+                )}
+
+                {/* Account Status Badge */}
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-emerald-950/55 border border-emerald-400/40 text-emerald-200 text-[11px] font-bold">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                  <span>{profile.personal.status || "ACTIVE"}</span>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Middle: Dedicated Enterprise Brand Badge Card */}
+          <div className="hidden xl:flex items-center gap-3.5 px-4 py-2.5 rounded-2xl bg-slate-950/40 backdrop-blur-md border border-white/25 shadow-inner">
+            <div className="w-12 h-12 rounded-xl bg-white p-1.5 flex items-center justify-center shrink-0 shadow-md">
+              <img
+                src={resolvedCompanyLogo}
+                alt={resolvedCompanyBrand}
+                className="w-full h-full object-contain"
+                onError={(e) => {
+                  (e.currentTarget as HTMLImageElement).src = brandMark;
+                }}
+              />
+            </div>
+            <div className="flex flex-col min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="text-sm font-black text-white tracking-tight">{resolvedCompanyBrand}</span>
+                <span className="px-1.5 py-0.2 rounded text-[10px] font-bold bg-emerald-500/25 text-emerald-200 border border-emerald-400/40">
+                  Official
+                </span>
+              </div>
+              <span className="text-[11px] font-semibold text-white/90 truncate max-w-[200px]">
+                {resolvedCompanyLegal}
+              </span>
+              {resolvedCompanyWebsite && (
+                <span className="text-[10px] text-white/75 font-mono">
+                  {resolvedCompanyWebsite.replace(/^https?:\/\//, "")}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Right: Quick Action Navigation Shortcuts */}
+          <div className="flex flex-wrap lg:flex-col items-stretch gap-2.5 w-full lg:w-auto shrink-0 pt-2 lg:pt-0 border-t lg:border-t-0 lg:border-l border-white/20 lg:pl-6">
+            <button
+              type="button"
+              onClick={() => setActiveTab(1)}
+              className="flex-1 lg:flex-none flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-xs font-bold text-white bg-slate-950/35 hover:bg-slate-950/55 border border-white/25 transition-all active:scale-95 cursor-pointer"
+            >
+              <Phone className="w-3.5 h-3.5 text-white/85" />
+              <span>Edit Contact</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab(5)}
+              className="flex-1 lg:flex-none flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-xs font-bold text-white bg-slate-950/35 hover:bg-slate-950/55 border border-white/25 transition-all active:scale-95 cursor-pointer"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-amber-300" />
+              <span>Security & MPIN</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab(9)}
+              className="flex-1 lg:flex-none flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-xs font-extrabold bg-white hover:bg-white/90 transition-all shadow-md active:scale-95 cursor-pointer"
+              style={{ color: brandPrimary }}
+            >
+              <Building className="w-3.5 h-3.5" />
+              <span>Corporate Desk</span>
+            </button>
+          </div>
+        </div>
+      </motion.div>
+
+      {/* ── 2. MOTIONSITES.AI ANIMATED TAB STRIP ── */}
+      <div className="relative mb-6 overflow-x-auto p-1.5 rounded-2xl bg-white border border-slate-200/90 shadow-sm scrollbar-none">
+        <div className="flex items-center gap-1.5 min-w-max">
+          {tabs.map((tab, idx) => {
+            const isActive = activeTab === idx;
+            return (
+              <motion.button
+                key={idx}
+                type="button"
+                onClick={() => setActiveTab(idx)}
+                whileHover={{ scale: 1.02 }}
+                whileTap={{ scale: 0.98 }}
+                className={`relative flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-[13px] font-bold transition-all duration-200 cursor-pointer select-none ${
+                  isActive
+                    ? "text-white shadow-md"
+                    : "text-slate-600 hover:text-slate-900 hover:bg-slate-100/80"
+                }`}
+              >
+                {isActive && (
+                  <motion.div
+                    layoutId="activeProfileTabPill"
+                    className="absolute inset-0 rounded-xl"
+                    style={{
+                      background: `linear-gradient(135deg, ${brandPrimary} 0%, ${brandSecondary} 100%)`,
+                      boxShadow: `0 4px 14px ${brandPrimary}40`,
+                    }}
+                    transition={{ type: "spring", stiffness: 420, damping: 32 }}
+                  />
+                )}
+                <span className="relative z-10 flex items-center gap-2">
+                  {tab.icon}
+                  <span>{tab.label}</span>
+                </span>
+              </motion.button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* ── 3. ANIMATED TAB PANELS ── */}
+      <AnimatePresence mode="wait">
+        <motion.div
+          key={activeTab}
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -12 }}
+          transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
         >
-          {tabs.map((t, idx) => (
-            <Tab key={idx} label={t.label} icon={t.icon} iconPosition="start" />
-          ))}
-        </Tabs>
-      </Paper>
-
-      {/* ── TAB PANELS ── */}
-
-      {/* 1. PERSONAL TAB */}
-      {activeTab === 0 && (
+          {/* 1. PERSONAL TAB */}
+          {activeTab === 0 && (
         <Grid container spacing={3}>
           <Grid size={{ xs: 12, md: 6 }}>
             <Paper elevation={0} sx={cardStyle}>
@@ -772,15 +1080,16 @@ export default function RetailerProfilePage() {
                 Personal & Identity Details
               </Typography>
               <Stack spacing={2}>
-                <DataRow label="Retailer Name" value={profile.personal.retailer_name} />
-                <DataRow label="First Name" value={profile.personal.first_name} />
+                <DataRow label="Retailer / Merchant Name" value={profile.personal.owner_name || profile.personal.retailer_name} />
+                <DataRow label="Store / Outlet Name" value={profile.personal.store_name || profile.personal.retailer_name} />
+                <DataRow label="First Name" value={profile.personal.first_name || (profile.personal.owner_name ? profile.personal.owner_name.split(" ")[0] : null)} />
                 <DataRow label="Middle Name" value={profile.personal.middle_name} />
-                <DataRow label="Last Name" value={profile.personal.last_name} />
+                <DataRow label="Last Name" value={profile.personal.last_name || (profile.personal.owner_name && profile.personal.owner_name.split(" ").length > 1 ? profile.personal.owner_name.split(" ").slice(1).join(" ") : null)} />
                 <DataRow label="Date of Birth" value={profile.personal.dob} />
                 <DataRow label="Gender" value={profile.personal.gender} />
                 <DataRow label="Father's Name" value={profile.personal.father_name} />
                 <DataRow label="Mother's Name" value={profile.personal.mother_name} />
-                <DataRow label="Nationality" value={profile.personal.nationality} />
+                <DataRow label="Nationality" value={profile.personal.nationality || "Indian"} />
               </Stack>
             </Paper>
           </Grid>
@@ -803,10 +1112,11 @@ export default function RetailerProfilePage() {
                 />
                 <DataRow label="Business Category" value={profile.personal.business_category} />
                 <DataRow label="Store Type" value={profile.personal.store_type} />
+                <DataRow label="Affiliated Enterprise Network" value={`${brandDisplayName} (${profile.company?.company_name || brandCompanyName})`} />
                 <DataRow label="Account Status" value={profile.personal.status} isStatus />
                 <DataRow
                   label="Registered Date"
-                  value={profile.personal.registered_date ? new Date(profile.personal.registered_date).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : null}
+                  value={profile.personal.registered_date ? new Date(profile.personal.registered_date).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "Active Registered Merchant"}
                 />
               </Stack>
             </Paper>
@@ -836,7 +1146,7 @@ export default function RetailerProfilePage() {
                     />
                   </Stack>
                   <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mt: 0.5 }}>
-                    <Typography variant="body1" sx={{ color: "#FFFFFF", fontWeight: 700 }}>
+                    <Typography variant="body1" sx={{ color: "#0F172A", fontWeight: 700 }}>
                       {profile.contact.mobile_masked || "—"}
                     </Typography>
                     {profile.contact.mobile_raw && (
@@ -860,7 +1170,7 @@ export default function RetailerProfilePage() {
                     />
                   </Stack>
                   <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mt: 0.5 }}>
-                    <Typography variant="body1" sx={{ color: "#FFFFFF", fontWeight: 700 }}>
+                    <Typography variant="body1" sx={{ color: "#0F172A", fontWeight: 700 }}>
                       {profile.contact.email_masked || "—"}
                     </Typography>
                     <Stack direction="row" spacing={1} alignItems="center">
@@ -875,8 +1185,8 @@ export default function RetailerProfilePage() {
                         onClick={handleOpenEmailModal}
                         startIcon={<Mail size={13} />}
                         sx={{
-                          borderColor: "rgba(59, 130, 246, 0.4)",
-                          color: "#60A5FA",
+                          borderColor: brandBorder,
+                          color: brandPrimary,
                           fontSize: "0.75rem",
                           fontWeight: 700,
                           py: 0.3,
@@ -884,8 +1194,8 @@ export default function RetailerProfilePage() {
                           borderRadius: 1.5,
                           textTransform: "none",
                           "&:hover": {
-                            borderColor: "#3B82F6",
-                            bgcolor: "rgba(59, 130, 246, 0.1)",
+                            borderColor: brandPrimary,
+                            bgcolor: brandLight,
                           },
                         }}
                       >
@@ -927,7 +1237,7 @@ export default function RetailerProfilePage() {
                   onClick={handleSaveContact}
                   disabled={saving}
                   startIcon={saving ? <CircularProgress size={16} color="inherit" /> : <Save size={16} />}
-                  sx={{ bgcolor: "#2563EB", fontWeight: 700, borderRadius: 2 }}
+                  sx={{ bgcolor: brandPrimary, fontWeight: 700, borderRadius: 2, "&:hover": { bgcolor: brandHover } }}
                 >
                   {saving ? "Saving..." : "Save Contact Updates"}
                 </Button>
@@ -941,63 +1251,85 @@ export default function RetailerProfilePage() {
               elevation={0}
               sx={{
                 ...cardStyle,
-                background: "linear-gradient(135deg, rgba(30, 41, 59, 0.7) 0%, #FFFFFF 100%)",
-                border: "1px solid rgba(59, 130, 246, 0.25)",
-                boxShadow: "0 10px 30px rgba(0, 0, 0, 0.35)",
+                position: "relative",
+                overflow: "hidden",
+                background: `var(--brand-gradient, linear-gradient(125deg, var(--brand-primary, ${brandPrimary}) 0%, var(--brand-primary, ${brandPrimary}) 62%, var(--brand-secondary, ${brandSecondary}) 100%))`,
+                border: `1.5px solid var(--brand-border, ${brandBorder})`,
+                boxShadow: `0 16px 36px -14px ${brandPrimary}55`,
               }}
             >
+              <Box
+                sx={{
+                  position: "absolute",
+                  inset: 0,
+                  pointerEvents: "none",
+                  background: "linear-gradient(135deg, rgba(15, 23, 42, 0.34) 0%, rgba(15, 23, 42, 0.22) 60%, rgba(15, 23, 42, 0.38) 100%)",
+                }}
+              />
+              <Box sx={{ position: "relative", zIndex: 1 }}>
               <Stack direction={{ xs: "column", sm: "row" }} justifyContent="space-between" alignItems={{ xs: "flex-start", sm: "center" }} sx={{ mb: 3 }} spacing={2}>
                 <Box>
-                  <Stack direction="row" alignItems="center" spacing={1.5}>
-                    <Box sx={{ p: 1, bgcolor: "rgba(59, 130, 246, 0.15)", borderRadius: 2 }}>
-                      <Building size={22} color="#60A5FA" />
+                  <Stack direction="row" alignItems="center" spacing={2}>
+                    <Box sx={{ width: 52, height: 52, p: 0.75, bgcolor: "#FFFFFF", borderRadius: 2.5, border: "1.5px solid rgba(255, 255, 255, 0.45)", display: "flex", alignItems: "center", justifyContent: "center", boxShadow: "0 4px 14px rgba(0,0,0,0.22)", flexShrink: 0 }}>
+                      <img
+                        src={resolvedCompanyLogo}
+                        alt={resolvedCompanyBrand}
+                        style={{ width: "100%", height: "100%", objectFit: "contain" }}
+                        onError={(e) => {
+                          const img = e.currentTarget as HTMLImageElement;
+                          if (!img.dataset.fallbackApplied) {
+                            img.dataset.fallbackApplied = "1";
+                            img.src = brandMark;
+                          }
+                        }}
+                      />
                     </Box>
                     <Box>
                       <Typography variant="h6" sx={{ fontWeight: 800, color: "#FFFFFF", letterSpacing: "-0.01em" }}>
-                        {profile.company?.company_name || "SUPER REX PRODUCTS PRIVATE LIMITED"}
+                        {resolvedCompanyLegal}
                       </Typography>
-                      <Typography variant="caption" sx={{ color: "#625B60" }}>
-                        Corporate Headquarters & Official Merchant Support Helpdesk
+                      <Typography variant="caption" sx={{ color: "rgba(255, 255, 255, 0.85)", display: "block", fontWeight: 500 }}>
+                        {resolvedCompanyBrand} Corporate Headquarters & Official Merchant Support Helpdesk
                       </Typography>
                     </Box>
                   </Stack>
                 </Box>
 
                 <Chip
-                  icon={<ShieldCheck size={14} color="#22C55E" />}
-                  label="NPCI / RBI Authorized FinTech"
+                  icon={<ShieldCheck size={14} color="#4ADE80" />}
+                  label={profile.company?.regulatory_status_badge || "NPCI / RBI Authorized FinTech"}
                   size="small"
-                  sx={{ bgcolor: "rgba(34, 197, 94, 0.12)", color: "#4ADE80", fontWeight: 700, border: "1px solid rgba(34, 197, 94, 0.25)" }}
+                  sx={{ bgcolor: "rgba(15, 23, 42, 0.45)", color: "#86EFAC", fontWeight: 700, border: "1px solid rgba(74, 222, 128, 0.4)" }}
                 />
               </Stack>
 
               <Grid container spacing={2.5}>
                 {/* Toll Free Helpline */}
                 <Grid size={{ xs: 12, sm: 6, md: 3 }}>
-                  <Box sx={{ p: 2.2, bgcolor: "rgba(255, 255, 255, 0.03)", borderRadius: 2.5, border: "1px solid #E8E2E5" }}>
+                  <Box sx={{ p: 2.2, bgcolor: "rgba(15, 23, 42, 0.34)", backdropFilter: "blur(8px)", borderRadius: 2.5, border: "1px solid rgba(255, 255, 255, 0.2)" }}>
                     <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1 }}>
-                      <Headphones size={18} color="#38BDF8" />
-                      <Typography variant="caption" sx={{ color: "#625B60", fontWeight: 700, textTransform: "uppercase" }}>
+                      <Headphones size={18} color="#FFFFFF" />
+                      <Typography variant="caption" sx={{ color: "rgba(255, 255, 255, 0.78)", fontWeight: 700, textTransform: "uppercase" }}>
                         Support Helpline
                       </Typography>
                     </Stack>
                     <Typography variant="body1" sx={{ color: "#FFFFFF", fontWeight: 800 }}>
-                      {profile.company?.support_phone || "1800 292 982"}
+                      {profile.company?.support_helpline || profile.company?.support_phone || "1800 292 982"}
                     </Typography>
-                    <Typography variant="caption" sx={{ color: "#625B60", display: "block", mb: 1.5 }}>
+                    <Typography variant="caption" sx={{ color: "rgba(255, 255, 255, 0.72)", display: "block", mb: 1.5 }}>
                       Toll-Free & Direct Line
                     </Typography>
                     <Stack direction="row" spacing={1}>
                       <Button
-                        href={`tel:${profile.company?.support_phone || "1800292982"}`}
+                        href={`tel:${(profile.company?.support_helpline || profile.company?.support_phone || "1800292982").replace(/\s+/g, "")}`}
                         variant="contained"
                         size="small"
                         startIcon={<PhoneCall size={13} />}
-                        sx={{ bgcolor: "#0284C7", fontWeight: 700, fontSize: "0.75rem", "&:hover": { bgcolor: "#0369A1" } }}
+                        sx={{ bgcolor: "#FFFFFF", color: `var(--brand-primary, ${brandPrimary})`, fontWeight: 800, fontSize: "0.75rem", "&:hover": { bgcolor: "rgba(255, 255, 255, 0.9)" } }}
                       >
                         Call
                       </Button>
-                      <IconButton size="small" onClick={() => handleCopy(profile.company?.support_phone || "1800 292 982", "Support Phone")} sx={{ color: "#625B60" }}>
+                      <IconButton size="small" onClick={() => handleCopy(profile.company?.support_helpline || profile.company?.support_phone || "1800 292 982", "Support Phone")} sx={{ color: "rgba(255, 255, 255, 0.85)" }}>
                         <Copy size={15} />
                       </IconButton>
                     </Stack>
@@ -1006,30 +1338,30 @@ export default function RetailerProfilePage() {
 
                 {/* Official Support Email */}
                 <Grid size={{ xs: 12, sm: 6, md: 3 }}>
-                  <Box sx={{ p: 2.2, bgcolor: "rgba(255, 255, 255, 0.03)", borderRadius: 2.5, border: "1px solid #E8E2E5" }}>
+                  <Box sx={{ p: 2.2, bgcolor: "rgba(15, 23, 42, 0.34)", backdropFilter: "blur(8px)", borderRadius: 2.5, border: "1px solid rgba(255, 255, 255, 0.2)" }}>
                     <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1 }}>
-                      <Mail size={18} color="#60A5FA" />
-                      <Typography variant="caption" sx={{ color: "#625B60", fontWeight: 700, textTransform: "uppercase" }}>
+                      <Mail size={18} color="#FFFFFF" />
+                      <Typography variant="caption" sx={{ color: "rgba(255, 255, 255, 0.78)", fontWeight: 700, textTransform: "uppercase" }}>
                         Support Desk Email
                       </Typography>
                     </Stack>
-                    <Typography variant="body1" sx={{ color: "#FFFFFF", fontWeight: 800 }}>
-                      {profile.company?.support_email || "support@near4you.store"}
+                    <Typography variant="body1" sx={{ color: "#FFFFFF", fontWeight: 800, wordBreak: "break-word" }}>
+                      {profile.company?.support_email || defaultSupportEmail}
                     </Typography>
-                    <Typography variant="caption" sx={{ color: "#625B60", display: "block", mb: 1.5 }}>
+                    <Typography variant="caption" sx={{ color: "rgba(255, 255, 255, 0.72)", display: "block", mb: 1.5 }}>
                       24/7 Ticketing Response
                     </Typography>
                     <Stack direction="row" spacing={1}>
                       <Button
-                        href={`mailto:${profile.company?.support_email || "support@near4you.store"}?subject=Retailer%20Support%20Enquiry`}
+                        href={`mailto:${profile.company?.support_email || defaultSupportEmail}?subject=Retailer%20Support%20Enquiry`}
                         variant="contained"
                         size="small"
                         startIcon={<Mail size={13} />}
-                        sx={{ bgcolor: "#2563EB", fontWeight: 700, fontSize: "0.75rem", "&:hover": { bgcolor: "#1D4ED8" } }}
+                        sx={{ bgcolor: `var(--brand-primary, ${brandPrimary})`, color: "#FFFFFF", border: "1px solid rgba(255,255,255,0.35)", fontWeight: 700, fontSize: "0.75rem", "&:hover": { bgcolor: `var(--brand-secondary, ${brandHover})` } }}
                       >
                         Email
                       </Button>
-                      <IconButton size="small" onClick={() => handleCopy(profile.company?.support_email || "support@near4you.store", "Support Email")} sx={{ color: "#625B60" }}>
+                      <IconButton size="small" onClick={() => handleCopy(profile.company?.support_email || defaultSupportEmail, "Support Email")} sx={{ color: "rgba(255, 255, 255, 0.85)" }}>
                         <Copy size={15} />
                       </IconButton>
                     </Stack>
@@ -1038,22 +1370,22 @@ export default function RetailerProfilePage() {
 
                 {/* WhatsApp Support Desk */}
                 <Grid size={{ xs: 12, sm: 6, md: 3 }}>
-                  <Box sx={{ p: 2.2, bgcolor: "rgba(255, 255, 255, 0.03)", borderRadius: 2.5, border: "1px solid #E8E2E5" }}>
+                  <Box sx={{ p: 2.2, bgcolor: "rgba(15, 23, 42, 0.34)", backdropFilter: "blur(8px)", borderRadius: 2.5, border: "1px solid rgba(255, 255, 255, 0.2)" }}>
                     <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1 }}>
                       <MessageSquare size={18} color="#4ADE80" />
-                      <Typography variant="caption" sx={{ color: "#625B60", fontWeight: 700, textTransform: "uppercase" }}>
+                      <Typography variant="caption" sx={{ color: "rgba(255, 255, 255, 0.78)", fontWeight: 700, textTransform: "uppercase" }}>
                         WhatsApp Helpdesk
                       </Typography>
                     </Stack>
                     <Typography variant="body1" sx={{ color: "#FFFFFF", fontWeight: 800 }}>
                       {profile.company?.whatsapp_number || "+91 70139 14767"}
                     </Typography>
-                    <Typography variant="caption" sx={{ color: "#625B60", display: "block", mb: 1.5 }}>
+                    <Typography variant="caption" sx={{ color: "rgba(255, 255, 255, 0.72)", display: "block", mb: 1.5 }}>
                       Instant Merchant Chat
                     </Typography>
                     <Stack direction="row" spacing={1}>
                       <Button
-                        href={`https://wa.me/917013914767?text=${encodeURIComponent("Hello Near4You Support, I need assistance with my Retailer Account.")}`}
+                        href={`https://wa.me/${(profile.company?.whatsapp_number || "917013914767").replace(/\D/g, "")}?text=${encodeURIComponent(`Hello ${resolvedCompanyBrand} Support, I need assistance with my Retailer Account.`)}`}
                         target="_blank"
                         rel="noopener noreferrer"
                         variant="contained"
@@ -1063,7 +1395,7 @@ export default function RetailerProfilePage() {
                       >
                         WhatsApp
                       </Button>
-                      <IconButton size="small" onClick={() => handleCopy(profile.company?.whatsapp_number || "+91 70139 14767", "WhatsApp Number")} sx={{ color: "#625B60" }}>
+                      <IconButton size="small" onClick={() => handleCopy(profile.company?.whatsapp_number || "+91 70139 14767", "WhatsApp Number")} sx={{ color: "rgba(255, 255, 255, 0.85)" }}>
                         <Copy size={15} />
                       </IconButton>
                     </Stack>
@@ -1072,56 +1404,62 @@ export default function RetailerProfilePage() {
 
                 {/* Operating Hours */}
                 <Grid size={{ xs: 12, sm: 6, md: 3 }}>
-                  <Box sx={{ p: 2.2, bgcolor: "rgba(255, 255, 255, 0.03)", borderRadius: 2.5, border: "1px solid #E8E2E5" }}>
+                  <Box sx={{ p: 2.2, bgcolor: "rgba(15, 23, 42, 0.34)", backdropFilter: "blur(8px)", borderRadius: 2.5, border: "1px solid rgba(255, 255, 255, 0.2)" }}>
                     <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1 }}>
-                      <Clock size={18} color="#FBBF24" />
-                      <Typography variant="caption" sx={{ color: "#625B60", fontWeight: 700, textTransform: "uppercase" }}>
+                      <Clock size={18} color="#FDE047" />
+                      <Typography variant="caption" sx={{ color: "rgba(255, 255, 255, 0.78)", fontWeight: 700, textTransform: "uppercase" }}>
                         Operating Hours
                       </Typography>
                     </Stack>
                     <Typography variant="body2" sx={{ color: "#FFFFFF", fontWeight: 700, mt: 0.5 }}>
-                      {profile.company?.support_hours || "Mon - Sat | 09:00 AM - 07:00 PM"}
+                      {profile.company?.operating_hours || profile.company?.support_hours || "Mon - Sat | 09:00 AM - 07:00 PM"}
                     </Typography>
-                    <Typography variant="caption" sx={{ color: "#625B60", display: "block", mt: 0.5 }}>
+                    <Typography variant="caption" sx={{ color: "rgba(255, 255, 255, 0.72)", display: "block", mt: 0.5 }}>
                       Sunday: Automated Ticketing
                     </Typography>
                   </Box>
                 </Grid>
               </Grid>
 
-              <Divider sx={{ my: 2.5, borderColor: "#E8E2E5" }} />
+              <Divider sx={{ my: 2.5, borderColor: "rgba(255, 255, 255, 0.22)" }} />
 
               {/* Corporate Metadata & Office Address */}
               <Grid container spacing={2}>
                 <Grid size={{ xs: 12, md: 7 }}>
-                  <Typography variant="caption" sx={{ color: "#625B60", fontWeight: 700, textTransform: "uppercase", display: "block", mb: 0.5 }}>
+                  <Typography variant="caption" sx={{ color: "rgba(255, 255, 255, 0.78)", fontWeight: 700, textTransform: "uppercase", display: "block", mb: 0.5 }}>
                     Registered Corporate Headquarters
                   </Typography>
-                  <Typography variant="body2" sx={{ color: "#292329" }}>
-                    {profile.company?.headquarters || "Shop No: 7, 1st Floor, Chittaramma Temple Complex, Moosapet, Hyderabad, Telangana - 500018, India"}
+                  <Typography variant="body2" sx={{ color: "#FFFFFF", fontWeight: 500 }}>
+                    {profile.company?.registered_office_address || profile.company?.headquarters || defaultHeadquarters}
                   </Typography>
                 </Grid>
                 <Grid size={{ xs: 12, md: 5 }}>
                   <Stack direction="row" spacing={3} justifyContent={{ xs: "flex-start", md: "flex-end" }} alignItems="center">
                     <Box>
-                      <Typography variant="caption" sx={{ color: "#625B60", display: "block" }}>
-                        Corporate ID (CIN)
+                      <Typography variant="caption" sx={{ color: "rgba(255, 255, 255, 0.78)", display: "block" }}>
+                        Corporate Entity Status
                       </Typography>
-                      <Typography variant="caption" sx={{ color: "#625B60", fontWeight: 700, fontFamily: "monospace" }}>
-                        {profile.company?.cin || "U72900TN2024PTC168920"}
+                      <Typography variant="caption" sx={{ color: "#FFFFFF", fontWeight: 700, fontFamily: "monospace" }}>
+                        {profile.company?.cin_number || profile.company?.cin || profile.company?.operating_status || "ACTIVE & REGULATED"}
                       </Typography>
                     </Box>
                     <Box>
-                      <Typography variant="caption" sx={{ color: "#625B60", display: "block" }}>
+                      <Typography variant="caption" sx={{ color: "rgba(255, 255, 255, 0.78)", display: "block" }}>
                         Grievance Email
                       </Typography>
-                      <Typography variant="caption" sx={{ color: "#625B60", fontWeight: 700 }}>
-                        {profile.company?.grievance_email || "grievance@near4you.store"}
+                      <Typography
+                        component="a"
+                        href={`mailto:${profile.company?.grievance_escalation_email || profile.company?.grievance_email || defaultGrievanceEmail}`}
+                        variant="caption"
+                        sx={{ color: "#FFFFFF", fontWeight: 700, textDecoration: "underline" }}
+                      >
+                        {profile.company?.grievance_escalation_email || profile.company?.grievance_email || defaultGrievanceEmail}
                       </Typography>
                     </Box>
                   </Stack>
                 </Grid>
               </Grid>
+              </Box>
             </Paper>
           </Grid>
         </Grid>
@@ -1155,8 +1493,8 @@ export default function RetailerProfilePage() {
                 COMMUNICATION ADDRESS
               </Typography>
               {profile.address.same_as_permanent ? (
-                <Box sx={{ p: 3, textAlign: "center", bgcolor: "rgba(255, 255, 255, 0.02)", borderRadius: 2.5, border: "1px dashed rgba(255, 255, 255, 0.15)" }}>
-                  <ShieldCheck size={36} color="#3B82F6" style={{ margin: "0 auto 8px" }} />
+                <Box sx={{ p: 3, textAlign: "center", bgcolor: "rgba(255, 255, 255, 0.02)", borderRadius: 2.5, border: `1px dashed ${brandBorder}` }}>
+                  <ShieldCheck size={36} color={brandPrimary} style={{ margin: "0 auto 8px" }} />
                   <Typography variant="body1" sx={{ color: "#292329", fontWeight: 700 }}>
                     Same as Permanent Address
                   </Typography>
@@ -1193,7 +1531,7 @@ export default function RetailerProfilePage() {
           <Grid size={{ xs: 12, md: 6 }}>
             <Paper elevation={0} sx={cardStyle}>
               <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}>
-                <Typography variant="h6" sx={{ fontWeight: 800, color: "#FFFFFF" }}>
+                <Typography variant="h6" sx={cardTitleStyle}>
                   PAN Identification
                 </Typography>
                 <Chip
@@ -1231,7 +1569,7 @@ export default function RetailerProfilePage() {
                         <Typography variant="caption" sx={{ color: "#625B60", fontWeight: 700, textTransform: "uppercase", display: "block" }}>
                           Verification Document
                         </Typography>
-                        <Typography variant="body2" sx={{ color: "#FFFFFF", fontWeight: 700, wordBreak: "break-all" }}>
+                        <Typography variant="body2" sx={{ color: "#0F172A", fontWeight: 700, wordBreak: "break-all" }}>
                           {profile.kyc.pan?.file_name || "PAN_Card_Document.pdf"}
                         </Typography>
                         <Typography variant="caption" sx={{ color: "#625B60" }}>
@@ -1250,7 +1588,7 @@ export default function RetailerProfilePage() {
                           fileName: profile.kyc.pan?.file_name || "pan_card.pdf",
                           mimeType: profile.kyc.pan?.mime_type || undefined
                         })}
-                        sx={{ bgcolor: "#2563EB", fontWeight: 700, fontSize: "0.75rem", textTransform: "none" }}
+                        sx={{ bgcolor: brandPrimary, fontWeight: 700, fontSize: "0.75rem", textTransform: "none", "&:hover": { bgcolor: brandHover } }}
                       >
                         View
                       </Button>
@@ -1276,7 +1614,7 @@ export default function RetailerProfilePage() {
           <Grid size={{ xs: 12, md: 6 }}>
             <Paper elevation={0} sx={cardStyle}>
               <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}>
-                <Typography variant="h6" sx={{ fontWeight: 800, color: "#FFFFFF" }}>
+                <Typography variant="h6" sx={cardTitleStyle}>
                   Aadhaar Identification
                 </Typography>
                 <Chip
@@ -1314,7 +1652,7 @@ export default function RetailerProfilePage() {
                         <Typography variant="caption" sx={{ color: "#625B60", fontWeight: 700, textTransform: "uppercase", display: "block" }}>
                           Verification Document
                         </Typography>
-                        <Typography variant="body2" sx={{ color: "#FFFFFF", fontWeight: 700, wordBreak: "break-all" }}>
+                        <Typography variant="body2" sx={{ color: "#0F172A", fontWeight: 700, wordBreak: "break-all" }}>
                           {profile.kyc.aadhaar?.front_file_name || "Aadhaar_Document.pdf"}
                         </Typography>
                         <Typography variant="caption" sx={{ color: "#625B60" }}>
@@ -1487,7 +1825,7 @@ export default function RetailerProfilePage() {
                               fileName: doc.file_name,
                               mimeType: doc.mime_type
                             })}
-                            sx={{ bgcolor: "#2563EB", fontWeight: 700, fontSize: "0.75rem", textTransform: "none", "&:hover": { bgcolor: "#1D4ED8" } }}
+                            sx={{ bgcolor: brandPrimary, fontWeight: 700, fontSize: "0.75rem", textTransform: "none", "&:hover": { bgcolor: brandHover } }}
                           >
                             View Document
                           </Button>
@@ -1540,7 +1878,7 @@ export default function RetailerProfilePage() {
           <Grid size={{ xs: 12, md: 6 }}>
             <Paper elevation={0} sx={cardStyle}>
               <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}>
-                <Typography variant="h6" sx={{ fontWeight: 800, color: "#FFFFFF" }}>
+                <Typography variant="h6" sx={cardTitleStyle}>
                   Primary Settlement Account
                 </Typography>
                 <Chip
@@ -1581,7 +1919,7 @@ export default function RetailerProfilePage() {
           <Grid size={{ xs: 12, md: 6 }}>
             <Paper elevation={0} sx={cardStyle}>
               <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}>
-                <Typography variant="h6" sx={{ fontWeight: 800, color: "#FFFFFF" }}>
+                <Typography variant="h6" sx={cardTitleStyle}>
                   Bank Settlement Proof Document
                 </Typography>
                 <Chip
@@ -1606,7 +1944,7 @@ export default function RetailerProfilePage() {
                       <Typography variant="caption" sx={{ color: "#625B60", fontWeight: 700, textTransform: "uppercase", display: "block" }}>
                         Submitted Proof Document
                       </Typography>
-                      <Typography variant="body2" sx={{ color: "#FFFFFF", fontWeight: 700, wordBreak: "break-all" }}>
+                      <Typography variant="body2" sx={{ color: "#0F172A", fontWeight: 700, wordBreak: "break-all" }}>
                         {profile.bank?.document_file_name || "Settlement_Bank_Proof.pdf"}
                       </Typography>
                       <Typography variant="caption" sx={{ color: "#625B60", display: "block", mt: 0.3 }}>
@@ -1628,7 +1966,7 @@ export default function RetailerProfilePage() {
                         fileName: profile.bank?.document_file_name || "bank_proof.pdf",
                         mimeType: profile.bank?.document_mime_type || undefined
                       })}
-                      sx={{ bgcolor: "#2563EB", fontWeight: 700, fontSize: "0.78rem", textTransform: "none", "&:hover": { bgcolor: "#1D4ED8" } }}
+                      sx={{ bgcolor: brandPrimary, fontWeight: 700, fontSize: "0.78rem", textTransform: "none", "&:hover": { bgcolor: brandHover } }}
                     >
                       View Proof Document
                     </Button>
@@ -1641,7 +1979,7 @@ export default function RetailerProfilePage() {
                       download={profile.bank?.document_file_name || "bank_proof"}
                       target="_blank"
                       rel="noopener noreferrer"
-                      sx={{ color: "#625B60", borderColor: "#E8E2E5", fontSize: "0.78rem", textTransform: "none", "&:hover": { color: "#FFFFFF", borderColor: "#FFFFFF" } }}
+                      sx={{ color: "#625B60", borderColor: "#E8E2E5", fontSize: "0.78rem", textTransform: "none", "&:hover": { color: "#0F172A", borderColor: "#0F172A" } }}
                     >
                       Download
                     </Button>
@@ -1652,7 +1990,7 @@ export default function RetailerProfilePage() {
                         href={profile.bank?.document_url}
                         target="_blank"
                         rel="noopener noreferrer"
-                        sx={{ color: "#625B60", bgcolor: "rgba(255, 255, 255, 0.05)", border: "1px solid rgba(255, 255, 255, 0.1)", "&:hover": { color: "#FFFFFF" } }}
+                        sx={{ color: "#625B60", bgcolor: "rgba(0, 0, 0, 0.04)", border: "1px solid #E8E2E5", "&:hover": { color: "#0F172A" } }}
                       >
                         <ExternalLink size={16} />
                       </IconButton>
@@ -1668,7 +2006,7 @@ export default function RetailerProfilePage() {
               )}
 
               <Box sx={{ mt: 2, p: 1.5, bgcolor: "rgba(2, 132, 199, 0.1)", borderRadius: 2, border: "1px solid rgba(2, 132, 199, 0.2)" }}>
-                <Typography variant="caption" sx={{ color: "#38BDF8", display: "block" }}>
+                <Typography variant="caption" sx={{ color: "#0284C7", display: "block" }}>
                   <strong>Compliance Notice:</strong> Retailer wallet cashouts and payouts are directly credited to this validated bank account under RBI & NPCI settlement framework.
                 </Typography>
               </Box>
@@ -1681,18 +2019,17 @@ export default function RetailerProfilePage() {
               elevation={0}
               sx={{
                 ...cardStyle,
-                background: "linear-gradient(135deg, rgba(30, 41, 59, 0.6) 0%, #FFFFFF 100%)",
-                border: "1px solid rgba(59, 130, 246, 0.25)",
+                border: "1px solid #E2E8F0",
               }}
             >
               <Stack direction={{ xs: "column", sm: "row" }} justifyContent="space-between" alignItems={{ xs: "flex-start", sm: "center" }} sx={{ mb: 2.5 }} spacing={1.5}>
                 <Box>
                   <Stack direction="row" alignItems="center" spacing={1.5}>
                     <Box sx={{ p: 1, bgcolor: "rgba(59, 130, 246, 0.15)", borderRadius: 2 }}>
-                      <Landmark size={22} color="#60A5FA" />
+                      <Landmark size={22} color="#2563EB" />
                     </Box>
                     <Box>
-                      <Typography variant="h6" sx={{ fontWeight: 800, color: "#FFFFFF", letterSpacing: "-0.01em" }}>
+                      <Typography variant="h6" sx={cardTitleStyle}>
                         Registered Bank Accounts & Settlement Table
                       </Typography>
                       <Typography variant="caption" sx={{ color: "#625B60" }}>
@@ -1705,42 +2042,42 @@ export default function RetailerProfilePage() {
                   icon={<CheckCircle2 size={14} color="#22C55E" />}
                   label="NPCI Penny Drop Verified"
                   size="small"
-                  sx={{ bgcolor: "rgba(34, 197, 94, 0.12)", color: "#4ADE80", fontWeight: 700, border: "1px solid rgba(34, 197, 94, 0.25)" }}
+                  sx={{ bgcolor: "rgba(34, 197, 94, 0.12)", color: "#16A34A", fontWeight: 700, border: "1px solid rgba(34, 197, 94, 0.25)" }}
                 />
               </Stack>
 
               <TableContainer
                 sx={{
                   borderRadius: 2.5,
-                  border: "1px solid #E8E2E5",
+                  border: "1px solid #E2E8F0",
                   bgcolor: "#FFFFFF",
                 }}
               >
                 <Table size="small">
-                  <TableHead sx={{ bgcolor: "rgba(30, 41, 59, 0.8)" }}>
+                  <TableHead sx={{ bgcolor: "#F8FAFC" }}>
                     <TableRow>
-                      <TableCell sx={{ color: "#625B60", fontWeight: 700, fontSize: "0.75rem", borderBottom: "1px solid #E8E2E5", py: 1.5 }}>
+                      <TableCell sx={{ color: "#475569", fontWeight: 700, fontSize: "0.75rem", borderBottom: "1px solid #E2E8F0", py: 1.5 }}>
                         BANK & BRANCH
                       </TableCell>
-                      <TableCell sx={{ color: "#625B60", fontWeight: 700, fontSize: "0.75rem", borderBottom: "1px solid #E8E2E5", py: 1.5 }}>
+                      <TableCell sx={{ color: "#475569", fontWeight: 700, fontSize: "0.75rem", borderBottom: "1px solid #E2E8F0", py: 1.5 }}>
                         ACCOUNT NUMBER
                       </TableCell>
-                      <TableCell sx={{ color: "#625B60", fontWeight: 700, fontSize: "0.75rem", borderBottom: "1px solid #E8E2E5", py: 1.5 }}>
+                      <TableCell sx={{ color: "#475569", fontWeight: 700, fontSize: "0.75rem", borderBottom: "1px solid #E2E8F0", py: 1.5 }}>
                         ACCOUNT HOLDER
                       </TableCell>
-                      <TableCell sx={{ color: "#625B60", fontWeight: 700, fontSize: "0.75rem", borderBottom: "1px solid #E8E2E5", py: 1.5 }}>
+                      <TableCell sx={{ color: "#475569", fontWeight: 700, fontSize: "0.75rem", borderBottom: "1px solid #E2E8F0", py: 1.5 }}>
                         IFSC CODE
                       </TableCell>
-                      <TableCell sx={{ color: "#625B60", fontWeight: 700, fontSize: "0.75rem", borderBottom: "1px solid #E8E2E5", py: 1.5 }}>
+                      <TableCell sx={{ color: "#475569", fontWeight: 700, fontSize: "0.75rem", borderBottom: "1px solid #E2E8F0", py: 1.5 }}>
                         TYPE
                       </TableCell>
-                      <TableCell sx={{ color: "#625B60", fontWeight: 700, fontSize: "0.75rem", borderBottom: "1px solid #E8E2E5", py: 1.5 }}>
+                      <TableCell sx={{ color: "#475569", fontWeight: 700, fontSize: "0.75rem", borderBottom: "1px solid #E2E8F0", py: 1.5 }}>
                         ROLE
                       </TableCell>
-                      <TableCell sx={{ color: "#625B60", fontWeight: 700, fontSize: "0.75rem", borderBottom: "1px solid #E8E2E5", py: 1.5 }}>
+                      <TableCell sx={{ color: "#475569", fontWeight: 700, fontSize: "0.75rem", borderBottom: "1px solid #E2E8F0", py: 1.5 }}>
                         STATUS
                       </TableCell>
-                      <TableCell align="right" sx={{ color: "#625B60", fontWeight: 700, fontSize: "0.75rem", borderBottom: "1px solid #E8E2E5", py: 1.5 }}>
+                      <TableCell align="right" sx={{ color: "#475569", fontWeight: 700, fontSize: "0.75rem", borderBottom: "1px solid #E2E8F0", py: 1.5 }}>
                         DOCUMENT PROOF
                       </TableCell>
                     </TableRow>
@@ -1767,21 +2104,21 @@ export default function RetailerProfilePage() {
                       <TableRow
                         key={acc.id || idx}
                         sx={{
-                          bgcolor: idx % 2 === 0 ? "rgba(255, 255, 255, 0.01)" : "transparent",
+                          bgcolor: idx % 2 === 0 ? "#F8FAFC" : "#FFFFFF",
                           "&:hover": { bgcolor: "rgba(59, 130, 246, 0.06)" },
                         }}
                       >
                         {/* Bank & Branch */}
-                        <TableCell sx={{ borderBottom: "1px solid rgba(255, 255, 255, 0.05)", py: 1.8 }}>
+                        <TableCell sx={{ borderBottom: "1px solid #E2E8F0", py: 1.8 }}>
                           <Stack direction="row" spacing={1.5} alignItems="center">
                             <Box sx={{ p: 0.8, bgcolor: "rgba(59, 130, 246, 0.15)", borderRadius: 1.5 }}>
-                              <Landmark size={18} color="#60A5FA" />
+                              <Landmark size={18} color="#2563EB" />
                             </Box>
                             <Box>
-                              <Typography variant="body2" sx={{ fontWeight: 700, color: "#FFFFFF" }}>
+                              <Typography variant="body2" sx={{ fontWeight: 700, color: "#0F172A" }}>
                                 {acc.bank_name}
                               </Typography>
-                              <Typography variant="caption" sx={{ color: "#625B60" }}>
+                              <Typography variant="caption" sx={{ color: "#64748B" }}>
                                 {acc.branch || "Main Branch"}
                               </Typography>
                             </Box>
@@ -1789,14 +2126,14 @@ export default function RetailerProfilePage() {
                         </TableCell>
 
                         {/* Account Number */}
-                        <TableCell sx={{ borderBottom: "1px solid rgba(255, 255, 255, 0.05)", py: 1.8 }}>
+                        <TableCell sx={{ borderBottom: "1px solid #E2E8F0", py: 1.8 }}>
                           <Stack direction="row" spacing={0.5} alignItems="center">
-                            <Typography variant="body2" sx={{ fontFamily: "monospace", color: "#292329", fontWeight: 700 }}>
+                            <Typography variant="body2" sx={{ fontFamily: "monospace", color: "#0F172A", fontWeight: 700 }}>
                               {acc.account_number_masked || "—"}
                             </Typography>
                             {acc.account_number_masked && (
                               <Tooltip title="Copy Account Number">
-                                <IconButton size="small" onClick={() => handleCopy(acc.account_number_masked, "Account Number")} sx={{ color: "#60A5FA" }}>
+                                <IconButton size="small" onClick={() => handleCopy(acc.account_number_masked, "Account Number")} sx={{ color: "#2563EB" }}>
                                   <Copy size={13} />
                                 </IconButton>
                               </Tooltip>
@@ -1805,8 +2142,8 @@ export default function RetailerProfilePage() {
                         </TableCell>
 
                         {/* Holder Name */}
-                        <TableCell sx={{ borderBottom: "1px solid rgba(255, 255, 255, 0.05)", py: 1.8 }}>
-                          <Typography variant="body2" sx={{ color: "#FFFFFF", fontWeight: 600 }}>
+                        <TableCell sx={{ borderBottom: "1px solid #E2E8F0", py: 1.8 }}>
+                          <Typography variant="body2" sx={{ color: "#0F172A", fontWeight: 600 }}>
                             {acc.account_holder_name || "—"}
                           </Typography>
                         </TableCell>
@@ -2014,13 +2351,13 @@ export default function RetailerProfilePage() {
                     disabled={saving || !isPwdValid}
                     startIcon={<Lock size={16} />}
                     sx={{
-                      bgcolor: isPwdValid ? "#2563EB" : "rgba(37, 99, 235, 0.4)",
+                      bgcolor: isPwdValid ? brandPrimary : "rgba(100, 116, 139, 0.4)",
                       color: "#FFFFFF",
                       fontWeight: 700,
                       borderRadius: 2,
                       py: 1.2,
                       textTransform: "none",
-                      "&:hover": { bgcolor: "#1D4ED8" },
+                      "&:hover": { bgcolor: isPwdValid ? brandHover : "rgba(100, 116, 139, 0.4)" },
                     }}
                   >
                     {saving ? "Sending WhatsApp OTP..." : "Change Password"}
@@ -2144,13 +2481,13 @@ export default function RetailerProfilePage() {
                     disabled={saving || !isPinValid}
                     startIcon={<KeyRound size={16} />}
                     sx={{
-                      bgcolor: isPinValid ? "#2563EB" : "rgba(37, 99, 235, 0.4)",
+                      bgcolor: isPinValid ? brandPrimary : "rgba(100, 116, 139, 0.4)",
                       color: "#FFFFFF",
                       fontWeight: 700,
                       borderRadius: 2,
                       py: 1.2,
                       textTransform: "none",
-                      "&:hover": { bgcolor: "#1D4ED8" },
+                      "&:hover": { bgcolor: isPinValid ? brandHover : "rgba(100, 116, 139, 0.4)" },
                     }}
                   >
                     {saving ? "Sending WhatsApp OTP..." : "Change PIN"}
@@ -2172,18 +2509,23 @@ export default function RetailerProfilePage() {
               </Typography>
               <Stack spacing={3} alignItems="center">
                 <Avatar
-                  src={profile.photo.photo_url || ""}
+                  src={!avatarError && resolvedProfilePhoto ? resolvedProfilePhoto : undefined}
+                  slotProps={{
+                    img: {
+                      onError: () => setAvatarError(true),
+                    },
+                  }}
                   sx={{
                     width: 140,
                     height: 140,
-                    bgcolor: "#2563EB",
+                    bgcolor: brandPrimary,
                     fontSize: 44,
                     fontWeight: 800,
-                    border: "3px solid #3B82F6",
-                    boxShadow: "0 10px 25px rgba(37, 99, 235, 0.35)",
+                    border: `3px solid ${brandPrimary}`,
+                    boxShadow: `0 10px 25px ${brandPrimary}40`,
                   }}
                 >
-                  {profile.personal.retailer_name?.charAt(0) || "R"}
+                  {(profile.personal.owner_name || profile.personal.retailer_name || "R").charAt(0).toUpperCase()}
                 </Avatar>
 
                 <Button
@@ -2191,14 +2533,14 @@ export default function RetailerProfilePage() {
                   variant="contained"
                   disabled={saving}
                   startIcon={saving ? <CircularProgress size={16} color="inherit" /> : <Upload size={18} />}
-                  sx={{ bgcolor: "#2563EB", fontWeight: 700, borderRadius: 2.5, px: 3 }}
+                  sx={{ bgcolor: brandPrimary, fontWeight: 700, borderRadius: 2.5, px: 3, "&:hover": { bgcolor: brandHover } }}
                 >
-                  {saving ? "Uploading to B2..." : "Upload / Change Photo"}
+                  {saving ? "Uploading..." : "Upload / Change Photo"}
                   <input type="file" hidden accept="image/jpeg,image/png,image/webp" onChange={handlePhotoUpload} />
                 </Button>
 
                 <Typography variant="caption" sx={{ color: "#625B60", textAlign: "center" }}>
-                  PNG, JPG, or WEBP (Max 5 MB). Stored securely on Backblaze B2 Object Storage.
+                  PNG, JPG, or WEBP (Max 5 MB). Stored securely in persistent profile storage.
                 </Typography>
               </Stack>
             </Paper>
@@ -2267,22 +2609,22 @@ export default function RetailerProfilePage() {
                     No Dedicated Field RM Assigned
                   </Typography>
                   <Typography variant="body2" sx={{ color: "#625B60", mt: 0.5, maxWidth: 500, mx: "auto" }}>
-                    Your account is directly serviced by the Near4You Central Merchant Operations & Priority Support Desk.
+                    Your account is directly serviced by the {profile.company?.brand_name || brandDisplayName} Central Merchant Operations & Priority Support Desk.
                   </Typography>
                   <Stack direction="row" spacing={2} justifyContent="center" sx={{ mt: 3 }}>
                     <Button
                       href={`tel:${profile.company?.support_phone || "1800292982"}`}
                       variant="contained"
                       startIcon={<Headphones size={16} />}
-                      sx={{ bgcolor: "#2563EB", fontWeight: 700, borderRadius: 2 }}
+                      sx={{ bgcolor: brandPrimary, fontWeight: 700, borderRadius: 2, "&:hover": { bgcolor: brandHover } }}
                     >
                       Call Support ({profile.company?.support_phone || "1800 292 982"})
                     </Button>
                     <Button
-                      href={`mailto:${profile.company?.support_email || "support@near4you.store"}?subject=Retailer%20Account%20Assistance`}
+                      href={`mailto:${profile.company?.support_email || defaultSupportEmail}?subject=Retailer%20Account%20Assistance`}
                       variant="outlined"
                       startIcon={<Mail size={16} />}
-                      sx={{ color: "#60A5FA", borderColor: "#3B82F6", fontWeight: 700, borderRadius: 2 }}
+                      sx={{ color: brandPrimary, borderColor: brandPrimary, fontWeight: 700, borderRadius: 2 }}
                     >
                       Email Operations Desk
                     </Button>
@@ -2372,138 +2714,337 @@ export default function RetailerProfilePage() {
       )}
 
       {/* 10. COMPANY TAB */}
-      {activeTab === 9 && (
+      {activeTab === 9 && (() => {
+        const comp = profile.company || {};
+        const compLogo = comp.logo_url || brandLogo;
+        const compLegal = comp.company_legal_name || comp.legal_name || comp.company_name || brandCompanyName;
+        const compBrand = comp.brand_name || brandDisplayName;
+        const compPartnerInfo = comp.operating_partner_info || (compBrand ? `Official Operating Partner & Enterprise FinTech Network: ${compBrand}` : "");
+        const compPortalUrl = comp.corporate_portal_url || comp.official_website_url || comp.website_url || defaultWebsiteUrl;
+        const compRegBadge = comp.regulatory_status_badge || "RBI / NPCI Authorized";
+        const compEntityBadge = comp.entity_badge || "Registered Corporate";
+        const compCin = comp.cin_number || comp.cin;
+        const compGstin = comp.gstin;
+        const compEntityType = comp.business_entity_type;
+        const compSector = comp.industry_sector;
+        const compStatus = comp.operating_status;
+        const compHelpline = comp.support_helpline || comp.support_phone;
+        const compEmail = comp.support_email;
+        const compWhatsapp = comp.whatsapp_number;
+        const compWhatsappDigits = compWhatsapp ? compWhatsapp.replace(/\D/g, "") : "";
+        const compHours = comp.operating_hours || comp.support_hours;
+        const compDirectPhone = comp.direct_operations_line || comp.direct_phone;
+        const compHq = comp.registered_office_address || comp.headquarters;
+        const compWebsite = comp.official_website_url || comp.website_url || defaultWebsiteUrl;
+        const compOfficer =
+          comp.nodal_officer ||
+          (comp.grievance_officer_name && comp.grievance_officer_designation
+            ? `${comp.grievance_officer_name} (${comp.grievance_officer_designation})`
+            : comp.grievance_officer_name || comp.grievance_officer_designation);
+        const compGrievanceEmail = comp.grievance_escalation_email || comp.grievance_email;
+        const compTat =
+          comp.resolution_tat ||
+          [comp.tat_level_1, comp.tat_level_2].filter(Boolean).join(" | ") ||
+          null;
+
+        const hasHelpdesk = Boolean(compHelpline || compEmail || compWhatsapp || compHours || compDirectPhone);
+        const hasHqOrGrievance = Boolean(compHq || compWebsite || compOfficer || compGrievanceEmail || compTat);
+
+        return (
         <Grid container spacing={3}>
-          {/* Corporate Entity Profile */}
-          <Grid size={{ xs: 12, md: 6 }}>
-            <Paper elevation={0} sx={cardStyle}>
-              <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}>
-                <Typography variant="h6" sx={{ fontWeight: 800, color: "#FFFFFF" }}>
-                  Corporate Entity Profile
-                </Typography>
-                <Chip
-                  icon={<ShieldCheck size={13} color="#22C55E" />}
-                  label="NPCI / RBI Authorized"
-                  size="small"
-                  sx={verifiedBadgeStyle}
-                />
-              </Stack>
-              <Stack spacing={1.5}>
-                <DataRow label="Company Legal Name" value={profile.company?.company_name || "SUPER REX PRODUCTS PRIVATE LIMITED"} />
-                <DataRow label="Brand / Network" value={profile.company?.brand_name || "Near4You Enterprise Network"} />
-                <DataRow
-                  label="Corporate Identity Number (CIN)"
-                  value={profile.company?.cin || "U72900TN2024PTC168920"}
-                  onCopy={() => handleCopy(profile.company?.cin || "U72900TN2024PTC168920", "CIN")}
-                />
-                <DataRow
-                  label="GSTIN"
-                  value={profile.company?.gstin || "33AAACP1234F1Z5"}
-                  onCopy={() => handleCopy(profile.company?.gstin || "33AAACP1234F1Z5", "GSTIN")}
-                />
-                <DataRow label="Business Entity Type" value="Private Limited Company" />
-                <DataRow label="Industry Sector" value="FinTech, Payments & Banking Correspondent Network" />
-                <DataRow label="Operating Status" value="ACTIVE & REGULATED" isStatus />
+          {/* Company Branding & Header Card */}
+          <Grid size={{ xs: 12 }}>
+            <Paper
+              elevation={0}
+              sx={{
+                p: { xs: 3, md: 3.5 },
+                borderRadius: 4,
+                position: "relative",
+                overflow: "hidden",
+                background: `linear-gradient(135deg, ${brandPrimary}0D 0%, rgba(255,255,255,0.98) 100%)`,
+                border: `1.5px solid ${brandBorder}`,
+                boxShadow: "0 10px 30px -10px rgba(0,0,0,0.06)",
+              }}
+            >
+              <Stack
+                direction={{ xs: "column", sm: "row" }}
+                spacing={3}
+                alignItems={{ xs: "flex-start", sm: "center" }}
+                justifyContent="space-between"
+              >
+                <Stack direction="row" spacing={2.5} alignItems="center">
+                  <Box
+                    sx={{
+                      width: { xs: 70, sm: 84 },
+                      height: { xs: 70, sm: 84 },
+                      borderRadius: 3,
+                      p: 1.5,
+                      bgcolor: "#FFFFFF",
+                      border: "1.5px solid #E2E8F0",
+                      boxShadow: "0 8px 20px rgba(0,0,0,0.05)",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      flexShrink: 0,
+                    }}
+                  >
+                    <Box
+                      component="img"
+                      src={compLogo}
+                      alt={compBrand}
+                      onError={(e: any) => {
+                        e.currentTarget.onerror = null;
+                        e.currentTarget.src = brandMark;
+                      }}
+                      sx={{
+                        maxWidth: "100%",
+                        maxHeight: "100%",
+                        objectFit: "contain",
+                      }}
+                    />
+                  </Box>
+                  <Box>
+                    <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 0.5, flexWrap: "wrap", gap: 1 }}>
+                      <Typography variant="h5" sx={{ fontWeight: 900, color: "#0F172A", letterSpacing: "-0.02em" }}>
+                        {compLegal}
+                      </Typography>
+                      {compRegBadge && (
+                        <Chip
+                          icon={<ShieldCheck size={14} color="#16A34A" />}
+                          label={compRegBadge}
+                          size="small"
+                          sx={verifiedBadgeStyle}
+                        />
+                      )}
+                    </Stack>
+                    {(compPartnerInfo || compBrand) && (
+                      <Typography variant="body2" sx={{ color: "#64748B", fontWeight: 500 }}>
+                        {compPartnerInfo}
+                        {compPartnerInfo && compBrand && !compPartnerInfo.toLowerCase().includes(compBrand.toLowerCase()) ? ": " : ""}
+                        {compBrand && !compPartnerInfo.toLowerCase().includes(compBrand.toLowerCase()) && (
+                          <strong style={{ color: brandPrimary }}>{compBrand}</strong>
+                        )}
+                      </Typography>
+                    )}
+                  </Box>
+                </Stack>
+
+                {compPortalUrl && (
+                  <Button
+                    href={compPortalUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    variant="outlined"
+                    endIcon={<ExternalLink size={15} />}
+                    sx={{
+                      borderColor: brandBorder,
+                      color: brandPrimary,
+                      fontWeight: 700,
+                      borderRadius: 2.5,
+                      px: 2.5,
+                      py: 1,
+                      textTransform: "none",
+                      flexShrink: 0,
+                      "&:hover": { borderColor: brandPrimary, bgcolor: brandLight },
+                    }}
+                  >
+                    Visit Corporate Portal
+                  </Button>
+                )}
               </Stack>
             </Paper>
           </Grid>
 
-          {/* Central Helpdesk & Support Channels */}
+          {/* Corporate Entity Profile */}
+          <Grid size={{ xs: 12, md: hasHelpdesk ? 6 : 12 }}>
+            <Paper elevation={0} sx={{ ...cardStyle, height: "100%" }}>
+              <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}>
+                <Typography variant="h6" sx={cardTitleStyle}>
+                  Corporate Entity Profile
+                </Typography>
+                {compEntityBadge && (
+                  <Chip
+                    icon={<ShieldCheck size={13} color="#22C55E" />}
+                    label={compEntityBadge}
+                    size="small"
+                    sx={verifiedBadgeStyle}
+                  />
+                )}
+              </Stack>
+              <Stack spacing={1.5}>
+                {compLegal && (
+                  <DataRow
+                    label="Company Legal Name"
+                    value={compLegal}
+                    onCopy={() => handleCopy(compLegal, "Company Legal Name")}
+                  />
+                )}
+                {compBrand && <DataRow label="Brand / Network" value={compBrand} />}
+                {compCin && (
+                  <DataRow
+                    label="Corporate Identity Number (CIN)"
+                    value={compCin}
+                    onCopy={() => handleCopy(compCin, "CIN")}
+                  />
+                )}
+                {compGstin && (
+                  <DataRow
+                    label="GSTIN"
+                    value={compGstin}
+                    onCopy={() => handleCopy(compGstin, "GSTIN")}
+                  />
+                )}
+                {compEntityType && <DataRow label="Business Entity Type" value={compEntityType} />}
+                {compSector && <DataRow label="Industry Sector" value={compSector} />}
+                {compStatus && <DataRow label="Operating Status" value={compStatus} isStatus />}
+              </Stack>
+            </Paper>
+          </Grid>
+
+          {/* Merchant Helpdesk & Support Channels */}
+          {hasHelpdesk && (
           <Grid size={{ xs: 12, md: 6 }}>
-            <Paper elevation={0} sx={cardStyle}>
+            <Paper elevation={0} sx={{ ...cardStyle, height: "100%" }}>
               <Typography variant="h6" sx={cardTitleStyle}>
                 Merchant Helpdesk & Support Channels
               </Typography>
               <Stack spacing={1.5}>
-                <DataRow
-                  label="Toll-Free Support Helpline"
-                  value={profile.company?.support_phone || "1800 292 982"}
-                  onCopy={() => handleCopy(profile.company?.support_phone || "1800 292 982", "Support Phone")}
-                  action={
-                    <Button
-                      href={`tel:${profile.company?.support_phone || "1800292982"}`}
-                      variant="contained"
-                      size="small"
-                      startIcon={<PhoneCall size={13} />}
-                      sx={{ bgcolor: "#0284C7", fontWeight: 700, fontSize: "0.75rem", "&:hover": { bgcolor: "#0369A1" } }}
-                    >
-                      Call Helpline
-                    </Button>
-                  }
-                />
-                <DataRow
-                  label="Official Support Email"
-                  value={profile.company?.support_email || "support@near4you.store"}
-                  onCopy={() => handleCopy(profile.company?.support_email || "support@near4you.store", "Support Email")}
-                  action={
-                    <Button
-                      href={`mailto:${profile.company?.support_email || "support@near4you.store"}?subject=Retailer%20Support%20Enquiry`}
-                      variant="outlined"
-                      size="small"
-                      startIcon={<Mail size={13} />}
-                      sx={{ color: "#60A5FA", borderColor: "#3B82F6", fontWeight: 700, fontSize: "0.75rem" }}
-                    >
-                      Email Us
-                    </Button>
-                  }
-                />
-                <DataRow
-                  label="WhatsApp Business Desk"
-                  value={profile.company?.whatsapp_number || "+91 70139 14767"}
-                  onCopy={() => handleCopy(profile.company?.whatsapp_number || "+91 70139 14767", "WhatsApp Number")}
-                  action={
-                    <Button
-                      href={`https://wa.me/917013914767?text=${encodeURIComponent("Hello Near4You Support, I need assistance with my Retailer Account.")}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      variant="contained"
-                      size="small"
-                      startIcon={<MessageSquare size={13} />}
-                      sx={{ bgcolor: "#16A34A", fontWeight: 700, fontSize: "0.75rem", "&:hover": { bgcolor: "#15803D" } }}
-                    >
-                      WhatsApp
-                    </Button>
-                  }
-                />
-                <DataRow label="Operating Hours" value={profile.company?.support_hours || "Monday - Saturday | 09:00 AM - 07:00 PM IST"} />
-                <DataRow label="Direct Operations Line" value={profile.company?.direct_phone || "+91 44 4892 9820"} />
+                {compHelpline && (
+                  <DataRow
+                    label="Toll-Free Support Helpline"
+                    value={compHelpline}
+                    href={`tel:${compHelpline.replace(/\s+/g, "")}`}
+                    onCopy={() => handleCopy(compHelpline, "Support Helpline")}
+                    action={
+                      <Button
+                        href={`tel:${compHelpline.replace(/\s+/g, "")}`}
+                        variant="contained"
+                        size="small"
+                        startIcon={<PhoneCall size={13} />}
+                        sx={{ bgcolor: brandPrimary, fontWeight: 700, fontSize: "0.75rem", "&:hover": { bgcolor: brandHover } }}
+                      >
+                        Call Helpline
+                      </Button>
+                    }
+                  />
+                )}
+                {compEmail && (
+                  <DataRow
+                    label="Official Support Email"
+                    value={compEmail}
+                    href={`mailto:${compEmail}?subject=Retailer%20Support%20Enquiry`}
+                    onCopy={() => handleCopy(compEmail, "Support Email")}
+                    action={
+                      <Button
+                        href={`mailto:${compEmail}?subject=Retailer%20Support%20Enquiry`}
+                        variant="outlined"
+                        size="small"
+                        startIcon={<Mail size={13} />}
+                        sx={{ color: brandPrimary, borderColor: brandBorder, fontWeight: 700, fontSize: "0.75rem", "&:hover": { borderColor: brandPrimary } }}
+                      >
+                        Email Us
+                      </Button>
+                    }
+                  />
+                )}
+                {compWhatsapp && (
+                  <DataRow
+                    label="WhatsApp Business Desk"
+                    value={compWhatsapp}
+                    href={`tel:${compWhatsapp.replace(/\s+/g, "")}`}
+                    onCopy={() => handleCopy(compWhatsapp, "WhatsApp Number")}
+                    action={
+                      compWhatsappDigits ? (
+                        <Button
+                          href={`https://wa.me/${compWhatsappDigits}?text=${encodeURIComponent(`Hello ${compBrand} Support, I need assistance with my Retailer Account.`)}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          variant="contained"
+                          size="small"
+                          startIcon={<MessageSquare size={13} />}
+                          sx={{ bgcolor: "#16A34A", fontWeight: 700, fontSize: "0.75rem", "&:hover": { bgcolor: "#15803D" } }}
+                        >
+                          WhatsApp
+                        </Button>
+                      ) : undefined
+                    }
+                  />
+                )}
+                {compHours && <DataRow label="Operating Hours" value={compHours} />}
+                {compDirectPhone && (
+                  <DataRow
+                    label="Direct Operations Line"
+                    value={compDirectPhone}
+                    href={`tel:${compDirectPhone.replace(/\s+/g, "")}`}
+                    onCopy={() => handleCopy(compDirectPhone, "Direct Operations Line")}
+                  />
+                )}
               </Stack>
             </Paper>
           </Grid>
+          )}
 
           {/* Registered Headquarters & Grievance Redressal */}
+          {hasHqOrGrievance && (
           <Grid size={{ xs: 12 }}>
             <Paper elevation={0} sx={cardStyle}>
               <Typography variant="h6" sx={cardTitleStyle}>
                 Registered Headquarters & Grievance Redressal
               </Typography>
               <Grid container spacing={3}>
-                <Grid size={{ xs: 12, md: 6 }}>
-                  <Stack spacing={1.5}>
-                    <DataRow
-                      label="Corporate Registered Office Address"
-                      value={profile.company?.headquarters || "Shop No: 7, 1st Floor, Chittaramma Temple Complex, Moosapet, Hyderabad, Telangana - 500018, India"}
-                      onCopy={() => handleCopy(profile.company?.headquarters || "Shop No: 7, 1st Floor, Chittaramma Temple Complex, Moosapet, Hyderabad, Telangana - 500018, India", "Office Address")}
-                    />
-                    <DataRow label="Official Website Portal" value={profile.company?.website_url || "https://near4you.store"} />
-                  </Stack>
-                </Grid>
-                <Grid size={{ xs: 12, md: 6 }}>
-                  <Stack spacing={1.5}>
-                    <DataRow label="Grievance Redressal Officer" value={profile.company?.nodal_officer || "Grievance Redressal Officer, Near4You"} />
-                    <DataRow
-                      label="Grievance Escalation Email"
-                      value={profile.company?.grievance_email || "grievance@near4you.store"}
-                      onCopy={() => handleCopy(profile.company?.grievance_email || "grievance@near4you.store", "Grievance Email")}
-                    />
-                    <DataRow label="Resolution Turnaround Time" value="Level 1: 24h | Grievance Escalation: 48-72h" />
-                  </Stack>
-                </Grid>
+                {(compHq || compWebsite) && (
+                  <Grid size={{ xs: 12, md: 6 }}>
+                    <Stack spacing={1.5}>
+                      {compHq && (
+                        <DataRow
+                          label="Corporate Registered Office Address"
+                          value={compHq}
+                          onCopy={() => handleCopy(compHq, "Office Address")}
+                        />
+                      )}
+                      {compWebsite && (
+                        <DataRow
+                          label="Official Website Portal"
+                          value={compWebsite}
+                          href={compWebsite}
+                          external
+                          onCopy={() => handleCopy(compWebsite, "Website URL")}
+                        />
+                      )}
+                    </Stack>
+                  </Grid>
+                )}
+                {(compOfficer || compGrievanceEmail || compTat) && (
+                  <Grid size={{ xs: 12, md: 6 }}>
+                    <Stack spacing={1.5}>
+                      {compOfficer && (
+                        <DataRow
+                          label="Grievance Redressal Officer"
+                          value={compOfficer}
+                          onCopy={() => handleCopy(compOfficer, "Grievance Officer")}
+                        />
+                      )}
+                      {compGrievanceEmail && (
+                        <DataRow
+                          label="Grievance Escalation Email"
+                          value={compGrievanceEmail}
+                          href={`mailto:${compGrievanceEmail}?subject=Grievance%20Escalation`}
+                          onCopy={() => handleCopy(compGrievanceEmail, "Grievance Email")}
+                        />
+                      )}
+                      {compTat && <DataRow label="Resolution Turnaround Time" value={compTat} />}
+                    </Stack>
+                  </Grid>
+                )}
               </Grid>
             </Paper>
           </Grid>
+          )}
         </Grid>
-      )}
+        );
+      })()}
+        </motion.div>
+      </AnimatePresence>
 
       {/* ── UPDATE EMAIL OTP DIALOG ── */}
       <Dialog
@@ -2514,24 +3055,23 @@ export default function RetailerProfilePage() {
         PaperProps={{
           sx: {
             bgcolor: "#FFFFFF",
-            backgroundImage: "linear-gradient(180deg, rgba(30, 41, 59, 0.95) 0%, #FFFFFF 100%)",
-            border: "1px solid rgba(59, 130, 246, 0.3)",
+            border: "1px solid #E2E8F0",
             borderRadius: 3.5,
-            boxShadow: "0 25px 50px -12px rgba(0, 0, 0, 0.6)",
+            boxShadow: "0 25px 50px -12px rgba(0, 0, 0, 0.2)",
             p: 1,
           },
         }}
       >
         <DialogTitle sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", pb: 1 }}>
           <Stack direction="row" spacing={1.5} alignItems="center">
-            <Box sx={{ p: 1, bgcolor: "rgba(59, 130, 246, 0.15)", borderRadius: 2 }}>
-              <Mail size={20} color="#60A5FA" />
+            <Box sx={{ p: 1, bgcolor: brandLight, borderRadius: 2 }}>
+              <Mail size={20} color={brandPrimary} />
             </Box>
             <Box>
-              <Typography variant="h6" sx={{ color: "#FFFFFF", fontWeight: 800, fontSize: "1.1rem" }}>
+              <Typography variant="h6" sx={{ color: "#0F172A", fontWeight: 800, fontSize: "1.1rem" }}>
                 Update Email Address
               </Typography>
-              <Typography variant="caption" sx={{ color: "#625B60" }}>
+              <Typography variant="caption" sx={{ color: "#64748B" }}>
                 Two-step OTP verification required
               </Typography>
             </Box>
@@ -2540,7 +3080,7 @@ export default function RetailerProfilePage() {
             size="small"
             onClick={handleCloseEmailModal}
             disabled={sendingEmailOtp || verifyingEmailOtp}
-            sx={{ color: "#625B60", "&:hover": { color: "#FFFFFF" } }}
+            sx={{ color: "#64748B", "&:hover": { color: "#0F172A" } }}
           >
             <X size={18} />
           </IconButton>
@@ -2552,9 +3092,9 @@ export default function RetailerProfilePage() {
               severity="error"
               sx={{
                 mb: 2.5,
-                bgcolor: "rgba(239, 68, 68, 0.15)",
-                color: "#FCA5A5",
-                border: "1px solid rgba(239, 68, 68, 0.3)",
+                bgcolor: "#FEF2F2",
+                color: "#991B1B",
+                border: "1px solid #F87171",
                 borderRadius: 2,
                 fontSize: "0.82rem",
                 "& .MuiAlert-icon": { color: "#EF4444" },
@@ -2565,11 +3105,11 @@ export default function RetailerProfilePage() {
           )}
 
           {/* Current Verified Email Info */}
-          <Box sx={{ p: 1.5, bgcolor: "rgba(255, 255, 255, 0.03)", borderRadius: 2, border: "1px solid rgba(255, 255, 255, 0.06)", mb: 2.5 }}>
-            <Typography variant="caption" sx={{ color: "#625B60", display: "block", fontWeight: 600 }}>
+          <Box sx={{ p: 1.5, bgcolor: "#F8FAFC", borderRadius: 2, border: "1px solid #E2E8F0", mb: 2.5 }}>
+            <Typography variant="caption" sx={{ color: "#64748B", display: "block", fontWeight: 600 }}>
               CURRENT VERIFIED EMAIL
             </Typography>
-            <Typography variant="body2" sx={{ color: "#FFFFFF", fontWeight: 700, mt: 0.2 }}>
+            <Typography variant="body2" sx={{ color: "#0F172A", fontWeight: 700, mt: 0.2 }}>
               {profile?.contact?.email_raw || profile?.contact?.email_masked || "—"}
             </Typography>
           </Box>
@@ -2596,14 +3136,14 @@ export default function RetailerProfilePage() {
                 disabled={sendingEmailOtp || !newEmail}
                 startIcon={sendingEmailOtp ? <CircularProgress size={16} color="inherit" /> : <Mail size={16} />}
                 sx={{
-                  bgcolor: "#2563EB",
+                  bgcolor: brandPrimary,
                   color: "#FFFFFF",
                   fontWeight: 700,
                   py: 1.2,
                   borderRadius: 2.5,
                   textTransform: "none",
-                  boxShadow: "0 4px 14px rgba(37, 99, 235, 0.4)",
-                  "&:hover": { bgcolor: "#1D4ED8" },
+                  boxShadow: `0 4px 14px ${brandPrimary}40`,
+                  "&:hover": { bgcolor: brandHover },
                 }}
               >
                 {sendingEmailOtp ? "Sending Verification Code..." : "Send Verification OTP"}
@@ -2611,12 +3151,12 @@ export default function RetailerProfilePage() {
             </Stack>
           ) : (
             <Stack spacing={2.5}>
-              <Box sx={{ p: 1.5, bgcolor: "rgba(59, 130, 246, 0.08)", borderRadius: 2, border: "1px solid rgba(59, 130, 246, 0.2)" }}>
-                <Typography variant="caption" sx={{ color: "#625B60", display: "block" }}>
+              <Box sx={{ p: 1.5, bgcolor: brandLight, borderRadius: 2, border: `1px solid ${brandBorder}` }}>
+                <Typography variant="caption" sx={{ color: "#64748B", display: "block" }}>
                   VERIFICATION CODE SENT TO
                 </Typography>
                 <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mt: 0.3 }}>
-                  <Typography variant="body2" sx={{ color: "#60A5FA", fontWeight: 700 }}>
+                  <Typography variant="body2" sx={{ color: brandPrimary, fontWeight: 700 }}>
                     {newEmail}
                   </Typography>
                   <Button
@@ -2626,7 +3166,7 @@ export default function RetailerProfilePage() {
                       setEmailOtp("");
                       setEmailModalError(null);
                     }}
-                    sx={{ color: "#625B60", fontSize: "0.72rem", textTransform: "none", p: 0, minWidth: 0 }}
+                    sx={{ color: "#64748B", fontSize: "0.72rem", textTransform: "none", p: 0, minWidth: 0, "&:hover": { color: "#0F172A" } }}
                   >
                     Change
                   </Button>
@@ -2646,21 +3186,21 @@ export default function RetailerProfilePage() {
                 placeholder="123456"
                 inputProps={{
                   maxLength: 6,
-                  style: { textAlign: "center", letterSpacing: "8px", fontSize: "1.3rem", fontWeight: 700 },
+                  style: { textAlign: "center", letterSpacing: "8px", fontSize: "1.3rem", fontWeight: 700, color: "#0F172A" },
                 }}
                 sx={inputStyle}
                 helperText="Enter the 6-digit code received in your inbox."
               />
 
               <Stack direction="row" justifyContent="space-between" alignItems="center">
-                <Typography variant="caption" sx={{ color: "#625B60" }}>
+                <Typography variant="caption" sx={{ color: "#64748B" }}>
                   Didn't receive the code?
                 </Typography>
                 <Button
                   size="small"
                   onClick={handleSendEmailOtp}
                   disabled={resendTimer > 0 || sendingEmailOtp}
-                  sx={{ color: resendTimer > 0 ? "#64748B" : "#60A5FA", fontSize: "0.75rem", textTransform: "none", fontWeight: 700 }}
+                  sx={{ color: resendTimer > 0 ? "#94A3B8" : brandPrimary, fontSize: "0.75rem", textTransform: "none", fontWeight: 700 }}
                 >
                   {resendTimer > 0 ? `Resend code in ${resendTimer}s` : "Resend OTP"}
                 </Button>
@@ -2668,11 +3208,11 @@ export default function RetailerProfilePage() {
 
               <Alert
                 severity="info"
-                icon={<ShieldCheck size={16} color="#60A5FA" />}
+                icon={<ShieldCheck size={16} color={brandPrimary} />}
                 sx={{
-                  bgcolor: "#FAF8F9",
-                  color: "#625B60",
-                  border: "1px solid rgba(59, 130, 246, 0.15)",
+                  bgcolor: brandLight,
+                  color: "#0F172A",
+                  border: `1px solid ${brandBorder}`,
                   borderRadius: 2,
                   fontSize: "0.75rem",
                   py: 0.5,
@@ -2716,11 +3256,10 @@ export default function RetailerProfilePage() {
         PaperProps={{
           sx: {
             bgcolor: "#FFFFFF",
-            backgroundImage: "linear-gradient(135deg, rgba(30, 41, 59, 0.95) 0%, #FFFFFF 100%)",
-            border: "1px solid rgba(37, 99, 235, 0.3)",
+            border: "1px solid #E2E8F0",
             borderRadius: 3.5,
-            boxShadow: "0 25px 50px -12px rgba(41, 35, 41, 0.08)",
-            color: "#FFFFFF",
+            boxShadow: "0 25px 50px -12px rgba(0, 0, 0, 0.2)",
+            color: "#0F172A",
             p: 1,
           },
         }}
@@ -2731,10 +3270,10 @@ export default function RetailerProfilePage() {
               <MessageCircle size={20} color="#25D366" />
             </Box>
             <Box>
-              <Typography variant="h6" sx={{ fontWeight: 800, fontSize: "1.1rem", color: "#FFFFFF" }}>
+              <Typography variant="h6" sx={{ fontWeight: 800, fontSize: "1.1rem", color: "#0F172A" }}>
                 WhatsApp Authorization
               </Typography>
-              <Typography variant="caption" sx={{ color: "#625B60" }}>
+              <Typography variant="caption" sx={{ color: "#64748B" }}>
                 {secOtpAction === "PASSWORD" ? "Update Account Password" : "Update Transaction MPIN"}
               </Typography>
             </Box>
@@ -2742,7 +3281,7 @@ export default function RetailerProfilePage() {
           <IconButton
             onClick={() => setSecOtpModalOpen(false)}
             disabled={secOtpSending || secOtpVerifying}
-            sx={{ color: "#625B60", "&:hover": { color: "#FFFFFF" } }}
+            sx={{ color: "#64748B", "&:hover": { color: "#0F172A" } }}
           >
             <X size={18} />
           </IconButton>
@@ -2754,24 +3293,24 @@ export default function RetailerProfilePage() {
               severity="info"
               icon={<ShieldCheck size={18} />}
               sx={{
-                bgcolor: "rgba(37, 99, 235, 0.12)",
-                color: "#93C5FD",
-                border: "1px solid rgba(37, 99, 235, 0.25)",
-                "& .MuiAlert-icon": { color: "#60A5FA" },
+                bgcolor: "#EFF6FF",
+                color: "#1E40AF",
+                border: "1px solid #BFDBFE",
+                "& .MuiAlert-icon": { color: "#2563EB" },
                 fontSize: "0.82rem",
               }}
             >
               A 6-digit one-time passcode has been sent to your registered WhatsApp mobile number{" "}
-              <strong style={{ color: "#FFFFFF" }}>{secMaskedMobile}</strong>.
+              <strong style={{ color: "#0F172A" }}>{secMaskedMobile}</strong>.
             </Alert>
 
             {secOtpError && (
               <Alert
                 severity="error"
                 sx={{
-                  bgcolor: "rgba(239, 68, 68, 0.15)",
-                  color: "#FCA5A5",
-                  border: "1px solid rgba(239, 68, 68, 0.3)",
+                  bgcolor: "#FEF2F2",
+                  color: "#991B1B",
+                  border: "1px solid #F87171",
                   fontSize: "0.82rem",
                 }}
               >
@@ -2780,7 +3319,7 @@ export default function RetailerProfilePage() {
             )}
 
             <Box sx={{ textAlign: "center", py: 1 }}>
-              <Typography variant="caption" sx={{ color: "#625B60", mb: 1, display: "block" }}>
+              <Typography variant="caption" sx={{ color: "#64748B", mb: 1, display: "block" }}>
                 ENTER 6-DIGIT WHATSAPP OTP
               </Typography>
               <TextField
@@ -2800,23 +3339,23 @@ export default function RetailerProfilePage() {
                     letterSpacing: "8px",
                     fontSize: "1.4rem",
                     fontWeight: 800,
-                    color: "#60A5FA",
+                    color: "#0F172A",
                   },
                 }}
                 sx={{
                   "& .MuiOutlinedInput-root": {
-                    bgcolor: "#FFFFFF",
+                    bgcolor: "#F8FAFC",
                     borderRadius: 2.5,
-                    "& fieldset": { borderColor: "rgba(37, 99, 235, 0.4)" },
-                    "&:hover fieldset": { borderColor: "#3B82F6" },
-                    "&.Mui-focused fieldset": { borderColor: "#60A5FA" },
+                    "& fieldset": { borderColor: "#CBD5E1" },
+                    "&:hover fieldset": { borderColor: "#94A3B8" },
+                    "&.Mui-focused fieldset": { borderColor: brandPrimary },
                   },
                 }}
               />
             </Box>
 
             <Stack direction="row" justifyContent="space-between" alignItems="center">
-              <Typography variant="caption" sx={{ color: "#625B60" }}>
+              <Typography variant="caption" sx={{ color: "#64748B" }}>
                 Valid for 10 minutes
               </Typography>
               <Button
@@ -2824,14 +3363,14 @@ export default function RetailerProfilePage() {
                 disabled={secOtpResendTimer > 0 || secOtpSending || secOtpVerifying}
                 size="small"
                 startIcon={secOtpSending ? <CircularProgress size={14} color="inherit" /> : <RefreshCw size={14} />}
-                sx={{ color: secOtpResendTimer > 0 ? "#64748B" : "#38BDF8", textTransform: "none", fontSize: "0.78rem" }}
+                sx={{ color: secOtpResendTimer > 0 ? "#94A3B8" : brandPrimary, textTransform: "none", fontSize: "0.78rem", fontWeight: 700 }}
               >
                 {secOtpResendTimer > 0 ? `Resend in ${secOtpResendTimer}s` : "Resend WhatsApp OTP"}
               </Button>
             </Stack>
 
-            <Box sx={{ p: 1.25, borderRadius: 1.5, bgcolor: "rgba(239, 68, 68, 0.08)", border: "1px dashed rgba(239, 68, 68, 0.25)" }}>
-              <Typography variant="caption" sx={{ color: "#F87171", display: "block", textAlign: "center", fontSize: "0.75rem" }}>
+            <Box sx={{ p: 1.25, borderRadius: 1.5, bgcolor: "#FEF2F2", border: "1px dashed #F87171" }}>
+              <Typography variant="caption" sx={{ color: "#DC2626", display: "block", textAlign: "center", fontSize: "0.75rem" }}>
                 Strict Verification: If an invalid or expired OTP is entered, changes will NOT be saved to the database.
               </Typography>
             </Box>
@@ -2842,7 +3381,7 @@ export default function RetailerProfilePage() {
           <Button
             onClick={() => setSecOtpModalOpen(false)}
             disabled={secOtpSending || secOtpVerifying}
-            sx={{ color: "#625B60", textTransform: "none" }}
+            sx={{ color: "#64748B", textTransform: "none" }}
           >
             Cancel
           </Button>
@@ -2852,14 +3391,14 @@ export default function RetailerProfilePage() {
             variant="contained"
             startIcon={secOtpVerifying ? <CircularProgress size={16} color="inherit" /> : <CheckCircle2 size={16} />}
             sx={{
-              bgcolor: "#2563EB",
+              bgcolor: brandPrimary,
               color: "#FFFFFF",
               fontWeight: 700,
               textTransform: "none",
               px: 3,
               borderRadius: 2.5,
-              boxShadow: "0 4px 14px rgba(37, 99, 235, 0.4)",
-              "&:hover": { bgcolor: "#1D4ED8" },
+              boxShadow: `0 4px 14px ${brandPrimary}40`,
+              "&:hover": { bgcolor: brandHover },
             }}
           >
             {secOtpVerifying ? "Verifying & Saving..." : `Verify & Update ${secOtpAction === "PASSWORD" ? "Password" : "MPIN"}`}
@@ -2876,35 +3415,35 @@ export default function RetailerProfilePage() {
         PaperProps={{
           sx: {
             bgcolor: "#FFFFFF",
-            border: "1px solid rgba(255, 255, 255, 0.15)",
+            border: "1px solid #E2E8F0",
             borderRadius: 3.5,
             overflow: "hidden",
-            boxShadow: "0 25px 60px rgba(41, 35, 41, 0.08)",
+            boxShadow: "0 25px 60px rgba(0, 0, 0, 0.2)",
           },
         }}
       >
-        <DialogTitle sx={{ p: 2.5, bgcolor: "rgba(30, 41, 59, 0.7)", borderBottom: "1px solid #E8E2E5" }}>
+        <DialogTitle sx={{ p: 2.5, bgcolor: "#F8FAFC", borderBottom: "1px solid #E2E8F0" }}>
           <Stack direction="row" justifyContent="space-between" alignItems="center">
             <Stack direction="row" alignItems="center" spacing={1.5}>
-              <Box sx={{ p: 1, bgcolor: "rgba(59, 130, 246, 0.15)", borderRadius: 2 }}>
-                <FileCheck size={20} color="#60A5FA" />
+              <Box sx={{ p: 1, bgcolor: brandLight, borderRadius: 2 }}>
+                <FileCheck size={20} color={brandPrimary} />
               </Box>
               <Box>
-                <Typography variant="subtitle1" sx={{ color: "#FFFFFF", fontWeight: 800 }}>
+                <Typography variant="subtitle1" sx={{ color: "#0F172A", fontWeight: 800 }}>
                   {selectedDoc?.title || "Verification Document"}
                 </Typography>
-                <Typography variant="caption" sx={{ color: "#625B60" }}>
+                <Typography variant="caption" sx={{ color: "#64748B" }}>
                   {selectedDoc?.fileName}
                 </Typography>
               </Box>
             </Stack>
-            <IconButton onClick={() => setSelectedDoc(null)} sx={{ color: "#625B60", "&:hover": { color: "#FFFFFF" } }}>
+            <IconButton onClick={() => setSelectedDoc(null)} sx={{ color: "#64748B", "&:hover": { color: "#0F172A" } }}>
               <X size={20} />
             </IconButton>
           </Stack>
         </DialogTitle>
 
-        <DialogContent sx={{ p: 2, bgcolor: "#020617", minHeight: 480, display: "flex", alignItems: "center", justifyContent: "center" }}>
+        <DialogContent sx={{ p: 2, bgcolor: "#0F172A", minHeight: 480, display: "flex", alignItems: "center", justifyContent: "center" }}>
           {selectedDoc && (
             selectedDoc.url.toLowerCase().endsWith(".pdf") ? (
               <Box
@@ -2930,14 +3469,14 @@ export default function RetailerProfilePage() {
                   maxHeight: "70vh",
                   objectFit: "contain",
                   borderRadius: 2,
-                  boxShadow: "0 10px 30px rgba(41, 35, 41, 0.06)",
+                  boxShadow: "0 10px 30px rgba(0, 0, 0, 0.3)",
                 }}
               />
             )
           )}
         </DialogContent>
 
-        <DialogActions sx={{ p: 2, bgcolor: "rgba(30, 41, 59, 0.5)", borderTop: "1px solid #E8E2E5", justifyContent: "space-between" }}>
+        <DialogActions sx={{ p: 2, bgcolor: "#F8FAFC", borderTop: "1px solid #E2E8F0", justifyContent: "space-between" }}>
           <Button
             variant="outlined"
             size="small"
@@ -2945,7 +3484,7 @@ export default function RetailerProfilePage() {
             href={selectedDoc?.url}
             target="_blank"
             rel="noopener noreferrer"
-            sx={{ color: "#625B60", borderColor: "rgba(255, 255, 255, 0.15)", textTransform: "none" }}
+            sx={{ color: "#64748B", borderColor: "#CBD5E1", textTransform: "none", "&:hover": { borderColor: "#94A3B8", color: "#0F172A" } }}
           >
             Open in New Tab
           </Button>
@@ -2959,11 +3498,11 @@ export default function RetailerProfilePage() {
               download={selectedDoc?.fileName || "document"}
               target="_blank"
               rel="noopener noreferrer"
-              sx={{ bgcolor: "#2563EB", fontWeight: 700, textTransform: "none", "&:hover": { bgcolor: "#1D4ED8" } }}
+              sx={{ bgcolor: brandPrimary, fontWeight: 700, textTransform: "none", "&:hover": { bgcolor: brandHover } }}
             >
               Download
             </Button>
-            <Button variant="outlined" size="small" onClick={() => setSelectedDoc(null)} sx={{ color: "#292329", textTransform: "none" }}>
+            <Button variant="outlined" size="small" onClick={() => setSelectedDoc(null)} sx={{ color: "#0F172A", borderColor: "#CBD5E1", textTransform: "none" }}>
               Close
             </Button>
           </Stack>
@@ -2997,39 +3536,81 @@ function DataRow({
   onCopy,
   isStatus,
   action,
+  href,
+  external,
 }: {
   label: string;
   value?: string | number | null;
   onCopy?: () => void;
   isStatus?: boolean;
   action?: React.ReactNode;
+  href?: string | null;
+  external?: boolean;
 }) {
   const displayVal = value !== null && value !== undefined && value !== "" ? String(value) : "—";
+  const [copied, setCopied] = useState(false);
+
+  const handleCopyClick = () => {
+    if (onCopy) {
+      onCopy();
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    }
+  };
 
   return (
     <Box sx={rowBoxStyle}>
       <Typography variant="caption" sx={labelStyle}>
         {label}
       </Typography>
-      <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mt: 0.4 }}>
-        <Typography
-          variant="body1"
-          sx={{
-            color: isStatus ? "#4ADE80" : "#FFFFFF",
-            fontWeight: 600,
-            wordBreak: "break-all",
-          }}
-        >
-          {displayVal}
-        </Typography>
-        {onCopy && displayVal !== "—" && (
-          <Tooltip title="Copy to clipboard">
-            <IconButton size="small" onClick={onCopy} sx={{ color: "#60A5FA", ml: 1 }}>
-              <Copy size={16} />
-            </IconButton>
-          </Tooltip>
+      <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mt: 0.4, gap: 1 }}>
+        {href && displayVal !== "—" ? (
+          <Typography
+            component="a"
+            href={href}
+            {...(external ? { target: "_blank", rel: "noopener noreferrer" } : {})}
+            variant="body1"
+            sx={{
+              color: "#0F172A",
+              fontWeight: 600,
+              wordBreak: "break-all",
+              textDecoration: "none",
+              "&:hover": { textDecoration: "underline", color: "var(--brand-primary, #0F3B7D)" },
+            }}
+          >
+            {displayVal}
+          </Typography>
+        ) : (
+          <Typography
+            variant="body1"
+            sx={{
+              color: isStatus ? "#10B981" : "#0F172A",
+              fontWeight: isStatus ? 700 : 600,
+              wordBreak: "break-all",
+            }}
+          >
+            {displayVal}
+          </Typography>
         )}
-        {action && <Box sx={{ ml: 1 }}>{action}</Box>}
+        <Stack direction="row" alignItems="center" sx={{ flexShrink: 0 }}>
+          {onCopy && displayVal !== "—" && (
+            <Tooltip title={copied ? "Copied to clipboard!" : "Copy to clipboard"}>
+              <IconButton
+                size="small"
+                onClick={handleCopyClick}
+                sx={{
+                  color: copied ? "#10B981" : "#64748B",
+                  ml: 0.5,
+                  transition: "all 0.2s",
+                  "&:hover": { color: "#0F172A", bgcolor: "rgba(0,0,0,0.04)" },
+                }}
+              >
+                {copied ? <Check size={15} /> : <Copy size={15} />}
+              </IconButton>
+            </Tooltip>
+          )}
+          {action && <Box sx={{ ml: 1 }}>{action}</Box>}
+        </Stack>
       </Stack>
     </Box>
   );
@@ -3041,13 +3622,17 @@ const cardStyle = {
   p: { xs: 2.5, md: 3.5 },
   borderRadius: 3.5,
   bgcolor: "#FFFFFF",
-  border: "1px solid rgba(255, 255, 255, 0.1)",
-  boxShadow: "0 10px 25px -5px rgba(0, 0, 0, 0.3)",
+  border: "1px solid #E2E8F0",
+  boxShadow: "0 1px 3px 0 rgba(0, 0, 0, 0.04), 0 1px 2px -1px rgba(0, 0, 0, 0.04)",
+  transition: "all 0.25s cubic-bezier(0.16, 1, 0.3, 1)",
+  "&:hover": {
+    boxShadow: "0 10px 25px -5px rgba(0, 0, 0, 0.07), 0 8px 10px -6px rgba(0, 0, 0, 0.03)",
+  },
 };
 
 const cardTitleStyle = {
   fontWeight: 800,
-  color: "#FFFFFF",
+  color: "#0F172A",
   mb: 2.5,
   letterSpacing: "-0.01em",
 };
@@ -3055,19 +3640,24 @@ const cardTitleStyle = {
 const rowBoxStyle = {
   p: 1.8,
   borderRadius: 2.5,
-  bgcolor: "rgba(255, 255, 255, 0.03)",
-  border: "1px solid rgba(255, 255, 255, 0.06)",
+  bgcolor: "#F8FAFC",
+  border: "1px solid #E2E8F0",
+  transition: "all 0.15s ease",
+  "&:hover": {
+    bgcolor: "#F1F5F9",
+    borderColor: "#CBD5E1",
+  },
 };
 
 const fieldBoxStyle = {
   p: 2,
   borderRadius: 2.5,
-  bgcolor: "rgba(255, 255, 255, 0.03)",
-  border: "1px solid rgba(255, 255, 255, 0.06)",
+  bgcolor: "#F8FAFC",
+  border: "1px solid #E2E8F0",
 };
 
 const labelStyle = {
-  color: "#625B60",
+  color: "#64748B",
   fontWeight: 700,
   textTransform: "uppercase",
   letterSpacing: "0.04em",
@@ -3075,7 +3665,7 @@ const labelStyle = {
 
 const verifiedBadgeStyle = {
   bgcolor: "rgba(34, 197, 94, 0.15)",
-  color: "#4ADE80",
+  color: "#16A34A",
   fontWeight: 700,
   height: 22,
   fontSize: "0.72rem",
@@ -3083,27 +3673,27 @@ const verifiedBadgeStyle = {
 
 const inputStyle = {
   "& .MuiOutlinedInput-root": {
-    color: "#FFFFFF",
-    backgroundColor: "rgba(255, 255, 255, 0.04)",
+    color: "#0F172A",
+    backgroundColor: "#FFFFFF",
     borderRadius: 2.5,
     "& fieldset": {
-      borderColor: "rgba(255, 255, 255, 0.15)",
+      borderColor: "#D1D5DB",
     },
     "&:hover fieldset": {
-      borderColor: "#3B82F6",
+      borderColor: "#94A3B8",
     },
     "&.Mui-focused fieldset": {
-      borderColor: "#3B82F6",
+      borderColor: "var(--brand-primary, #0F3B7D)",
     },
   },
   "& .MuiInputLabel-root": {
-    color: "#625B60",
+    color: "#64748B",
     "&.Mui-focused": {
-      color: "#60A5FA",
+      color: "var(--brand-primary, #0F3B7D)",
     },
   },
   "& .MuiFormHelperText-root": {
-    color: "#625B60",
+    color: "#64748B",
   },
 };
 

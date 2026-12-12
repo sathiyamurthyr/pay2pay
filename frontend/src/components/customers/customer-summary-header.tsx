@@ -1,21 +1,20 @@
 import React from "react";
-import {
-  Paper,
-  Stack,
-  Box,
-  Typography,
-  Avatar,
-  Chip,
-  Button,
-  Tooltip,
-} from "@mui/material";
-import ShieldIcon from "@mui/icons-material/Shield";
-import CheckCircleIcon from "@mui/icons-material/CheckCircle";
-import EditIcon from "@mui/icons-material/Edit";
-import PersonIcon from "@mui/icons-material/Person";
+import { Paper, Stack, Box, Avatar, Typography } from "@mui/material";
+import VerifiedUserIcon from "@mui/icons-material/VerifiedUser";
+import WarningAmberIcon from "@mui/icons-material/WarningAmber";
+import GppBadIcon from "@mui/icons-material/GppBad";
+import AccountBalanceIcon from "@mui/icons-material/AccountBalance";
+import PhoneIphoneIcon from "@mui/icons-material/PhoneIphone";
+import BadgeOutlinedIcon from "@mui/icons-material/BadgeOutlined";
+import EditOutlinedIcon from "@mui/icons-material/EditOutlined";
+import PersonOutlineOutlinedIcon from "@mui/icons-material/PersonOutlineOutlined";
 import SwapHorizIcon from "@mui/icons-material/SwapHoriz";
 import { useTransactionMemoryStore } from "@/stores/use-transaction-memory-store";
 import { formatShortCustomerId } from "@/lib/utils";
+import {
+  TooltipIconButton,
+  TooltipStatusIcon,
+} from "@/components/ui/icon-tooltip-button";
 
 export interface CustomerSummaryHeaderProps {
   customer: {
@@ -24,16 +23,23 @@ export interface CustomerSummaryHeaderProps {
     full_name?: string;
     mobile?: string;
     mobile_number?: string;
+    email?: string;
     customerCode?: string;
     publicId?: string;
     public_id?: string;
     id?: string;
     kycStatus?: string;
     kyc_status?: string;
+    kyc_verification_status?: string;
+    verification_method?: string | null;
+    pan_verified?: boolean;
+    aadhaar_verified?: boolean;
     photoUrl?: string;
     photo_url?: string;
     isVerified?: boolean;
+    beneficiaries?: any[];
   } | null;
+  beneficiaries?: any[];
   onEditCustomer?: () => void;
   onViewCustomerProfile?: () => void;
   onChangeCustomer?: () => void;
@@ -42,359 +48,370 @@ export interface CustomerSummaryHeaderProps {
 
 export const CustomerSummaryHeader: React.FC<CustomerSummaryHeaderProps> = ({
   customer: propsCustomer,
+  beneficiaries: propsBeneficiaries,
   onEditCustomer,
   onViewCustomerProfile,
   onChangeCustomer,
-  darkTheme = true,
+  darkTheme = false,
 }) => {
   const storeCustomer = useTransactionMemoryStore((state) => state.selectedCustomer);
   const customer = propsCustomer || storeCustomer;
 
   const name = customer?.name || customer?.fullName || customer?.full_name || "Active Customer";
-  const mobile = customer?.mobile || customer?.mobile_number || "N/A";
+  const rawMobile = String(customer?.mobile || customer?.mobile_number || "").trim();
+  const formattedMobile = rawMobile
+    ? rawMobile.startsWith("+")
+      ? rawMobile
+      : `+91 ${rawMobile}`
+    : "Not available";
   const rawCode = customer?.customerCode || customer?.publicId || customer?.public_id || customer?.id;
-  const customerCode = formatShortCustomerId(rawCode);
-  const kycStatus = customer?.kycStatus || customer?.kyc_status || "VERIFIED";
+  const customerCode = formatShortCustomerId(rawCode) || "N/A";
+  const email = customer?.email ? String(customer.email).trim() : "";
+
+  const kycStatus = String(
+    customer?.kyc_verification_status || customer?.kycStatus || customer?.kyc_status || "PENDING"
+  ).toUpperCase();
+  const isKycVerified = kycStatus === "VERIFIED" || kycStatus === "APPROVED";
+  const isKycFailed = kycStatus === "FAILED" || kycStatus === "REJECTED";
+  const method = customer?.verification_method
+    ? String(customer.verification_method).toUpperCase()
+    : customer?.pan_verified
+      ? "PAN"
+      : customer?.aadhaar_verified
+        ? "Aadhaar"
+        : "";
+
+  const kycTooltip = isKycVerified
+    ? `KYC Verified${method ? ` (${method})` : ""}`
+    : isKycFailed
+      ? `KYC Verification Failed`
+      : `KYC Pending Verification`;
+
+  const linkedBeneficiaries = Array.isArray(propsBeneficiaries)
+    ? propsBeneficiaries
+    : Array.isArray(customer?.beneficiaries)
+      ? customer.beneficiaries
+      : [];
+
+  let verifiedBanks = 0;
+  let failedBanks = 0;
+  let pendingBanks = 0;
+  for (const b of linkedBeneficiaries) {
+    const st = String(b?.verificationStatus || b?.verification_status || "").toUpperCase();
+    if (st === "VERIFIED" || (st === "" && b?.isVerified === true) || b?.is_verified === true) {
+      verifiedBanks += 1;
+    } else if (st === "FAILED" || st === "REJECTED") {
+      failedBanks += 1;
+    } else {
+      pendingBanks += 1;
+    }
+  }
+
+  const bankState: "VERIFIED" | "FAILED" | "PENDING" =
+    verifiedBanks > 0
+      ? "VERIFIED"
+      : failedBanks > 0
+        ? "FAILED"
+        : pendingBanks > 0
+          ? "PENDING"
+          : customer?.isVerified === false
+            ? "PENDING"
+            : "PENDING";
+
+  const bankTooltip =
+    linkedBeneficiaries.length === 0
+      ? "Bank Verification: No linked accounts yet"
+      : bankState === "VERIFIED"
+        ? `Bank Accounts: ${verifiedBanks} of ${linkedBeneficiaries.length} verified`
+        : bankState === "FAILED"
+          ? `Bank Accounts: ${failedBanks} verification failed`
+          : `Bank Accounts: ${pendingBanks} verification pending`;
+
   const photoUrl = customer?.photoUrl || customer?.photo_url;
-  const initials = name
-    .split(" ")
-    .map((n: string) => n.charAt(0))
-    .join("")
-    .substring(0, 2)
-    .toUpperCase() || "CU";
+  const customerDetailsTooltip = email ? `${name} · ${email}` : `Customer: ${name}`;
+
+  const kycColors = isKycVerified
+    ? { bg: "#DCFCE7", border: "#86EFAC", color: "#16A34A" }
+    : isKycFailed
+      ? { bg: "#FEE2E2", border: "#FECACA", color: "#DC2626" }
+      : { bg: "#FEF3C7", border: "#FDE68A", color: "#B45309" };
+
+  const bankColors =
+    bankState === "VERIFIED"
+      ? { bg: "#F0FDF4", border: "#BBF7D0", color: "#16A34A" }
+      : bankState === "FAILED"
+        ? { bg: "#FEF2F2", border: "#FECACA", color: "#DC2626" }
+        : { bg: "#FFFBEB", border: "#FDE68A", color: "#B45309" };
 
   return (
     <Paper
       elevation={0}
+      data-testid="customer-summary-header"
       sx={{
-        p: { xs: 1.25, sm: 1.5, md: 1.25 },
-        px: { xs: 1.5, md: 2 },
-        mb: 2,
-        borderRadius: "16px",
-        bgcolor: darkTheme ? "rgba(11, 15, 25, 0.88)" : "#F0F9FF",
-        backdropFilter: "blur(20px)",
-        border: darkTheme
-          ? "1px solid rgba(245, 158, 11, 0.25)"
-          : "1px solid #BAE6FD",
+        py: 0.9,
+        px: { xs: 1.25, sm: 1.75 },
+        mb: 1.5,
+        borderRadius: "14px",
+        bgcolor: darkTheme ? "rgba(11, 15, 25, 0.88)" : "var(--brand-surface, #FAF8F9)",
+        border: "1px solid var(--brand-border, rgba(162, 10, 58, 0.2))",
         display: "flex",
-        flexDirection: { xs: "column", md: "row" },
         alignItems: "center",
         justifyContent: "space-between",
-        gap: { xs: 1.25, md: 1.5 },
+        flexWrap: { xs: "wrap", md: "nowrap" },
+        gap: { xs: 0.85, md: 1 },
         width: "100%",
         maxWidth: "100%",
         boxSizing: "border-box",
         boxShadow: darkTheme
-          ? "0 8px 30px rgba(0, 0, 0, 0.6), 0 0 20px rgba(245, 158, 11, 0.08)"
-          : "0 2px 10px rgba(2, 132, 199, 0.08)",
+          ? "0 6px 22px rgba(0, 0, 0, 0.4)"
+          : "0 2px 8px rgba(15, 23, 42, 0.04)",
       }}
     >
-      {/* ── DESKTOP SINGLE-LINE VIEW (md and up) ── */}
-      <Box
+      {/* ── LEFT CLUSTER: CUSTOMER DETAILS, VERIFICATION & VISIBLE IDENTIFIERS ── */}
+      <Stack
+        direction="row"
         sx={{
-          display: { xs: "none", md: "flex" },
           alignItems: "center",
-          gap: 1.25,
+          flexWrap: { xs: "wrap", md: "nowrap" },
+          gap: { xs: 0.65, sm: 0.85, md: 1 },
           minWidth: 0,
-          flex: 1,
-          overflow: "hidden",
+          flex: "1 1 auto",
         }}
       >
-        <Avatar
-          src={photoUrl}
-          alt={name}
-          sx={{
-            width: 38,
-            height: 38,
-            background: "linear-gradient(135deg, #1E293B 0%, #FFFFFF 100%)",
-            color: "#FDE68A",
-            fontWeight: 900,
-            fontSize: "14px",
-            border: darkTheme ? "2px solid #F59E0B" : "2px solid #0284C7",
-            boxShadow: darkTheme ? "0 0 10px rgba(245, 158, 11, 0.35)" : "0 2px 8px rgba(0,0,0,0.2)",
-            flexShrink: 0,
-          }}
-        >
-          {initials}
-        </Avatar>
-
-        <Box
-          sx={{
-            display: "flex",
-            alignItems: "center",
-            gap: 1,
-            minWidth: 0,
-            flexWrap: "nowrap",
-            whiteSpace: "nowrap",
-            overflow: "hidden",
-          }}
-        >
-          <Typography
+        {/* 1. Customer Profile Icon + Full Name (Always Visible) */}
+        <Stack direction="row" spacing={0.85} sx={{ alignItems: "center", minWidth: 0, flexShrink: 1 }}>
+          <TooltipIconButton
+            tooltip={customerDetailsTooltip}
+            ariaLabel="View Profile"
+            testId="header-icon-customer-details"
+            onClick={onViewCustomerProfile}
             sx={{
-              fontWeight: 900,
-              fontSize: "15px",
-              letterSpacing: "-0.2px",
-              lineHeight: 1,
-              background: darkTheme ? "linear-gradient(135deg, #FEF08A 0%, #FBBF24 50%, #F59E0B 100%)" : "none",
-              WebkitBackgroundClip: darkTheme ? "text" : "unset",
-              WebkitTextFillColor: darkTheme ? "transparent" : "inherit",
-              color: darkTheme ? "inherit" : "#FFFFFF",
-              whiteSpace: "nowrap",
+              p: 0,
+              width: 34,
+              height: 34,
               flexShrink: 0,
+              borderRadius: "999px",
+              background: "var(--brand-gradient, linear-gradient(135deg, #A20A3A 0%, #FF9933 100%))",
+              border: "2px solid #FFFFFF",
+              boxShadow: "0 2px 6px rgba(162, 10, 58, 0.22)",
+              "&:hover": {
+                transform: "scale(1.05)",
+                filter: "brightness(1.06)",
+              },
             }}
+          >
+            {photoUrl ? (
+              <Avatar src={photoUrl} alt="" sx={{ width: 30, height: 30 }} />
+            ) : (
+              <PersonOutlineOutlinedIcon sx={{ fontSize: 18, color: "#FFFFFF" }} />
+            )}
+          </TooltipIconButton>
+
+          <Typography
+            data-testid="header-customer-name"
+            noWrap
+            sx={{
+              fontSize: { xs: "13px", sm: "13.5px", lg: "14px" },
+              fontWeight: 800,
+              color: darkTheme ? "#F8FAFC" : "#1E293B",
+              letterSpacing: "-0.01em",
+              maxWidth: { xs: "175px", sm: "220px", md: "230px", xl: "300px" },
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+            }}
+            title={name}
           >
             {name}
           </Typography>
+        </Stack>
 
-          <Chip
-            icon={<ShieldIcon sx={{ "&&": { color: "#4ADE80", fontSize: 11 } }} />}
-            label={`KYC: ${kycStatus}`}
-            size="small"
+        {/* 2. KYC Verification Status Icon */}
+        <TooltipStatusIcon
+          tooltip={kycTooltip}
+          ariaLabel={`KYC Status: ${kycStatus}`}
+          testId="header-icon-kyc"
+          sx={{
+            width: 30,
+            height: 30,
+            bgcolor: kycColors.bg,
+            border: `1px solid ${kycColors.border}`,
+          }}
+        >
+          {isKycVerified ? (
+            <VerifiedUserIcon sx={{ fontSize: 16, color: kycColors.color }} />
+          ) : isKycFailed ? (
+            <GppBadIcon sx={{ fontSize: 16, color: kycColors.color }} />
+          ) : (
+            <WarningAmberIcon sx={{ fontSize: 16, color: kycColors.color }} />
+          )}
+        </TooltipStatusIcon>
+
+        {/* 3. Bank Account Verification Status Icon */}
+        <TooltipStatusIcon
+          tooltip={bankTooltip}
+          ariaLabel={bankTooltip}
+          testId="header-icon-bank-status"
+          sx={{
+            width: 30,
+            height: 30,
+            bgcolor: bankColors.bg,
+            border: `1px solid ${bankColors.border}`,
+          }}
+        >
+          <AccountBalanceIcon sx={{ fontSize: 15, color: bankColors.color }} />
+        </TooltipStatusIcon>
+
+        {/* 4. Registered Mobile Phone Icon + Visible Mobile Number */}
+        <Stack
+          direction="row"
+          spacing={0.65}
+          sx={{
+            alignItems: "center",
+            px: 1,
+            py: 0.3,
+            borderRadius: "999px",
+            bgcolor: darkTheme ? "rgba(255,255,255,0.06)" : "#FFFFFF",
+            border: darkTheme
+              ? "1px solid rgba(255,255,255,0.16)"
+              : "1px solid rgba(162, 10, 58, 0.18)",
+          }}
+        >
+          <TooltipStatusIcon
+            tooltip={`Mobile: ${formattedMobile}`}
+            ariaLabel={`Registered Mobile: ${formattedMobile}`}
+            testId="header-icon-mobile"
             sx={{
-              height: 20,
-              bgcolor: "rgba(34, 197, 94, 0.15)",
-              color: "#4ADE80",
-              fontWeight: 800,
-              fontSize: "9.5px",
-              border: "1px solid rgba(74, 222, 128, 0.4)",
-              flexShrink: 0,
-            }}
-          />
-
-          <Chip
-            icon={<CheckCircleIcon sx={{ "&&": { color: "#38BDF8", fontSize: 11 } }} />}
-            label="VERIFIED"
-            size="small"
-            sx={{
-              height: 20,
-              bgcolor: "rgba(56, 189, 248, 0.15)",
-              color: "#38BDF8",
-              fontWeight: 800,
-              fontSize: "9.5px",
-              border: "1px solid rgba(56, 189, 248, 0.4)",
-              flexShrink: 0,
-            }}
-          />
-
-          <Typography sx={{ color: "rgba(255, 255, 255, 0.35)", fontWeight: 800, mx: 0.25, userSelect: "none" }}>
-            ·
-          </Typography>
-
-          <Typography
-            sx={{
-              color: darkTheme ? "rgba(255, 255, 255, 0.90)" : "#334155",
-              fontSize: "12.5px",
-              fontWeight: 700,
-              whiteSpace: "nowrap",
-              flexShrink: 0,
-            }}
-          >
-            +91 {mobile}
-          </Typography>
-
-          <Typography sx={{ color: "rgba(255, 255, 255, 0.35)", fontWeight: 800, mx: 0.25, userSelect: "none" }}>
-            ·
-          </Typography>
-
-          <Typography
-            sx={{
-              color: darkTheme ? "rgba(255, 255, 255, 0.70)" : "#475569",
-              fontSize: "12px",
-              fontWeight: 600,
-              whiteSpace: "nowrap",
-              textOverflow: "ellipsis",
-              overflow: "hidden",
-            }}
-          >
-            Customer ID:{" "}
-            <span style={{ color: darkTheme ? "#FDE68A" : "#0284C7", fontFamily: "monospace", fontWeight: 800 }}>
-              {customerCode}
-            </span>
-          </Typography>
-        </Box>
-      </Box>
-
-      {/* ── MOBILE VIEW (xs to md) ── */}
-      <Box sx={{ display: { xs: "flex", md: "none" }, flexDirection: "column", gap: 0.75, width: "100%" }}>
-        <Box sx={{ display: "flex", alignItems: "center", gap: 1.25, width: "100%" }}>
-          <Avatar
-            src={photoUrl}
-            alt={name}
-            sx={{
-              width: 38,
-              height: 38,
-              background: "linear-gradient(135deg, #1E293B 0%, #FFFFFF 100%)",
-              color: "#FDE68A",
-              fontWeight: 900,
-              fontSize: "14px",
-              border: darkTheme ? "2px solid #F59E0B" : "2px solid #0284C7",
-              boxShadow: darkTheme ? "0 0 10px rgba(245, 158, 11, 0.35)" : "0 2px 8px rgba(0,0,0,0.2)",
-              flexShrink: 0,
+              width: 24,
+              height: 24,
+              bgcolor: darkTheme ? "rgba(255,255,255,0.08)" : "#FAF8F9",
+              border: darkTheme
+                ? "1px solid rgba(255,255,255,0.16)"
+                : "1px solid rgba(162, 10, 58, 0.14)",
             }}
           >
-            {initials}
-          </Avatar>
-
-          <Box sx={{ minWidth: 0, flex: 1 }}>
-            <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, flexWrap: "wrap" }}>
-              <Typography
-                sx={{
-                  fontWeight: 900,
-                  fontSize: "14.5px",
-                  letterSpacing: "-0.2px",
-                  background: darkTheme ? "linear-gradient(135deg, #FEF08A 0%, #FBBF24 50%, #F59E0B 100%)" : "none",
-                  WebkitBackgroundClip: darkTheme ? "text" : "unset",
-                  WebkitTextFillColor: darkTheme ? "transparent" : "inherit",
-                  color: darkTheme ? "inherit" : "#FFFFFF",
-                }}
-              >
-                {name}
-              </Typography>
-              <Chip
-                icon={<ShieldIcon sx={{ "&&": { color: "#4ADE80", fontSize: 10 } }} />}
-                label={`KYC: ${kycStatus}`}
-                size="small"
-                sx={{
-                  height: 18,
-                  bgcolor: "rgba(34, 197, 94, 0.15)",
-                  color: "#4ADE80",
-                  fontWeight: 800,
-                  fontSize: "8.5px",
-                  border: "1px solid rgba(74, 222, 128, 0.4)",
-                }}
-              />
-              <Chip
-                icon={<CheckCircleIcon sx={{ "&&": { color: "#38BDF8", fontSize: 10 } }} />}
-                label="VERIFIED"
-                size="small"
-                sx={{
-                  height: 18,
-                  bgcolor: "rgba(56, 189, 248, 0.15)",
-                  color: "#38BDF8",
-                  fontWeight: 800,
-                  fontSize: "8.5px",
-                  border: "1px solid rgba(56, 189, 248, 0.4)",
-                }}
-              />
-            </Box>
-            <Typography
+            <PhoneIphoneIcon
               sx={{
-                color: darkTheme ? "rgba(255, 255, 255, 0.80)" : "#475569",
-                fontSize: "11px",
-                mt: 0.25,
-                fontWeight: 600,
+                fontSize: 14,
+                color: darkTheme ? "#FDE68A" : "var(--brand-primary, #A20A3A)",
               }}
-            >
-              <strong>+91 {mobile}</strong> · ID:{" "}
-              <span style={{ color: darkTheme ? "#FDE68A" : "#0284C7", fontFamily: "monospace", fontWeight: 800 }}>
-                {customerCode}
-              </span>
-            </Typography>
-          </Box>
-        </Box>
-      </Box>
+            />
+          </TooltipStatusIcon>
+          <Typography
+            data-testid="header-customer-mobile"
+            noWrap
+            sx={{
+              fontSize: { xs: "11.5px", sm: "12.5px" },
+              fontWeight: 700,
+              color: darkTheme ? "#E2E8F0" : "#334155",
+              fontVariantNumeric: "tabular-nums",
+            }}
+          >
+            {formattedMobile}
+          </Typography>
+        </Stack>
 
-      {/* ── RIGHT: QUICK ACTIONS (Single row on desktop, 50/50 full width on mobile) ── */}
+        {/* 5. Customer ID Icon + Visible Customer ID */}
+        <Stack
+          direction="row"
+          spacing={0.65}
+          sx={{
+            alignItems: "center",
+            px: 1,
+            py: 0.3,
+            borderRadius: "999px",
+            bgcolor: darkTheme ? "rgba(255,255,255,0.06)" : "#FFFFFF",
+            border: darkTheme
+              ? "1px solid rgba(255,255,255,0.16)"
+              : "1px solid rgba(255, 153, 51, 0.38)",
+          }}
+        >
+          <TooltipStatusIcon
+            tooltip={`Customer ID: ${customerCode}`}
+            ariaLabel={`Customer ID: ${customerCode}`}
+            testId="header-icon-customer-id"
+            sx={{
+              width: 24,
+              height: 24,
+              bgcolor: darkTheme ? "rgba(255,255,255,0.08)" : "#FFF7ED",
+              border: darkTheme
+                ? "1px solid rgba(255,255,255,0.16)"
+                : "1px solid rgba(255, 153, 51, 0.36)",
+            }}
+          >
+            <BadgeOutlinedIcon
+              sx={{
+                fontSize: 14,
+                color: darkTheme ? "#FDBA74" : "#B45309",
+              }}
+            />
+          </TooltipStatusIcon>
+          <Typography
+            data-testid="header-customer-id"
+            noWrap
+            sx={{
+              fontSize: { xs: "11.5px", sm: "12.5px" },
+              fontWeight: 800,
+              color: darkTheme ? "#FDBA74" : "var(--brand-primary, #A20A3A)",
+              fontVariantNumeric: "tabular-nums",
+            }}
+          >
+            {customerCode}
+          </Typography>
+        </Stack>
+      </Stack>
+
+      {/* ── RIGHT CLUSTER: EDIT CUSTOMER & SWITCH CUSTOMER ICON-ONLY ACTIONS ── */}
       <Stack
         direction="row"
-        spacing={1}
+        spacing={0.75}
         sx={{
-          width: { xs: "100%", md: "auto" },
-          justifyContent: { xs: "space-between", md: "flex-end" },
           alignItems: "center",
-          flexWrap: "nowrap",
           flexShrink: 0,
-          gap: 1,
-          "& > *": {
-            flex: { xs: 1, md: "none" },
-          },
         }}
       >
-        {onEditCustomer && (
-          <Tooltip title="Edit Customer Details" arrow>
-            <Button
-              size="small"
-              variant="outlined"
-              startIcon={<EditIcon sx={{ fontSize: 13 }} />}
-              onClick={onEditCustomer}
-              sx={{
-                height: 30,
-                px: 1.25,
-                borderRadius: "8px",
-                fontSize: "11px",
-                fontWeight: 800,
-                whiteSpace: "nowrap",
-                color: darkTheme ? "#FDE68A" : "#0369A1",
-                borderColor: darkTheme ? "rgba(245, 158, 11, 0.35)" : "#BAE6FD",
-                bgcolor: darkTheme ? "rgba(245, 158, 11, 0.08)" : "#E0F2FE",
-                textTransform: "none",
-                "&:hover": {
-                  bgcolor: darkTheme ? "rgba(245, 158, 11, 0.18)" : "#BAE6FD",
-                  borderColor: "#F59E0B",
-                },
-              }}
-            >
-              Edit Customer
-            </Button>
-          </Tooltip>
-        )}
-
-        {onViewCustomerProfile && (
-          <Tooltip title="View Complete 360° Profile" arrow>
-            <Button
-              size="small"
-              variant="outlined"
-              startIcon={<PersonIcon sx={{ fontSize: 13 }} />}
-              onClick={onViewCustomerProfile}
-              sx={{
-                height: 30,
-                px: 1.25,
-                borderRadius: "8px",
-                fontSize: "11px",
-                fontWeight: 800,
-                whiteSpace: "nowrap",
-                color: darkTheme ? "#93C5FD" : "#0369A1",
-                borderColor: darkTheme ? "rgba(147, 197, 253, 0.4)" : "#BAE6FD",
-                bgcolor: darkTheme ? "rgba(37, 99, 235, 0.15)" : "#E0F2FE",
-                textTransform: "none",
-                "&:hover": {
-                  bgcolor: darkTheme ? "rgba(37, 99, 235, 0.3)" : "#BAE6FD",
-                  borderColor: "#93C5FD",
-                },
-              }}
-            >
-              View Profile
-            </Button>
-          </Tooltip>
-        )}
+        <TooltipIconButton
+          tooltip={`Edit Customer (${name})`}
+          ariaLabel="Edit Customer"
+          testId="header-action-edit-customer"
+          onClick={onEditCustomer || onViewCustomerProfile}
+          sx={{
+            width: 32,
+            height: 32,
+            borderRadius: "8px",
+            color: "var(--brand-primary, #A20A3A)",
+            border: "1px solid var(--brand-border, rgba(162, 10, 58, 0.25))",
+            bgcolor: "#FFFFFF",
+            "&:hover": {
+              bgcolor: "var(--brand-primary, #A20A3A)",
+              color: "#FFFFFF",
+              borderColor: "var(--brand-primary, #A20A3A)",
+            },
+          }}
+        >
+          <EditOutlinedIcon sx={{ fontSize: 16 }} />
+        </TooltipIconButton>
 
         {onChangeCustomer && (
-          <Tooltip title="Change Selected Customer" arrow>
-            <Button
-              size="small"
-              variant="outlined"
-              startIcon={<SwapHorizIcon sx={{ fontSize: 13 }} />}
-              onClick={onChangeCustomer}
-              sx={{
-                height: 30,
-                px: 1.25,
-                borderRadius: "8px",
-                fontSize: "11px",
-                fontWeight: 800,
-                whiteSpace: "nowrap",
-                color: darkTheme ? "#FCA5A5" : "#B91C1C",
-                borderColor: darkTheme ? "rgba(252, 165, 165, 0.4)" : "#FECACA",
-                bgcolor: darkTheme ? "rgba(239, 68, 68, 0.15)" : "#FEF2F2",
-                textTransform: "none",
-                "&:hover": {
-                  bgcolor: darkTheme ? "rgba(239, 68, 68, 0.3)" : "#FEE2E2",
-                  borderColor: "#FCA5A5",
-                },
-              }}
-            >
-              Change Customer
-            </Button>
-          </Tooltip>
+          <TooltipIconButton
+            tooltip={`Switch Customer (${customerCode})`}
+            ariaLabel="Change Customer"
+            testId="header-action-switch-customer"
+            onClick={onChangeCustomer}
+            sx={{
+              width: 32,
+              height: 32,
+              borderRadius: "8px",
+              color: "#B91C1C",
+              border: "1px solid #FECACA",
+              bgcolor: "#FEF2F2",
+              "&:hover": {
+                bgcolor: "#FEE2E2",
+                borderColor: "#FCA5A5",
+              },
+            }}
+          >
+            <SwapHorizIcon sx={{ fontSize: 17 }} />
+          </TooltipIconButton>
         )}
       </Stack>
     </Paper>

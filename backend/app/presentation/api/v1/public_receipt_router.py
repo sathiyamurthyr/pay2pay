@@ -12,16 +12,20 @@ Supports:
 """
 
 import uuid
+import time
 import logging
+from collections import defaultdict
 from typing import Optional, Dict, Any
-from fastapi import APIRouter, Depends, HTTPException, Path
+from fastapi import APIRouter, Depends, HTTPException, Path, Request, status
 from sqlalchemy import select, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.security import GlobalReceiptSecurity
-from app.core.company_resolver import resolve_receipt_base_url, get_company_preset
+from app.core.company_resolver import resolve_receipt_base_url, get_company_preset, resolve_request_company_ref
 from app.application.gateway_masking_service import GatewayMaskingService
+from app.application.payment_method_normalizer import PaymentMethodNormalizer
+from app.application.receipt_short_link_service import ReceiptShortLinkService, SHORT_CODE_REGEX
 from app.infrastructure.db.payout_workflow_models import (
     PayoutReceiptModel,
     PayoutWorkflowTransactionModel
@@ -32,6 +36,34 @@ from app.infrastructure.db.transaction_engine_models import CentralTransactionMo
 
 logger = logging.getLogger(__name__)
 
+# Sliding-window rate limiter (prevents enumeration and brute-force abuse)
+_RATE_LIMIT_STORE: Dict[str, list] = defaultdict(list)
+_FAILED_ATTEMPT_STORE: Dict[str, list] = defaultdict(list)
+
+def check_public_receipt_rate_limit(client_ip: str) -> None:
+    now = time.time()
+    window = now - 60.0
+    reqs = [t for t in _RATE_LIMIT_STORE[client_ip] if t > window]
+    reqs.append(now)
+    _RATE_LIMIT_STORE[client_ip] = reqs
+    if len(reqs) > 120:  # Max 120 requests per minute
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many receipt requests. Please try again later."
+        )
+
+def record_failed_attempt(client_ip: str) -> None:
+    now = time.time()
+    window = now - 60.0
+    fails = [t for t in _FAILED_ATTEMPT_STORE[client_ip] if t > window]
+    fails.append(now)
+    _FAILED_ATTEMPT_STORE[client_ip] = fails
+    if len(fails) > 20:  # Max 20 failed lookups per minute
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Rate limit exceeded due to multiple invalid receipt lookups. Please try again later."
+        )
+
 router = APIRouter(tags=["Public Digital Receipts"])
 
 
@@ -39,7 +71,8 @@ router = APIRouter(tags=["Public Digital Receipts"])
 @router.get("/receipt/{token}")
 @router.get("/api/v1/public/receipt/{token}")
 async def get_public_receipt(
-    token: str = Path(..., min_length=4, max_length=512, description="Secure high-entropy receipt token, transaction ID, or public UUID"),
+    token: str = Path(..., min_length=4, max_length=512, description="Secure high-entropy receipt token, short code, transaction ID, or public UUID"),
+    request: Request = None,
     db: AsyncSession = Depends(get_db)
 ) -> Dict[str, Any]:
     """
@@ -51,18 +84,46 @@ async def get_public_receipt(
     if not clean_token:
         raise HTTPException(status_code=400, detail="Invalid receipt token.")
 
-    # Attempt AES-256-GCM authenticated payload decryption
-    decrypted_payload = GlobalReceiptSecurity.decrypt_receipt_token(clean_token)
+    # 0. Anti-enumeration sliding-window rate limiting
+    client_ip = "127.0.0.1"
+    if request:
+        client_ip = request.headers.get("x-forwarded-for", "").split(",")[0].strip() or (request.client.host if request.client else "127.0.0.1")
+    check_public_receipt_rate_limit(client_ip)
+
     decrypted_tid: Optional[str] = None
     expected_company_ref_id: Optional[int] = None
-    if decrypted_payload and isinstance(decrypted_payload, dict):
-        decrypted_tid = (
-            decrypted_payload.get("tid") or
-            decrypted_payload.get("transactionId") or
-            decrypted_payload.get("referenceId") or
-            decrypted_payload.get("orderId")
-        )
-        expected_company_ref_id = decrypted_payload.get("company_ref_id")
+    short_link_meta: Optional[Dict[str, Any]] = None
+
+    # 1. Primary lookup: Bitly-style short capability code (e.g. /r/aB72xK9p)
+    if SHORT_CODE_REGEX.match(clean_token):
+        try:
+            short_link_meta = await ReceiptShortLinkService.resolve_short_code(db=db, short_code=clean_token, request=request)
+            if short_link_meta:
+                decrypted_tid = short_link_meta.get("tid")
+                expected_company_ref_id = short_link_meta.get("company_ref_id")
+        except HTTPException as http_e:
+            if http_e.status_code in (status.HTTP_403_FORBIDDEN, status.HTTP_410_GONE):
+                record_failed_attempt(client_ip)
+                raise http_e
+            # For 404, do not abort immediately; allow fallback to AES-256-GCM decrypt or direct lookups
+            logger.debug("[PUBLIC_RECEIPT] Short code %s not in short links table (404), continuing fallback", clean_token)
+        except Exception as ex:
+            logger.debug("[PUBLIC_RECEIPT] Short code lookup notice: %s", ex)
+
+    # 2. Secondary lookup: Attempt AES-256-GCM authenticated payload decryption (backward compatibility)
+    if not decrypted_tid:
+        decrypted_payload = GlobalReceiptSecurity.decrypt_receipt_token(clean_token)
+        if decrypted_payload and isinstance(decrypted_payload, dict):
+            decrypted_tid = (
+                decrypted_payload.get("tid") or
+                decrypted_payload.get("transactionId") or
+                decrypted_payload.get("referenceId") or
+                decrypted_payload.get("orderId")
+            )
+            expected_company_ref_id = decrypted_payload.get("company_ref_id")
+
+    # Authoritative request domain context for tenant isolation
+    domain_comp_ref = resolve_request_company_ref(request) if request else None
 
     u_tok: Optional[uuid.UUID] = None
     try:
@@ -76,27 +137,40 @@ async def get_public_receipt(
         lookup_candidates.append(decrypted_tid)
 
     # =========================================================================
-    # 0. Primary Fast Lookup: PayinTransactionModel (PayIn Wallet Top-Up Receipt)
+    # 0. Primary Secure Lookup: PayinTransactionModel (Encrypted Capability Token)
     # =========================================================================
     try:
         from app.infrastructure.db.payin_models import PayinTransactionModel
-        payin_conditions = []
-        for cand in lookup_candidates:
-            payin_conditions.extend([
-                PayinTransactionModel.tid == cand,
-                PayinTransactionModel.merchant_ref_id == cand,
-                PayinTransactionModel.provider_ref_id == cand
-            ])
-
-        stmt_payin = select(PayinTransactionModel).where(or_(*payin_conditions))
-        payin_txn = (await db.execute(stmt_payin)).scalars().first()
+        payin_txn = None
+        # Strict security: PayIn transactions require an authenticated decrypted token or verified short code
+        if decrypted_tid:
+            stmt_payin = select(PayinTransactionModel).where(
+                or_(
+                    PayinTransactionModel.tid == decrypted_tid,
+                    PayinTransactionModel.merchant_ref_id == decrypted_tid,
+                    PayinTransactionModel.provider_ref_id == decrypted_tid
+                )
+            )
+            payin_txn = (await db.execute(stmt_payin)).scalars().first()
+        elif SHORT_CODE_REGEX.match(clean_token):
+            stmt_payin = select(PayinTransactionModel).where(
+                PayinTransactionModel.receipt_short_code == clean_token
+            )
+            payin_txn = (await db.execute(stmt_payin)).scalars().first()
 
         if payin_txn:
-            # Tenant isolation enforcement
+            # Tenant isolation enforcement: fail closed on cross-company mismatch
             if expected_company_ref_id is not None and payin_txn.company_ref_id != expected_company_ref_id:
                 logger.warning(
                     "[PUBLIC_RECEIPT] Tenant mismatch: token specifies company %s but txn has %s",
                     expected_company_ref_id, payin_txn.company_ref_id
+                )
+                raise HTTPException(status_code=403, detail="Receipt verification failed: tenant mismatch")
+
+            if domain_comp_ref is not None and payin_txn.company_ref_id != domain_comp_ref:
+                logger.warning(
+                    "[PUBLIC_RECEIPT] Domain tenant mismatch: host specifies company %s but txn has %s",
+                    domain_comp_ref, payin_txn.company_ref_id
                 )
                 raise HTTPException(status_code=403, detail="Receipt verification failed: tenant mismatch")
 
@@ -119,13 +193,14 @@ async def get_public_receipt(
             ret_name = payin_txn.cust_name or "Retailer Partner"
             ret_code = ""
             ret_mob = payin_txn.cust_mobile or ""
-            if payin_txn.retailer_ref_id:
+            eff_user_ref = payin_txn.user_ref_id or payin_txn.retailer_ref_id
+            if eff_user_ref:
                 try:
-                    ret_stmt = select(RetailerModel).where(RetailerModel.retailer_ref_id == payin_txn.retailer_ref_id)
+                    ret_stmt = select(RetailerModel).where(RetailerModel.retailer_ref_id == eff_user_ref)
                     ret = (await db.execute(ret_stmt)).scalars().first()
                     if ret:
-                        ret_name = getattr(ret, "owner_name", None) or getattr(ret, "store_name", None) or ret_name
-                        ret_code = getattr(ret, "retailer_code", "") or ""
+                        ret_name = getattr(ret, "store_name", None) or getattr(ret, "owner_name", None) or getattr(ret, "legal_name", None) or ret_name
+                        ret_code = getattr(ret, "retailer_code", "") or f"RT{eff_user_ref}"
                 except Exception as r_err:
                     logger.warning(f"[PUBLIC_RECEIPT] Retailer lookup notice for PayIn: {r_err}")
 
@@ -133,6 +208,45 @@ async def get_public_receipt(
             date_formatted = created_dt.strftime("%d %b %Y, %I:%M %p") if created_dt else "16 Nov 2026, 05:45 PM"
 
             st_norm = (payin_txn.txn_status or "SUCCESS").upper().strip()
+            base_amt = float(payin_txn.txn_amount)
+            charges_amt = float(payin_txn.mdr_amount or 0.0)
+            gst_amt = float(payin_txn.tax_amount or 0.0)
+            total_deb = float(payin_txn.customer_payable or (base_amt + float(payin_txn.total_charges or 0.0)))
+            wallet_cred = float(payin_txn.retailer_credit or base_amt)
+            utr_val = payin_txn.provider_ref_id or payin_txn.tid
+            order_id_val = payin_txn.merchant_ref_id or payin_txn.tid
+
+            # Live gateway sync if status is pending/initiated for BankMe
+            if st_norm in ("PENDING", "PROCESSING", "INITIATED") and payin_txn.company_ref_id == 2:
+                try:
+                    from app.application.bankme_payin_client import BankMePayInClient
+                    from app.application.payin_service import PayInService
+                    live_check = await BankMePayInClient.check_order_status(
+                        tid=payin_txn.tid,
+                        bankme_ref=payin_txn.provider_ref_id,
+                        company_ref_id=payin_txn.company_ref_id,
+                        retailer_ref_id=payin_txn.retailer_ref_id
+                    )
+                    if live_check.get("success") and live_check.get("status") in ("SUCCESS", "FAILED"):
+                        recon_res = await PayInService.reconcile_and_finalize_transaction(
+                            db=db,
+                            txn=payin_txn,
+                            raw_gateway_payload=live_check,
+                            provider_status=live_check.get("status"),
+                            provider_ref_id=live_check.get("utr"),
+                            source="PUBLIC_RECEIPT_SYNC"
+                        )
+                        st_norm = recon_res["status"].upper()
+                        base_amt = float(payin_txn.txn_amount)
+                        charges_amt = float(recon_res.get("mdr_amount", payin_txn.mdr_amount or 0.0))
+                        gst_amt = float(recon_res.get("tax_amount", payin_txn.tax_amount or 0.0))
+                        total_deb = float(recon_res.get("customer_payable", payin_txn.customer_payable or (base_amt + charges_amt + gst_amt)))
+                        wallet_cred = float(recon_res.get("retailer_credit", payin_txn.retailer_credit or base_amt))
+                        if live_check.get("utr"):
+                            utr_val = live_check.get("utr")
+                except Exception as sync_err:
+                    logger.warning("[PUBLIC_RECEIPT] Live status sync notice for %s: %s", payin_txn.tid, sync_err)
+
             if st_norm == "SUCCESS":
                 st_text = "WALLET TOP-UP SUCCESSFUL · REAL-TIME CBS SETTLED"
             elif st_norm in ("PENDING", "PROCESSING", "INITIATED"):
@@ -142,77 +256,135 @@ async def get_public_receipt(
 
             clean_sig = str(payin_txn.tid or clean_token).replace("-", "").upper()[-8:]
             gw_code = GatewayMaskingService.get_gateway_code(payin_txn.payin_vendor_ref_id)
-            receipt_base = resolve_receipt_base_url(payin_txn.company_ref_id)
-            receipt_url = f"{receipt_base}/r/{clean_token}"
-
-            base_amt = float(payin_txn.txn_amount)
-            charges_amt = float(payin_txn.mdr_amount or 0.0)
-            gst_amt = float(payin_txn.tax_amount or 0.0)
-            total_deb = float(payin_txn.customer_payable or (base_amt + float(payin_txn.total_charges or 0.0)))
-            wallet_cred = float(payin_txn.retailer_credit or base_amt)
+            receipt_base = resolve_receipt_base_url(payin_txn.company_ref_id, request)
+            short_code = getattr(payin_txn, "receipt_short_code", None)
+            if not short_code and short_link_meta:
+                short_code = short_link_meta.get("short_code")
+            if not short_code:
+                short_code = await ReceiptShortLinkService.generate_or_get_short_code(
+                    db=db,
+                    tid=payin_txn.tid,
+                    company_ref_id=payin_txn.company_ref_id,
+                    user_type_ref_id=payin_txn.user_type_ref_id,
+                    user_ref_id=payin_txn.user_ref_id,
+                    payin_txn_id=payin_txn.payin_transactions_ref_id
+                )
+            receipt_url = f"{receipt_base}/r/{short_code}"
 
             formatted_mob = f"+91 {ret_mob[-10:]}" if len(ret_mob) >= 10 else ret_mob
-            utr_val = payin_txn.provider_ref_id or payin_txn.tid
-            order_id_val = payin_txn.merchant_ref_id or payin_txn.tid
+
+            # Authoritative Payment Method Normalization (Never default to UPI)
+            pay_mode_code = None
+            if hasattr(payin_txn, "pay_mode_ref_id") and payin_txn.pay_mode_ref_id:
+                try:
+                    from app.infrastructure.db.payin_models import PayinPaymentModeModel
+                    pm_stmt = select(PayinPaymentModeModel.pay_mode_code).where(
+                        PayinPaymentModeModel.payin_payment_mode_ref_id == payin_txn.pay_mode_ref_id
+                    )
+                    pm_res = await db.execute(pm_stmt)
+                    pay_mode_code = pm_res.scalar()
+                except Exception as pm_err:
+                    logger.warning(f"[PUBLIC_RECEIPT] Error fetching pay mode code: {pm_err}")
+
+            clean_method_display = PaymentMethodNormalizer.get_clean_method_display(
+                card_network=getattr(payin_txn, "card_network", None),
+                pay_mode_code=pay_mode_code,
+                fallback_str=getattr(payin_txn, "payment_mode", None)
+            )
 
             receipt_result = {
                 "valid": True,
-                "receiptToken": payin_txn.tid or clean_token,
-                "token": clean_token,
+                "short_code": short_code,
+                "shortCode": short_code,
+                "short_url": receipt_url,
+                "shortUrl": receipt_url,
+                "receiptToken": short_code,
+                "receipt_token": short_code,
+                "token": short_code,
                 "companyName": company_name,
+                "company_name": company_name,
                 "companyCode": company_code,
+                "company_code": company_code,
                 "brandName": brand_name,
+                "brand_name": brand_name,
                 "brandTagline": brand_tagline,
+                "brand_tagline": brand_tagline,
                 "certifications": "NPCI IMPS Switch Certified · ISO 27001:2022 · 256-Bit SSL Encrypted",
                 "status": st_norm,
                 "statusText": st_text,
+                "status_text": st_text,
                 "amount": base_amt,
+                "txn_amount": base_amt,
                 "requestedAmount": base_amt,
                 "approvedAmount": wallet_cred,
                 "walletCredit": wallet_cred,
+                "wallet_credit": wallet_cred,
                 "retailerCredit": wallet_cred,
+                "retailer_credit": wallet_cred,
                 "charges": charges_amt,
+                "mdr_amount": charges_amt,
                 "gst": gst_amt,
                 "taxAmount": gst_amt,
+                "tax_amount": gst_amt,
                 "totalDebited": total_deb,
+                "total_debited": total_deb,
                 "totalPaid": total_deb,
                 "totalAmount": total_deb,
+                "total_amount": total_deb,
+                "customer_payable": total_deb,
                 "transactionId": payin_txn.tid,
                 "tid": payin_txn.tid,
                 "orderId": order_id_val,
+                "order_id": order_id_val,
                 "utr": utr_val,
                 "gatewayRef": utr_val,
+                "gateway_ref": utr_val,
                 "rrn": utr_val,
-                "channel": payin_txn.card_network or "UPI",
-                "paymentMode": getattr(payin_txn, "card_network", None) or "UPI",
-                "paymentMethod": getattr(payin_txn, "card_network", None) or "UPI",
+                "channel": clean_method_display,
+                "paymentMode": clean_method_display,
+                "payment_mode": clean_method_display,
+                "paymentMethod": clean_method_display,
+                "payment_method": clean_method_display,
+                "card_network": getattr(payin_txn, "card_network", None),
                 "gateway": gw_code,
                 "gatewayCode": gw_code,
+                "gateway_code": gw_code,
                 "gatewayName": f"Gateway {gw_code}",
                 "date": date_formatted,
                 "dateTime": date_formatted,
                 "customerName": ret_name,
+                "customer_name": ret_name,
                 "customerMobile": formatted_mob,
+                "customer_mobile": formatted_mob,
                 "mobileNo": formatted_mob,
-                "retailerName": f"{ret_name} ({ret_code})" if ret_code else ret_name,
+                "retailerName": ret_name,
+                "retailer_name": ret_name,
                 "retailerId": ret_code or "RT12345",
+                "retailer_id": ret_code or "RT12345",
                 "retailerCode": ret_code or "RT12345",
+                "retailer_code": ret_code or "RT12345",
                 "retailerMobile": formatted_mob,
+                "retailer_mobile": formatted_mob,
                 "beneficiaryName": f"{brand_name} Retailer Main Wallet",
                 "beneficiaryBank": f"{brand_name} CBS Gateway Switch",
                 "beneficiaryIfsc": "SMSP0000CBS" if is_smspay else "P2P0000CBS",
                 "beneficiaryAccount": f"Wallet A/C: {ret_code}" if ret_code else "Retailer Primary Wallet",
                 "signature": f"SIG-SHA256-{clean_sig}982A1B7C",
                 "downloadUrl": receipt_url,
+                "download_url": receipt_url,
                 "receiptUrl": receipt_url,
+                "receipt_url": receipt_url,
                 "supportPhone": support_phone,
+                "support_phone": support_phone,
                 "supportEmail": support_email,
+                "support_email": support_email,
+                "terms_url": f"https://{preset.get('domains', ['smspay.store'])[0]}/terms",
+                "privacy_url": f"https://{preset.get('domains', ['smspay.store'])[0]}/privacy",
                 "isTopup": True,
                 "isApproved": st_norm == "SUCCESS",
                 "isPendingApproval": st_norm in ("PENDING", "PROCESSING", "INITIATED"),
                 "receiptType": "PAYIN_TOPUP"
             }
-            # Wrap data for dual compatibility with frontend body.data or flat body
             receipt_result["data"] = {**receipt_result}
             return receipt_result
     except HTTPException:
@@ -500,8 +672,9 @@ async def get_public_receipt(
         logger.warning(f"[PUBLIC_RECEIPT] CentralTransactionModel lookup notice: {e}")
 
     # =========================================================================
-    # 5. Anti-Enumeration 404
+    # 5. Anti-Enumeration 404 & Rate Limiting Penalty
     # =========================================================================
+    record_failed_attempt(client_ip)
     raise HTTPException(
         status_code=404,
         detail="Receipt not found. The receipt link may be invalid, expired, or access is restricted."

@@ -29,6 +29,7 @@ from typing import Optional, Dict, Any, Tuple
 from sqlalchemy import select, and_, or_, text, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import HTTPException, status
+from app.core.exceptions import DomainException
 
 from app.application.payin_dtos import (
     CommonPayInRequest, CommonPayInResponse, PayInStatusResponse,
@@ -37,17 +38,21 @@ from app.application.payin_dtos import (
 from app.application.payin_routing_service import PayInRoutingService, PayInProvider, SMSPAY_COMPANY_REF_ID
 from app.application.payin_mdr_service import PayInMdrService
 from app.application.payin_config_service import PayInConfigService
+from app.application.payment_method_normalizer import PaymentMethodNormalizer, NormalizedPaymentMethod
 from app.application.bankme_payin_adapter import BankMePayInAdapter, ExistingPayInAdapter
 from app.application.gateway_masking_service import GatewayMaskingService
 from app.application.bankme_payin_client import BankMePayInClient, record_payin_api_audit_log
 from app.application.transaction_reference_service import TransactionReferenceService
 from app.application.wallet_balance_service import WalletBalanceAdjustmentService, WalletAdjustmentDTO
-from app.core.company_resolver import resolve_return_base_url
+from app.application.user_type_service import UserTypeService
+from app.core.company_resolver import resolve_return_base_url, resolve_receipt_base_url
+from app.core.security import GlobalReceiptSecurity
 from app.infrastructure.db.payin_models import (
     PayinTransactionModel, PayinCallbackLogModel, PayinServiceTypeModel,
     PayinPaymentModeModel, PayinCardTypeModel, PayinVendorModel, PayinApiLogModel
 )
 from app.infrastructure.db.models import RetailerWalletModel, RetailerModel
+from app.infrastructure.db.transaction_engine_models import CentralTransactionModel
 
 logger = logging.getLogger("payin_service")
 
@@ -110,6 +115,26 @@ class PayInService:
             company_ref_id=company_ref_id,
             requested_vendor_code=preview_req.vendor_code
         )
+
+        # 1b. Enforce Min/Max Amount Limits
+        amt = float(preview_req.amount)
+        cfg_stmt = text("""
+            SELECT COALESCE(cv.min_amount, cfg.min_amount, 10.00) AS eff_min,
+                   COALESCE(cv.max_amount, cfg.max_amount, 500000.00) AS eff_max
+            FROM public.payin_company_cfg cfg
+            LEFT JOIN public.payin_company_vendors cv 
+                ON cv.company_ref_id = cfg.company_ref_id 
+                AND cv.payin_vendor_ref_id = :v_ref
+            WHERE cfg.company_ref_id = :c_ref
+            LIMIT 1;
+        """)
+        cfg_res = (await db.execute(cfg_stmt, {"c_ref": company_ref_id, "v_ref": vendor.payin_vendor_ref_id})).mappings().first()
+        eff_min = float(cfg_res["eff_min"]) if cfg_res else 10.0
+        eff_max = float(cfg_res["eff_max"]) if cfg_res else 500000.0
+        if amt < eff_min or amt > eff_max:
+            raise DomainException(
+                f"Transaction amount ₹{amt:,.2f} is outside allowed limits (Min: ₹{eff_min:,.2f}, Max: ₹{eff_max:,.2f})."
+            )
 
         # 2. Resolve Service Type ID
         s_type_id = None
@@ -192,11 +217,12 @@ class PayInService:
         """
         Initiates a PayIn transaction according to the complete enterprise lifecycle.
         """
-        # 1. Resolve & Validate Authenticated Context
+        # 1. Resolve & Validate Authenticated Context (Three Standard Reference Columns)
         company_ref_id = auth_context.get("company_ref_id")
         tenant_id = auth_context.get("tenant_id") or DEFAULT_TENANT_ID
-        retailer_ref_id = auth_context.get("retailer_ref_id")
         user_ref_id = auth_context.get("user_ref_id")
+        user_type_ref_id = auth_context.get("user_type_ref_id")
+        user_type_code = auth_context.get("user_type_code") or "RETAILER"
 
         if company_ref_id is None:
             raise HTTPException(
@@ -205,22 +231,45 @@ class PayInService:
             )
 
         company_ref_id = int(company_ref_id)
-        valid_retailer = None
-        if retailer_ref_id is not None:
-            chk_stmt = select(RetailerModel.retailer_ref_id).where(
-                RetailerModel.retailer_ref_id == retailer_ref_id,
-                RetailerModel.company_ref_id == company_ref_id
-            )
-            valid_retailer = (await db.execute(chk_stmt)).scalar()
 
-        if not valid_retailer:
-            # Fallback to the first retailer for this company
+        # Dynamically resolve user_type_ref_id from public.user_type if not provided
+        if user_type_ref_id is None:
+            user_type_ref_id = await UserTypeService.get_user_type_ref_id(db, user_type_code)
+
+        # If user_ref_id is not provided, fallback to retailer_ref_id or lookup for retailer
+        if user_ref_id is None:
+            user_ref_id = auth_context.get("retailer_ref_id")
+
+        if user_ref_id is None and user_type_code == "RETAILER":
             r_stmt = select(RetailerModel.retailer_ref_id).where(
                 RetailerModel.company_ref_id == company_ref_id
             ).order_by(RetailerModel.retailer_ref_id.asc()).limit(1)
-            valid_retailer = (await db.execute(r_stmt)).scalar()
+            user_ref_id = (await db.execute(r_stmt)).scalar()
 
-        retailer_ref_id = valid_retailer
+        if user_ref_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot initiate PayIn: user_ref_id could not be resolved from authenticated context."
+            )
+
+        user_ref_id = int(user_ref_id)
+        effective_retailer_ref = user_ref_id if user_type_code == "RETAILER" else None
+
+        # P0 Security: Strict Terminal & Retailer Account Lock Enforcement
+        if effective_retailer_ref:
+            ret_check_stmt = select(RetailerModel).where(
+                RetailerModel.retailer_ref_id == effective_retailer_ref,
+                RetailerModel.company_ref_id == company_ref_id,
+                RetailerModel.is_deleted == False
+            )
+            ret_record = (await db.execute(ret_check_stmt)).scalars().first()
+            if ret_record:
+                ret_status = str(ret_record.status or "").upper()
+                if ret_status in ("LOCKED", "BLOCKED", "SUSPENDED", "INACTIVE", "REJECTED") or getattr(ret_record, "mpin_locked", False):
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Access Denied: Terminal or retailer account is locked. Please unlock the terminal before initiating transactions."
+                    )
 
         # 2. Check for duplicate reference ID / Idempotency
         idempotency_key = f"{company_ref_id}:{request_dto.reference_id}"
@@ -241,6 +290,26 @@ class PayInService:
             company_ref_id=company_ref_id,
             requested_vendor_code=request_dto.vendor_code
         )
+
+        # 3b. Enforce Min/Max Amount Limits
+        amt = float(request_dto.amount)
+        cfg_stmt = text("""
+            SELECT COALESCE(cv.min_amount, cfg.min_amount, 10.00) AS eff_min,
+                   COALESCE(cv.max_amount, cfg.max_amount, 500000.00) AS eff_max
+            FROM public.payin_company_cfg cfg
+            LEFT JOIN public.payin_company_vendors cv 
+                ON cv.company_ref_id = cfg.company_ref_id 
+                AND cv.payin_vendor_ref_id = :v_ref
+            WHERE cfg.company_ref_id = :c_ref
+            LIMIT 1;
+        """)
+        cfg_res = (await db.execute(cfg_stmt, {"c_ref": company_ref_id, "v_ref": vendor.payin_vendor_ref_id})).mappings().first()
+        eff_min = float(cfg_res["eff_min"]) if cfg_res else 10.0
+        eff_max = float(cfg_res["eff_max"]) if cfg_res else 500000.0
+        if amt < eff_min or amt > eff_max:
+            raise DomainException(
+                f"Transaction amount ₹{amt:,.2f} is outside allowed limits (Min: ₹{eff_min:,.2f}, Max: ₹{eff_max:,.2f})."
+            )
 
         # 4. Resolve Catalog IDs
         # Service Type
@@ -306,8 +375,9 @@ class PayInService:
         payin_txn = PayinTransactionModel(
             tid=tid,
             company_ref_id=company_ref_id,
+            user_type_ref_id=user_type_ref_id,
             user_ref_id=user_ref_id,
-            retailer_ref_id=retailer_ref_id,
+            retailer_ref_id=effective_retailer_ref,
             payin_vendor_ref_id=vendor.payin_vendor_ref_id,
             merchant_ref_id=request_dto.reference_id,
             svc_type_ref_id=s_type.payin_service_type_ref_id if s_type else 1,
@@ -338,31 +408,37 @@ class PayInService:
         db.add(payin_txn)
         await db.flush()
 
-        # 8. Route to Provider Adapter with support for G-1 / G-2 selection
-        resolved_vcode = GatewayMaskingService.resolve_internal_vendor(request_dto.vendor_code)
-        if resolved_vcode == "BANKME":
+        # 8. Route strictly via DB-verified company vendor (never allow cross-company API routing)
+        resolved_vcode = (vendor.vendor_code or "").strip().upper()
+        if resolved_vcode == "BANKME" and int(company_ref_id) == SMSPAY_COMPANY_REF_ID:
             adapter = BankMePayInAdapter()
             provider_code = "BANKME"
-        elif resolved_vcode == "EXISTING":
-            adapter = ExistingPayInAdapter()
-            provider_code = "EXISTING"
         else:
-            provider = PayInRoutingService.resolve_provider(company_ref_id)
-            if provider == PayInProvider.BANKME:
-                adapter = BankMePayInAdapter()
-                provider_code = "BANKME"
-            else:
-                adapter = ExistingPayInAdapter()
-                provider_code = "EXISTING"
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail={
+                    "code": "SERVICE_DOWN",
+                    "message": "PayIn service is down: No active PayIn API is configured for your company."
+                }
+            )
 
-        # 9. Resolve Verified Domain Return URL & Invoke Provider Adapter
+        # 9. Resolve Verified Dedicated Receipt Base URL & Bitly-Style Short URL
         req = auth_context.get("request")
-        return_base = resolve_return_base_url(
+        receipt_base = resolve_receipt_base_url(
             company_ref_id=company_ref_id,
-            request=req,
-            candidate_url=request_dto.return_url or request_dto.callback_url
+            request=req
         )
-        resolved_return_url = f"{return_base}/retailer/payin/status?referenceId={tid}"
+        from app.application.receipt_short_link_service import ReceiptShortLinkService
+        short_code = await ReceiptShortLinkService.generate_or_get_short_code(
+            db=db,
+            tid=tid,
+            company_ref_id=company_ref_id,
+            user_type_ref_id=user_type_ref_id,
+            user_ref_id=user_ref_id,
+            payin_txn_id=payin_txn.payin_transactions_ref_id
+        )
+        payin_txn.receipt_short_code = short_code
+        resolved_return_url = f"{receipt_base}/r/{short_code}"
 
         provider_resp = await adapter.initiate_payin(
             tid=tid,
@@ -377,7 +453,9 @@ class PayInService:
             payment_mode=mode_code,
             note=request_dto.note,
             company_ref_id=company_ref_id,
-            retailer_ref_id=retailer_ref_id,
+            retailer_ref_id=effective_retailer_ref,
+            user_ref_id=user_ref_id,
+            user_type_ref_id=user_type_ref_id,
             vendor_ref_id=vendor.payin_vendor_ref_id if vendor else 1
         )
 
@@ -421,6 +499,293 @@ class PayInService:
             expires_at=provider_resp.get("expires_at"),
             message="PayIn initiated successfully" if is_success else provider_resp.get("message", "PayIn initiation failed")
         )
+
+    @classmethod
+    async def reconcile_and_finalize_transaction(
+        cls,
+        db: AsyncSession,
+        txn: PayinTransactionModel,
+        raw_gateway_payload: Optional[Dict[str, Any]] = None,
+        provider_status: Optional[str] = None,
+        provider_ref_id: Optional[str] = None,
+        source: str = "STATUS_SYNC"
+    ) -> Dict[str, Any]:
+        """
+        Authoritative transaction finalization and reconciliation engine:
+        1. Normalizes actual payment method returned by payment gateway (Visa, Mastercard, RuPay, UPI, Amex, Corp, etc.)
+        2. Assigns pay_mode_ref_id and card_type_ref_id consistently without defaulting missing methods to UPI.
+        3. Resolves dynamic MDR configuration based on authenticated company ID, vendor ID, and detected method.
+        4. Re-calculates exact financial charges (MDR, GST, Customer Payable, Retailer Credit) using Decimal arithmetic.
+        5. Atomically credits retailer wallet using the reconciled credit amount via WalletBalanceAdjustmentService.
+        """
+        now_utc = datetime.now(timezone.utc)
+        eff_status = (provider_status or txn.txn_status or "SUCCESS").strip().upper()
+
+        # 1. Normalize Payment Method from Gateway Response
+        norm = PaymentMethodNormalizer.normalize_gateway_method(raw_payload=raw_gateway_payload)
+
+        # Update card_network and payment mode if detected
+        if norm.card_network:
+            txn.card_network = norm.card_network
+            if norm.card_network in ("VISA", "MASTERCARD", "RUPAY", "AMEX", "CORP"):
+                ct_stmt = select(PayinCardTypeModel.payin_card_type_ref_id).where(
+                    PayinCardTypeModel.card_network == norm.card_network
+                )
+                ct_res = await db.execute(ct_stmt)
+                ct_id = ct_res.scalar()
+                if ct_id:
+                    txn.card_type_ref_id = ct_id
+
+        if norm.pay_mode_code and norm.pay_mode_code != "UNKNOWN":
+            pm_stmt = select(PayinPaymentModeModel.payin_payment_mode_ref_id).where(
+                PayinPaymentModeModel.pay_mode_code == norm.pay_mode_code
+            )
+            pm_res = await db.execute(pm_stmt)
+            pm_id = pm_res.scalar()
+            if pm_id:
+                txn.pay_mode_ref_id = pm_id
+        elif norm.pay_mode_code == "UNKNOWN" and not txn.pay_mode_ref_id:
+            pm_stmt = select(PayinPaymentModeModel.payin_payment_mode_ref_id).where(
+                PayinPaymentModeModel.pay_mode_code == "UNKNOWN"
+            )
+            pm_res = await db.execute(pm_stmt)
+            pm_id = pm_res.scalar()
+            if pm_id:
+                txn.pay_mode_ref_id = pm_id
+
+        # 2. Recalculate Dynamic MDR Charges (if wallet has not yet been credited)
+        if not txn.ledger_txn_id:
+            try:
+                mdr_cfg = await PayInMdrService.resolve_mdr_rule(
+                    db=db,
+                    company_ref_id=txn.company_ref_id,
+                    vendor_ref_id=txn.payin_vendor_ref_id,
+                    service_type_ref_id=txn.svc_type_ref_id,
+                    payment_mode_ref_id=txn.pay_mode_ref_id,
+                    card_type_ref_id=txn.card_type_ref_id,
+                    card_network=txn.card_network
+                )
+                calc = PayInMdrService.calculate_charges(txn.txn_amount, mdr_cfg)
+                txn.mdr_pct = calc["mdr_pct"]
+                txn.mdr_amount = calc["mdr_amount"]
+                txn.tax_amount = calc["tax_amount"]
+                txn.total_charges = calc["total_charges"]
+                txn.customer_payable = calc["customer_payable"]
+                txn.retailer_credit = calc["retailer_credit"]
+                txn.company_mdr_liability = calc["company_mdr_liability"]
+                txn.mdr_treatment = calc["mdr_treatment"]
+                txn.customer_payable_policy = calc.get("customer_payable_policy", txn.customer_payable_policy)
+                logger.info(
+                    "Reconciled TID %s with method %s (%s): MDR=%.4f, charges=%.2f, credit=%.2f",
+                    txn.tid, txn.card_network or norm.display_name, calc["mdr_treatment"],
+                    calc["mdr_pct"], calc["total_charges"], calc["retailer_credit"]
+                )
+            except Exception as mdr_err:
+                logger.error("Could not resolve MDR rule for TID %s (method %s): %s", txn.tid, txn.card_network, mdr_err)
+
+        # 3. Update Status and References
+        if provider_ref_id:
+            txn.provider_ref_id = provider_ref_id
+
+        if eff_status == "SUCCESS":
+            txn.txn_status = "SUCCESS"
+            txn.provider_status = "SUCCESS"
+            txn.callback_status = "SUCCESS"
+            if not txn.completed_at:
+                txn.completed_at = now_utc
+
+            # 4. Atomic Two-Step Wallet Processing (CR full amount, then DR charges) if not already completed
+            if not txn.ledger_txn_id:
+                try:
+                    # Resolve user ownership from standard 3 reference columns
+                    eff_user_ref = txn.user_ref_id or txn.retailer_ref_id
+                    eff_user_type_ref = txn.user_type_ref_id
+                    if eff_user_type_ref is None:
+                        eff_user_type_ref = await UserTypeService.get_user_type_ref_id(db, "RETAILER")
+                    eff_user_type_code = await UserTypeService.get_user_type_code(db, eff_user_type_ref) or "RETAILER"
+
+                    ret_obj = None
+                    if eff_user_type_code == "RETAILER":
+                        ret_stmt = select(RetailerModel).where(
+                            RetailerModel.retailer_ref_id == eff_user_ref,
+                            RetailerModel.company_ref_id == txn.company_ref_id
+                        )
+                        ret_res = await db.execute(ret_stmt)
+                        ret_obj = ret_res.scalars().first()
+
+                    full_txn_amt = round(float(txn.txn_amount), 2)
+                    mdr_amt = round(float(txn.mdr_amount or 0.0), 2)
+                    tax_amt = round(float(txn.tax_amount or 0.0), 2)
+                    total_charges_amt = round(float(txn.total_charges or (mdr_amt + tax_amt)), 2)
+                    expected_net_credit = round(float(txn.retailer_credit), 2)
+
+                    # Charges to debit from retailer wallet (if retailer bears MDR)
+                    charges_to_debit = round(full_txn_amt - expected_net_credit, 2) if expected_net_credit < full_txn_amt else 0.0
+                    dr_charge_amt = min(mdr_amt, charges_to_debit)
+                    dr_gst_amt = round(charges_to_debit - dr_charge_amt, 2)
+
+                    clean_method = PaymentMethodNormalizer.get_clean_method_display(
+                        card_network=txn.card_network,
+                        pay_mode_code=norm.pay_mode_code
+                    )
+
+                    # Query existing ledger transactions for this TID to enforce strict idempotency
+                    ledger_stmt = select(CentralTransactionModel).where(
+                        CentralTransactionModel.txn_id == txn.tid
+                    )
+                    ledger_res = await db.execute(ledger_stmt)
+                    existing_entries = ledger_res.scalars().all()
+                    existing_cr = next((e for e in existing_entries if (e.entry_type or "").upper() == "CREDIT"), None)
+                    existing_dr = next((e for e in existing_entries if (e.entry_type or "").upper() == "DEBIT"), None)
+
+                    cr_success = False
+                    cr_balance_before = None
+                    cr_balance_after = None
+                    cr_ledger_id = None
+
+                    # --- STEP 1: Existing Wallet CR (Full PayIn Amount) ---
+                    if existing_cr:
+                        logger.info(
+                            "PayIn TID %s: Existing CREDIT ledger entry found (%s). Skipping CR call.",
+                            txn.tid, getattr(existing_cr, "public_id", None) or txn.tid
+                        )
+                        cr_success = True
+                        cr_balance_before = float(existing_cr.balance_before) if existing_cr.balance_before is not None else None
+                        cr_balance_after = float(existing_cr.balance_after) if existing_cr.balance_after is not None else None
+                        cr_ledger_id = existing_cr.txn_id or txn.tid
+                    else:
+                        cr_dto = WalletAdjustmentDTO(
+                            user_ref_id=eff_user_ref,
+                            retailer_id=str(ret_obj.public_id) if ret_obj else None,
+                            retailer_code=ret_obj.retailer_code if ret_obj else None,
+                            company_ref_id=txn.company_ref_id,
+                            user_type_ref_id=eff_user_type_ref,
+                            entry_type="CREDIT",
+                            amount=full_txn_amt,
+                            payout_amount=full_txn_amt,
+                            charge_amount=0.0,
+                            gst_amount=0.0,
+                            service_name="PAYIN_TOPUP",
+                            wallet_type="MAIN",
+                            user_type=eff_user_type_code,
+                            txn_id=txn.tid,
+                            ref_id=txn.provider_ref_id or txn.tid,
+                            narration=f"PayIn Wallet Top-Up CR ({clean_method}, TID: {txn.tid})"
+                        )
+                        cr_res = await WalletBalanceAdjustmentService.execute_wallet_balance_update(db=db, dto=cr_dto)
+                        if cr_res and cr_res.success:
+                            cr_success = True
+                            cr_balance_before = cr_res.balance_before
+                            cr_balance_after = cr_res.balance_after
+                            cr_ledger_id = cr_res.txn_id
+                            logger.info(
+                                "PayIn TID %s: Step 1 CR succeeded - Credited full amount ₹%.2f (Bal: ₹%.2f -> ₹%.2f, source=%s)",
+                                txn.tid, full_txn_amt, cr_res.balance_before, cr_res.balance_after, source
+                            )
+                        elif cr_res and cr_res.error_code == "DUPLICATE_TRANSACTION":
+                            logger.info("PayIn TID %s: Step 1 CR already exists (DUPLICATE_TRANSACTION).", txn.tid)
+                            cr_success = True
+                            cr_ledger_id = txn.tid
+                        else:
+                            err_msg = cr_res.error_message if cr_res else "Wallet CR SP returned failure"
+                            logger.error("PayIn TID %s: Step 1 CR failed: %s. Aborting DR call.", txn.tid, err_msg)
+
+                    # --- STEP 2: Existing Wallet DR (Total Charges including GST) ---
+                    dr_success = False
+                    final_balance = cr_balance_after
+
+                    if cr_success:
+                        if charges_to_debit > 0:
+                            if existing_dr:
+                                logger.info(
+                                    "PayIn TID %s: Existing DEBIT ledger entry found (%s). Skipping DR call.",
+                                    txn.tid, getattr(existing_dr, "public_id", None) or txn.tid
+                                )
+                                dr_success = True
+                                final_balance = float(existing_dr.balance_after) if existing_dr.balance_after is not None else cr_balance_after
+                            else:
+                                dr_dto = WalletAdjustmentDTO(
+                                    user_ref_id=eff_user_ref,
+                                    retailer_id=str(ret_obj.public_id) if ret_obj else None,
+                                    retailer_code=ret_obj.retailer_code if ret_obj else None,
+                                    company_ref_id=txn.company_ref_id,
+                                    user_type_ref_id=eff_user_type_ref,
+                                    entry_type="DEBIT",
+                                    amount=charges_to_debit,
+                                    payout_amount=0.0,
+                                    charge_amount=dr_charge_amt,
+                                    gst_amount=dr_gst_amt,
+                                    service_name="PAYIN_TOPUP",
+                                    wallet_type="MAIN",
+                                    user_type=eff_user_type_code,
+                                    txn_id=txn.tid,
+                                    ref_id=txn.provider_ref_id or txn.tid,
+                                    narration=f"PayIn Top-Up Fee DR - Charges: ₹{dr_charge_amt:.2f}, GST: ₹{dr_gst_amt:.2f} (TID: {txn.tid})"
+                                )
+                                dr_res = await WalletBalanceAdjustmentService.execute_wallet_balance_update(db=db, dto=dr_dto)
+                                if dr_res and dr_res.success:
+                                    dr_success = True
+                                    final_balance = dr_res.balance_after
+                                    logger.info(
+                                        "PayIn TID %s: Step 2 DR succeeded - Debited charges ₹%.2f [Fee: ₹%.2f, GST: ₹%.2f] (Bal: ₹%.2f -> ₹%.2f)",
+                                        txn.tid, charges_to_debit, dr_charge_amt, dr_gst_amt, dr_res.balance_before, dr_res.balance_after
+                                    )
+                                elif dr_res and dr_res.error_code == "DUPLICATE_TRANSACTION":
+                                    logger.info("PayIn TID %s: Step 2 DR already exists (DUPLICATE_TRANSACTION).", txn.tid)
+                                    dr_success = True
+                                else:
+                                    err_msg = dr_res.error_message if dr_res else "Wallet DR SP returned failure"
+                                    logger.error(
+                                        "CRITICAL: PayIn TID %s: Step 2 DR failed after CR succeeded: %s. Wallet processing remains incomplete for retry.",
+                                        txn.tid, err_msg
+                                    )
+                        else:
+                            # 0 charges to debit (e.g. 0% fee or company bears MDR)
+                            dr_success = True
+                            logger.info("PayIn TID %s: No charges to debit (charges_to_debit=0.0). Step 2 DR skipped.", txn.tid)
+
+                    # --- STEP 3: Balance Integrity Verification & Completion ---
+                    if cr_success and dr_success:
+                        txn.ledger_txn_id = cr_ledger_id or txn.tid
+                        if isinstance(cr_balance_before, (int, float)) and isinstance(final_balance, (int, float)):
+                            net_impact = round(final_balance - cr_balance_before, 2)
+                            if abs(net_impact - expected_net_credit) > 0.01:
+                                logger.warning(
+                                    "PayIn TID %s balance discrepancy: net_impact=₹%.2f, expected=₹%.2f",
+                                    txn.tid, net_impact, expected_net_credit
+                                )
+                            else:
+                                logger.info(
+                                    "PayIn TID %s balance verified: Initial=₹%.2f, Post-CR=₹%.2f, Final=₹%.2f, Net Credit=₹%.2f",
+                                    txn.tid, cr_balance_before, cr_balance_after, final_balance, net_impact
+                                )
+                        logger.info(
+                            "PayIn TID %s: Two-step wallet processing complete. ledger_txn_id=%s",
+                            txn.tid, txn.ledger_txn_id
+                        )
+                except Exception as w_err:
+                    logger.error("PayIn TID %s wallet processing exception: %s", txn.tid, w_err, exc_info=True)
+
+        elif eff_status in ("FAILED", "FAILURE"):
+            txn.txn_status = "FAILED"
+            txn.provider_status = "FAILED"
+            txn.callback_status = "FAILED"
+
+        await db.commit()
+
+        return {
+            "tid": txn.tid,
+            "status": txn.txn_status,
+            "card_network": txn.card_network,
+            "pay_mode_ref_id": txn.pay_mode_ref_id,
+            "mdr_pct": float(txn.mdr_pct or 0.0),
+            "mdr_amount": float(txn.mdr_amount or 0.0),
+            "tax_amount": float(txn.tax_amount or 0.0),
+            "total_charges": float(txn.total_charges or 0.0),
+            "customer_payable": float(txn.customer_payable or 0.0),
+            "retailer_credit": float(txn.retailer_credit or 0.0),
+            "ledger_txn_id": txn.ledger_txn_id
+        }
 
     @classmethod
     async def process_bankme_webhook(
@@ -476,6 +841,8 @@ class PayInService:
             cb_log = PayinCallbackLogModel(
                 tid=tid,
                 company_ref_id=txn.company_ref_id,
+                user_type_ref_id=txn.user_type_ref_id,
+                user_ref_id=txn.user_ref_id or txn.retailer_ref_id,
                 payin_vendor_ref_id=txn.payin_vendor_ref_id,
                 provider_ref_id=payload.bankme_ref or payload.utr,
                 callback_event_id=payload.event,
@@ -497,6 +864,8 @@ class PayInService:
         cb_log = PayinCallbackLogModel(
             tid=tid,
             company_ref_id=txn.company_ref_id,
+            user_type_ref_id=txn.user_type_ref_id,
+            user_ref_id=txn.user_ref_id or txn.retailer_ref_id,
             payin_vendor_ref_id=txn.payin_vendor_ref_id,
             provider_ref_id=payload.bankme_ref or payload.utr,
             callback_event_id=payload.event,
@@ -527,138 +896,39 @@ class PayInService:
                 vendor_order_id=payload.orderId or payload.bankme_ref or txn.provider_ref_id,
                 vendor_reference_id=tid,
                 vendor_status=str(payload.status or "SUCCESS").upper(),
-                environment="sandbox"
+                environment="sandbox",
+                user_type_ref_id=txn.user_type_ref_id,
+                user_ref_id=txn.user_ref_id or txn.retailer_ref_id
             )
         except Exception as api_log_err:
             logger.warning("Failed to record webhook in payin_api_logs: %s", api_log_err)
 
-        # 6. Evaluate Provider Status
-        provider_status = (payload.status or "SUCCESS").strip().upper()
-        now_utc = datetime.now(timezone.utc)
-
-        if provider_status == "SUCCESS":
-            txn.txn_status = "SUCCESS"
-            txn.provider_status = "SUCCESS"
-            txn.provider_ref_id = payload.bankme_ref or payload.utr or txn.provider_ref_id
-            txn.callback_status = "SUCCESS"
-            txn.completed_at = now_utc
-
-            # Actual Card Type Identification & Reconciliation
-            actual_network = (
-                payload.card_network or 
-                (payload.raw_payload.get("card_network") if payload.raw_payload else None) or
-                (payload.raw_payload.get("card_category") if payload.raw_payload else None) or
-                (payload.raw_payload.get("cardScheme") if payload.raw_payload else None)
-            )
-            if actual_network:
-                actual_str = str(actual_network).strip().upper()
-                if "VISA" in actual_str:
-                    norm_net = "VISA"
-                elif "MASTER" in actual_str or actual_str == "MC":
-                    norm_net = "MASTERCARD"
-                elif "RUPAY" in actual_str:
-                    norm_net = "RUPAY"
-                elif "AMEX" in actual_str or "DINERS" in actual_str:
-                    norm_net = "AMEX"
-                elif "CORP" in actual_str or "BUSINESS" in actual_str:
-                    norm_net = "CORP"
-                else:
-                    norm_net = actual_str
-
-                try:
-                    mdr_cfg = await PayInMdrService.resolve_mdr_rule(
-                        db=db,
-                        company_ref_id=txn.company_ref_id,
-                        vendor_ref_id=txn.payin_vendor_ref_id,
-                        card_network=norm_net
-                    )
-                    calc = PayInMdrService.calculate_charges(txn.txn_amount, mdr_cfg)
-                    txn.card_network = norm_net
-                    txn.mdr_rate = calc["mdr_pct"]
-                    txn.mdr_amount = calc["mdr_amount"]
-                    txn.tax_amount = calc["tax_amount"]
-                    txn.total_charges = calc["total_charges"]
-                    txn.customer_payable = calc["customer_payable"]
-                    txn.retailer_credit = calc["retailer_credit"]
-                    txn.company_mdr_liability = calc["company_mdr_liability"]
-                    txn.mdr_treatment = calc["mdr_treatment"]
-                    logger.info(
-                        "Reconciled TID %s with verified provider card network %s: MDR=%.4f (%s), credit=%.2f",
-                        tid, norm_net, calc["mdr_pct"], calc["mdr_treatment"], calc["retailer_credit"]
-                    )
-                except Exception as e:
-                    logger.warning("Could not reconcile provider card network %s for TID %s: %s", norm_net, tid, e)
-
-            # 7. Credit Retailer Wallet via Authoritative WalletBalanceAdjustmentService
-            # (which executes public.wallet_balance_update stored procedure)
-            try:
-                # Resolve Retailer UUID directly from txn.retailer_ref_id
-                ret_stmt = select(RetailerModel).where(
-                    RetailerModel.retailer_ref_id == txn.retailer_ref_id,
-                    RetailerModel.company_ref_id == txn.company_ref_id
-                )
-                ret_res = await db.execute(ret_stmt)
-                ret_obj = ret_res.scalars().first()
-
-                credit_amount = float(txn.retailer_credit)
-                adj_dto = WalletAdjustmentDTO(
-                    user_ref_id=txn.retailer_ref_id,
-                    retailer_id=str(ret_obj.public_id) if ret_obj else None,
-                    retailer_code=ret_obj.retailer_code if ret_obj else None,
-                    company_ref_id=txn.company_ref_id,
-                    user_type_ref_id=2,  # Retailer
-                    entry_type="CREDIT",
-                    amount=credit_amount,
-                    payout_amount=credit_amount,
-                    charge_amount=0.0,
-                    gst_amount=0.0,
-                    service_name="PAYIN_TOPUP",
-                    wallet_type="MAIN",
-                    user_type="RETAILER",
-                    txn_id=tid,
-                    ref_id=payload.utr or payload.bankme_ref or tid,
-                    narration=f"PayIn Wallet Top-Up via BankMe (TID: {tid})"
-                )
-
-                adj_res = await WalletBalanceAdjustmentService.execute_wallet_balance_update(
-                    db=db,
-                    dto=adj_dto
-                )
-
-                if adj_res and adj_res.success:
-                    txn.ledger_txn_id = adj_res.txn_id
-                    cb_log.process_status = "COMPLETED"
-                    logger.info("Successfully credited ₹%s to retailer_ref_id=%s via SP for TID=%s", credit_amount, txn.retailer_ref_id, tid)
-                else:
-                    err = adj_res.error_message if adj_res else "SP execution returned failure"
-                    logger.error("Wallet SP credit failed for TID=%s: %s", tid, err)
-                    cb_log.process_status = "WALLET_CREDIT_FAILED"
-                    cb_log.error_msg = err
-
-            except Exception as ex:
-                logger.error("Error invoking wallet balance update SP for TID=%s: %s", tid, ex)
-                cb_log.process_status = "WALLET_CREDIT_EXCEPTION"
-                cb_log.error_msg = str(ex)
-
+        # 6. Authoritative Reconciliation, Dynamic MDR Recalculation, and Wallet Credit
+        recon_res = await cls.reconcile_and_finalize_transaction(
+            db=db,
+            txn=txn,
+            raw_gateway_payload=payload.model_dump(),
+            provider_status=payload.status or "SUCCESS",
+            provider_ref_id=payload.bankme_ref or payload.utr,
+            source="BANKME_WEBHOOK"
+        )
+        if recon_res["status"] == "SUCCESS":
+            cb_log.process_status = "COMPLETED"
         else:
-            txn.txn_status = "FAILED"
-            txn.provider_status = provider_status
-            txn.callback_status = "FAILED"
-            txn.failure_reason = payload.event or "Payment failed at provider"
             cb_log.process_status = "PAYMENT_FAILED"
+            txn.failure_reason = payload.event or "Payment failed at provider"
 
         await db.commit()
 
         # 8. Automated Multi-Channel Retailer Notifications (WhatsApp & Email)
-        if txn.txn_status == "SUCCESS":
-            try:
-                await cls.dispatch_payin_success_notifications(
-                    db=db,
-                    txn=txn,
-                    ret_obj=ret_obj
-                )
-            except Exception as notif_err:
-                logger.error("Failed to dispatch PayIn success notifications for TID %s: %s", tid, notif_err)
+        try:
+            await cls.dispatch_payin_notifications(
+                db=db,
+                txn=txn,
+                status_override=txn.txn_status
+            )
+        except Exception as notif_err:
+            logger.error("Failed to dispatch PayIn notifications for TID %s (status=%s): %s", tid, txn.txn_status, notif_err)
 
         return {
             "status": "PROCESSED",
@@ -668,24 +938,52 @@ class PayInService:
         }
 
     @classmethod
-    async def dispatch_payin_success_notifications(
+    async def dispatch_payin_notifications(
         cls,
         db: AsyncSession,
         txn: PayinTransactionModel,
-        ret_obj: Optional[RetailerModel] = None
+        ret_obj: Optional[RetailerModel] = None,
+        status_override: Optional[str] = None
     ) -> Dict[str, Any]:
         """
-        Dispatches automated WhatsApp message and confirmation Email to retailer
-        upon successful PayIn wallet top-up payment.
-        Uses approved WhatsApp template: payin_wallet_topup_notification (2039975033358041)
-        and sends official receipt verification link: https://receipt.sathus.in/r/{tid}
+        Dispatches automated multi-channel (WhatsApp & Email) notifications to retailer
+        upon PayIn wallet top-up terminal state (both SUCCESS and FAILED).
+        Includes idempotency protection against duplicate sends on webhook retries.
         """
         from app.infrastructure.db.models import RetailerContactModel
         from app.infrastructure.adapters.whatsapp_service import whatsapp_service
         from app.infrastructure.adapters.global_notification_platform_client import global_notification_platform_client
 
         tid = txn.tid
-        # 1. Resolve Contact Info
+        raw_status = (status_override or txn.txn_status or "SUCCESS").strip().upper()
+        norm_status = "SUCCESS" if raw_status in ("SUCCESS", "SETTLED") else ("FAILED" if raw_status in ("FAILED", "FAILURE", "CANCELLED") else None)
+
+        if not norm_status:
+            logger.info("PayIn TID %s status is '%s'; customer notification not applicable.", tid, raw_status)
+            return {"status": "SKIPPED", "detail": f"Status '{raw_status}' does not trigger customer notifications"}
+
+        # Idempotency Check: prevent duplicate notifications for same transaction & status
+        resp_ref = dict(txn.response_ref or {})
+        notif_tracking = resp_ref.setdefault("notifications", {})
+        if notif_tracking.get(norm_status):
+            logger.info(
+                "PayIn notification for TID %s (%s) already dispatched at %s. Skipping duplicate.",
+                tid, norm_status, notif_tracking[norm_status].get("dispatched_at")
+            )
+            return {"status": "ALREADY_DISPATCHED", "detail": notif_tracking[norm_status]}
+
+        # 1. Resolve Retailer and Contact Info
+        eff_user_ref = txn.user_ref_id or txn.retailer_ref_id
+        if not ret_obj and eff_user_ref:
+            try:
+                ret_stmt = select(RetailerModel).where(
+                    RetailerModel.retailer_ref_id == eff_user_ref,
+                    RetailerModel.company_ref_id == txn.company_ref_id
+                )
+                ret_obj = (await db.execute(ret_stmt)).scalars().first()
+            except Exception as r_err:
+                logger.warning("RetailerModel lookup error for TID %s: %s", tid, r_err)
+
         target_name = txn.cust_name or (ret_obj.owner_name if ret_obj else None) or (ret_obj.store_name if ret_obj else "Retailer Partner")
         target_mobile = txn.cust_mobile
         target_email = txn.cust_email
@@ -711,8 +1009,25 @@ class PayInService:
         )
 
         # 3. Format Date
-        created_dt = txn.completed_at or txn.created_at
+        created_dt = txn.completed_at or txn.updated_at or txn.created_at
         date_str = created_dt.strftime("%d-%b-%Y %I:%M %p") if created_dt else datetime.now().strftime("%d-%b-%Y %I:%M %p")
+
+        # Resolve short code for WhatsApp and Email notifications
+        from app.application.receipt_short_link_service import ReceiptShortLinkService
+        short_code = getattr(txn, "receipt_short_code", None)
+        if not short_code:
+            try:
+                short_code = await ReceiptShortLinkService.generate_or_get_short_code(
+                    db=db,
+                    tid=tid,
+                    company_ref_id=txn.company_ref_id,
+                    user_type_ref_id=txn.user_type_ref_id,
+                    user_ref_id=txn.user_ref_id,
+                    payin_txn_id=txn.payin_transactions_ref_id
+                )
+            except Exception as sc_err:
+                logger.warning("Could not generate short code for TID %s: %s", tid, sc_err)
+                short_code = tid
 
         results = {}
 
@@ -726,18 +1041,21 @@ class PayInService:
                     amount=float(txn.txn_amount),
                     date_time_str=date_str,
                     payment_mode=txn.card_network or "CARD",
-                    status="SUCCESS",
-                    receipt_token=tid,
+                    status=norm_status,
+                    receipt_token=short_code,
                     company_name=company_name,
                     company_context=company_code
                 )
                 results["whatsapp"] = wa_res
-                logger.info("PayIn WhatsApp notification dispatched for TID %s to %s: %s", tid, target_mobile, wa_res.get("status"))
+                logger.info(
+                    "PayIn WhatsApp notification (%s) dispatched for TID %s to %s: %s",
+                    norm_status, tid, target_mobile, wa_res.get("status")
+                )
             except Exception as wa_err:
-                logger.error("PayIn WhatsApp dispatch error for TID %s: %s", tid, wa_err)
+                logger.error("PayIn WhatsApp dispatch error for TID %s (%s): %s", tid, norm_status, wa_err)
                 results["whatsapp"] = {"status": "ERROR", "detail": str(wa_err)}
         else:
-            logger.warning("PayIn WhatsApp notification skipped: No mobile number for TID %s", tid)
+            logger.warning("PayIn WhatsApp notification skipped: No phone number for TID %s", tid)
             results["whatsapp"] = {"status": "SKIPPED", "detail": "No phone number available"}
 
         # 5. Dispatch Email
@@ -751,20 +1069,62 @@ class PayInService:
                     net_credit=float(txn.retailer_credit or txn.txn_amount),
                     payment_mode=txn.card_network or "CARD",
                     payment_date=date_str,
-                    status="SUCCESS",
-                    receipt_token=tid,
-                    company_context=company_code
+                    status=norm_status,
+                    receipt_token=short_code,
+                    company_context=company_code,
+                    failure_reason=txn.failure_reason
                 )
                 results["email"] = email_res
-                logger.info("PayIn Email notification dispatched for TID %s to %s: %s", tid, target_email, email_res.get("status"))
+                logger.info(
+                    "PayIn Email notification (%s) dispatched for TID %s to %s: %s",
+                    norm_status, tid, target_email, email_res.get("status")
+                )
             except Exception as email_err:
-                logger.error("PayIn Email dispatch error for TID %s: %s", tid, email_err)
+                logger.error("PayIn Email dispatch error for TID %s (%s): %s", tid, norm_status, email_err)
                 results["email"] = {"status": "ERROR", "detail": str(email_err)}
         else:
-            logger.info("PayIn Email notification skipped: No email address for TID %s", tid)
+            logger.warning("PayIn Email notification skipped: No email address for TID %s", tid)
             results["email"] = {"status": "SKIPPED", "detail": "No email address available"}
 
+        # 6. Audit Tracking & Idempotency Record
+        clean_mobile = "".join(filter(str.isdigit, str(target_mobile or "")))
+        formatted_mobile = f"+91{clean_mobile[-10:]}" if len(clean_mobile) >= 10 else target_mobile
+        notif_tracking[norm_status] = {
+            "dispatched_at": datetime.now(timezone.utc).isoformat(),
+            "target_mobile": formatted_mobile,
+            "target_email": target_email,
+            "results": {
+                "whatsapp": results.get("whatsapp", {}).get("status"),
+                "email": results.get("email", {}).get("status")
+            }
+        }
+        txn.response_ref = resp_ref
+        try:
+            await db.commit()
+        except Exception as commit_err:
+            logger.warning("Could not persist notification tracking to TID %s: %s", tid, commit_err)
+
         return results
+
+    @classmethod
+    async def dispatch_payin_success_notifications(
+        cls,
+        db: AsyncSession,
+        txn: PayinTransactionModel,
+        ret_obj: Optional[RetailerModel] = None
+    ) -> Dict[str, Any]:
+        """Backward-compatible alias for dispatching successful payin notifications."""
+        return await cls.dispatch_payin_notifications(db=db, txn=txn, ret_obj=ret_obj, status_override="SUCCESS")
+
+    @classmethod
+    async def dispatch_payin_failed_notifications(
+        cls,
+        db: AsyncSession,
+        txn: PayinTransactionModel,
+        ret_obj: Optional[RetailerModel] = None
+    ) -> Dict[str, Any]:
+        """Backward-compatible alias for dispatching failed payin notifications."""
+        return await cls.dispatch_payin_notifications(db=db, txn=txn, ret_obj=ret_obj, status_override="FAILED")
 
     @classmethod
     async def get_transaction_status(
@@ -826,57 +1186,35 @@ class PayInService:
                     retailer_ref_id=txn.retailer_ref_id
                 )
                 if live_check.get("success") and live_check.get("status") in ("SUCCESS", "FAILED"):
-                    new_st = live_check.get("status")
-                    final_status = new_st
-                    txn.txn_status = new_st
-                    txn.provider_status = new_st
+                    recon_res = await cls.reconcile_and_finalize_transaction(
+                        db=db,
+                        txn=txn,
+                        raw_gateway_payload=live_check,
+                        provider_status=live_check.get("status"),
+                        provider_ref_id=live_check.get("utr"),
+                        source="BANKME_STATUS_SYNC"
+                    )
+                    final_status = recon_res["status"]
+                    final_mdr_charge = recon_res["mdr_amount"]
+                    final_gst_amount = recon_res["tax_amount"]
+                    final_total_charges = recon_res["total_charges"]
+                    final_customer_payable = recon_res["customer_payable"]
+                    final_retailer_credit = recon_res["retailer_credit"]
+                    final_card_network = recon_res["card_network"]
+                    final_ledger_txn_id = recon_res["ledger_txn_id"]
                     if live_check.get("utr"):
                         final_provider_ref = live_check.get("utr")
-                        txn.provider_ref_id = live_check.get("utr")
-                    if new_st == "SUCCESS":
-                        now_utc = datetime.now(timezone.utc)
-                        txn.completed_at = now_utc
-                        final_updated_at = now_utc.isoformat()
+                    if final_status == "SUCCESS":
+                        final_updated_at = datetime.now(timezone.utc).isoformat()
 
-                    # Commit transaction status update first to ensure persistence
-                    await db.commit()
-
-                    # Automatic wallet credit if not already credited (isolated transaction)
-                    if new_st == "SUCCESS" and not final_ledger_txn_id:
-                        try:
-                            ret_stmt = select(RetailerModel).where(
-                                RetailerModel.retailer_ref_id == txn.retailer_ref_id,
-                                RetailerModel.company_ref_id == txn.company_ref_id
-                            )
-                            ret_res = await db.execute(ret_stmt)
-                            ret_obj = ret_res.scalars().first()
-                            credit_amount = float(final_retailer_credit)
-                            adj_dto = WalletAdjustmentDTO(
-                                user_ref_id=txn.retailer_ref_id,
-                                retailer_id=str(ret_obj.public_id) if ret_obj else None,
-                                retailer_code=ret_obj.retailer_code if ret_obj else None,
-                                company_ref_id=txn.company_ref_id,
-                                user_type_ref_id=2,
-                                entry_type="CREDIT",
-                                amount=credit_amount,
-                                payout_amount=credit_amount,
-                                charge_amount=0.0,
-                                gst_amount=0.0,
-                                service_name="PAYIN_TOPUP",
-                                wallet_type="MAIN",
-                                user_type="RETAILER",
-                                txn_id=final_tid,
-                                ref_id=live_check.get("utr") or final_provider_ref or final_tid,
-                                narration=f"PayIn Wallet Top-Up via BankMe (TID: {final_tid})"
-                            )
-                            adj_res = await WalletBalanceAdjustmentService.execute_wallet_balance_update(db=db, dto=adj_dto)
-                            if adj_res and adj_res.success:
-                                final_ledger_txn_id = adj_res.txn_id
-                                txn.ledger_txn_id = adj_res.txn_id
-                                await db.commit()
-                                logger.info("Credited ₹%s to retailer_ref_id=%s via sync for TID=%s", credit_amount, txn.retailer_ref_id, final_tid)
-                        except Exception as w_err:
-                            logger.error("Wallet credit error during status sync for TID %s: %s", final_tid, w_err)
+                    try:
+                        await cls.dispatch_payin_notifications(
+                            db=db,
+                            txn=txn,
+                            status_override=final_status
+                        )
+                    except Exception as notif_err:
+                        logger.error("Failed to dispatch PayIn notifications during status sync for TID %s: %s", tid, notif_err)
             except Exception as sync_err:
                 logger.warning("Error performing live BankMe status check for TID %s: %s", tid, sync_err)
 
@@ -956,6 +1294,8 @@ class PayInService:
             "success": True,
             "tid": txn.tid,
             "company_ref_id": txn.company_ref_id,
+            "user_type_ref_id": txn.user_type_ref_id,
+            "user_ref_id": txn.user_ref_id or txn.retailer_ref_id,
             "retailer_ref_id": txn.retailer_ref_id,
             "provider": masked_p,
             "provider_reference": txn.provider_ref_id,

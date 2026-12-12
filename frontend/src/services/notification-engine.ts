@@ -1,5 +1,8 @@
 "use client";
 
+import { notificationSoundService } from "./notification-sound-service";
+import { notificationUI } from "./notification-ui-service";
+
 export type NotificationCategory = "SUCCESS" | "INFO" | "WARNING" | "ERROR" | "CRITICAL";
 
 export type TransactionEvent =
@@ -37,7 +40,6 @@ const DEFAULT_SETTINGS: NotificationSettings = {
 
 class NotificationEngine {
   private settings: NotificationSettings = DEFAULT_SETTINGS;
-  private audioCtx: AudioContext | null = null;
 
   constructor() {
     if (typeof window !== "undefined") {
@@ -50,16 +52,26 @@ class NotificationEngine {
       if (saved) {
         try {
           const parsed = JSON.parse(saved);
-          this.settings = { ...DEFAULT_SETTINGS, ...parsed, voiceEnabled: false };
+          this.settings = {
+            ...DEFAULT_SETTINGS,
+            ...parsed,
+            soundEnabled: notificationSoundService.isEnabled(),
+            voiceEnabled: false,
+          };
         } catch {
-          this.settings = DEFAULT_SETTINGS;
+          this.settings = { ...DEFAULT_SETTINGS, soundEnabled: notificationSoundService.isEnabled() };
         }
+      } else {
+        this.settings = { ...DEFAULT_SETTINGS, soundEnabled: notificationSoundService.isEnabled() };
       }
     }
   }
 
   public getSettings(): NotificationSettings {
-    return { ...this.settings };
+    return {
+      ...this.settings,
+      soundEnabled: notificationSoundService.isEnabled(),
+    };
   }
 
   public updateSettings(newSettings: Partial<NotificationSettings>) {
@@ -71,89 +83,28 @@ class NotificationEngine {
         ...(newSettings.categories || {}),
       },
     };
+    if (typeof newSettings.soundEnabled === "boolean") {
+      notificationSoundService.setEnabled(newSettings.soundEnabled);
+    }
     if (typeof window !== "undefined") {
       localStorage.setItem("pay2pay_notification_settings", JSON.stringify(this.settings));
     }
   }
 
-  private getAudioContext(): AudioContext | null {
-    if (typeof window === "undefined") return null;
-    if (!this.audioCtx) {
-      const AudioCtxClass = window.AudioContext || (window as any).webkitAudioContext;
-      if (AudioCtxClass) {
-        this.audioCtx = new AudioCtxClass();
-      }
-    }
-    if (this.audioCtx && this.audioCtx.state === "suspended") {
-      this.audioCtx.resume();
-    }
-    return this.audioCtx;
-  }
-
-  // 1. Web Audio API Synthesizer (No external mp3 assets required)
+  // 1. Delegated to centralized NotificationSoundService (preloaded assets + autoplay unlock + WebAudio fallback)
   private playSound(category: NotificationCategory) {
-    if (!this.settings.soundEnabled || !this.settings.categories[category]) return;
+    if (!this.settings.soundEnabled || !notificationSoundService.isEnabled() || !this.settings.categories[category]) {
+      return;
+    }
 
-    const ctx = this.getAudioContext();
-    if (!ctx) return;
-
-    try {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-
-      const now = ctx.currentTime;
-
-      if (category === "SUCCESS") {
-        // High pitched pleasant double chime (880Hz -> 1320Hz)
-        osc.type = "sine";
-        osc.frequency.setValueAtTime(880, now);
-        osc.frequency.exponentialRampToValueAtTime(1320, now + 0.15);
-        gain.gain.setValueAtTime(0.15, now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
-        osc.start(now);
-        osc.stop(now + 0.35);
-      } else if (category === "INFO") {
-        // Soft subtle tap (587.33Hz)
-        osc.type = "sine";
-        osc.frequency.setValueAtTime(587.33, now);
-        gain.gain.setValueAtTime(0.1, now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
-        osc.start(now);
-        osc.stop(now + 0.15);
-      } else if (category === "WARNING") {
-        // Warm dual-tone alert (440Hz -> 349Hz)
-        osc.type = "triangle";
-        osc.frequency.setValueAtTime(440, now);
-        osc.frequency.setValueAtTime(349, now + 0.15);
-        gain.gain.setValueAtTime(0.2, now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.4);
-        osc.start(now);
-        osc.stop(now + 0.4);
-      } else if (category === "ERROR") {
-        // Low error buzz (220Hz -> 164Hz)
-        osc.type = "sawtooth";
-        osc.frequency.setValueAtTime(220, now);
-        osc.frequency.linearRampToValueAtTime(164, now + 0.25);
-        gain.gain.setValueAtTime(0.2, now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.4);
-        osc.start(now);
-        osc.stop(now + 0.4);
-      } else if (category === "CRITICAL") {
-        // Loud urgent dual siren (600Hz / 900Hz alternating)
-        osc.type = "square";
-        osc.frequency.setValueAtTime(600, now);
-        osc.frequency.setValueAtTime(900, now + 0.15);
-        osc.frequency.setValueAtTime(600, now + 0.3);
-        gain.gain.setValueAtTime(0.25, now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
-        osc.start(now);
-        osc.stop(now + 0.5);
-      }
-    } catch (e) {
-      console.warn("Audio synthesis failed:", e);
+    if (category === "SUCCESS") {
+      notificationSoundService.playSuccess(`notify-success`);
+    } else if (category === "WARNING") {
+      notificationSoundService.playWarning(`notify-warning`);
+    } else if (category === "ERROR" || category === "CRITICAL") {
+      notificationSoundService.playError(`notify-error`);
+    } else if (category === "INFO") {
+      notificationSoundService.playSuccess(`notify-info`);
     }
   }
 
@@ -254,6 +205,33 @@ class NotificationEngine {
     this.playSound(category);
     this.triggerVibration(category);
     this.speakVoice(finalMsg, category);
+
+    // Emit non-blocking compact visual toast for user-facing outcomes
+    if (category === "SUCCESS") {
+      notificationUI.success({
+        title: voiceText || "Operation Successful",
+        description: finalMsg,
+        mode: "toast",
+        playSound: false,
+        dedupeKey: `ne-${event}`,
+      });
+    } else if (category === "ERROR" || category === "CRITICAL") {
+      notificationUI.failure({
+        title: category === "CRITICAL" ? "Security Alert" : "Operation Failed",
+        description: finalMsg,
+        mode: "toast",
+        playSound: false,
+        dedupeKey: `ne-${event}`,
+      });
+    } else if (category === "WARNING") {
+      notificationUI.warning({
+        title: voiceText || "Attention Required",
+        description: finalMsg,
+        mode: "toast",
+        playSound: false,
+        dedupeKey: `ne-${event}`,
+      });
+    }
 
     return { category, message: finalMsg };
   }

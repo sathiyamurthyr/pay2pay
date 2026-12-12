@@ -68,8 +68,12 @@ class CustomerResponse(BaseModel):
     photo_url: Optional[str] = None
     photo_base64: Optional[str] = None
     masked_aadhaar: Optional[str] = None
+    masked_pan: Optional[str] = None
     aadhaar_verified: bool = False
+    pan_verified: bool = False
     aadhaar_verification_status: str = "PENDING"
+    verification_method: Optional[str] = None
+    kyc_verification_status: str = "NOT_VERIFIED"
     beneficiaries: List[Dict[str, Any]] = []
 
 

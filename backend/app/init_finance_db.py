@@ -171,7 +171,7 @@ async def init_finance_database():
                 date_key, time_key, created_date, created_by, version_no
             ) VALUES 
             (:c1_id, 1, 1, :t1_id, 'SATHUS', 'SATHUS TECHNOLOGY PVT LTD', 'SATHUS TECHNOLOGY PVT LTD', 'Sathus Technology', 'SATHUS', 'SATHUS', 'PRIVATE_LIMITED', 'ACTIVE', 'ACTIVE', true, false, :dkey, :tkey, :now, 'SYSTEM', 1),
-            (:c2_id, 2, 39, :t2_id, 'SUPERREX', 'SUPER REX PRODUCTS PRIVATE LIMITED', 'SUPER REX PRODUCTS PRIVATE LIMITED', 'Super Rex Products', 'SUPERREX', 'SUPERREX', 'PRIVATE_LIMITED', 'ACTIVE', 'ACTIVE', true, false, :dkey, :tkey, :now, 'SYSTEM', 1)
+            (:c2_id, 2, 39, :t2_id, 'SMSPAY', 'INSPEL TECHNOLOGIES SOLUTIONS PVT', 'INSPEL TECHNOLOGIES SOLUTIONS PVT', 'SMSPAY', 'SMSP', 'SMSPAY', 'PRIVATE_LIMITED', 'ACTIVE', 'ACTIVE', true, false, :dkey, :tkey, :now, 'SYSTEM', 1)
             ON CONFLICT (public_id) DO NOTHING;
         """), {
             "c1_id": comp_sathus_id, "t1_id": tenant_sathus_id,
@@ -304,9 +304,14 @@ async def init_finance_database():
         await conn.execute(text("""
             INSERT INTO payin_payment_modes (
                 payin_payment_mode_ref_id, pay_mode_code, pay_mode_name, display_order, is_enabled, created_at, updated_at
-            ) VALUES (
-                1, 'UPI', 'Unified Payments Interface', 1, true, :now, :now
-            ) ON CONFLICT (payin_payment_mode_ref_id) DO NOTHING;
+            ) VALUES 
+                (1, 'UPI', 'Unified Payments Interface', 1, true, :now, :now),
+                (2, 'CREDIT_CARD', 'Credit Card', 2, true, :now, :now),
+                (3, 'DEBIT_CARD', 'Debit Card', 3, true, :now, :now),
+                (4, 'NET_BANKING', 'Net Banking', 4, true, :now, :now),
+                (5, 'WALLET', 'Wallet', 5, true, :now, :now),
+                (99, 'UNKNOWN', 'Pending Classification', 99, true, :now, :now)
+            ON CONFLICT (payin_payment_mode_ref_id) DO NOTHING;
         """), {"now": now_dt})
 
         await conn.execute(text("""

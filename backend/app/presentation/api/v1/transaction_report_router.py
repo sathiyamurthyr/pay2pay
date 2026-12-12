@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.security import decode_access_token
+from app.core.company_resolver import resolve_request_company_ref, get_company_preset
 from app.application.user_type_service import UserTypeService
 
 logger = logging.getLogger(__name__)
@@ -140,7 +141,7 @@ async def resolve_auth_context(request: Request, db: AsyncSession) -> AuthContex
         ctx.user_type_ref_id = await UserTypeService.get_user_type_ref_id(db, "RM")
         try:
             rm_q = await db.execute(text("""
-                SELECT regional_manager_ref_id, public_id 
+                SELECT id, public_id 
                 FROM public.regional_manager 
                 WHERE public_id::text = :sub OR mobile = :sub OR email = :sub
                 LIMIT 1;
@@ -224,7 +225,6 @@ async def resolve_auth_context(request: Request, db: AsyncSession) -> AuthContex
 
         if not ret_row:
             # Fallback for single active retailer on domain company
-            from app.core.company_resolver import resolve_request_company_ref
             dom_comp_ref = resolve_request_company_ref(request) or ctx.company_ref_id
             if dom_comp_ref:
                 comp_q = await db.execute(text("""
@@ -248,10 +248,24 @@ async def resolve_auth_context(request: Request, db: AsyncSession) -> AuthContex
             if not ctx.company_ref_id:
                 ctx.company_ref_id = ret_row[3]
             ctx.regional_manager_ref_id = ret_row[4]
+            dom_comp = resolve_request_company_ref(request)
+            if dom_comp and ctx.company_ref_id and int(dom_comp) != int(ctx.company_ref_id):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail={"success": False, "error_code": "FORBIDDEN", "message": "Access denied: Authenticated company does not match active domain."}
+                )
             return ctx
+    except HTTPException:
+        raise
     except Exception as e:
         logger.warning(f"Error resolving retailer context: {e}")
 
+    dom_comp = resolve_request_company_ref(request)
+    if dom_comp and ctx.company_ref_id and int(dom_comp) != int(ctx.company_ref_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"success": False, "error_code": "FORBIDDEN", "message": "Access denied: Authenticated company does not match active domain."}
+        )
     ctx.user_type = "RETAILER"
     ctx.user_type_ref_id = await UserTypeService.get_user_type_ref_id(db, "RETAILER")
     return ctx
@@ -548,8 +562,19 @@ async def get_transaction_report(
             count_params["user_type_val"] = effective_user_type_code.upper()
 
     if service and service.strip().upper() != "ALL":
-        where_clauses.append("UPPER(t.service_name) = :service_val")
-        count_params["service_val"] = service.strip().upper()
+        svc_up = service.strip().upper()
+        if svc_up == "RECHARGE":
+            where_clauses.append(
+                "(UPPER(t.service_name) IN ('RECHARGE', 'MOBILE_PREPAID_RECHARGE', 'MOBILE_POSTPAID_BILL', 'MOBILE_PREPAID', 'MOBILE_POSTPAID') "
+                "OR (UPPER(t.service_name) = 'REFUND' AND (t.txn_id ILIKE '%MR%' OR t.ref_id ILIKE 'MR%' OR t.narration ILIKE '%Mobile%')))"
+            )
+        elif svc_up == "PAYOUT_REVERSAL":
+            where_clauses.append(
+                "((UPPER(t.service_name) = 'PAYOUT' AND UPPER(t.entry_type) IN ('CREDIT', 'CR')) OR UPPER(t.service_name) = 'PAYOUT_REVERSAL')"
+            )
+        else:
+            where_clauses.append("UPPER(t.service_name) = :service_val")
+            count_params["service_val"] = svc_up
 
     if wallet and wallet.strip().upper() != "ALL":
         where_clauses.append("UPPER(COALESCE(t.wallet_type, 'MAIN')) = :wallet_val")
@@ -585,12 +610,12 @@ async def get_transaction_report(
     summary_sql = f"""
     SELECT 
         COUNT(*) AS total_transactions,
-        COALESCE(SUM(t.amount), 0.0) AS total_volume,
-        COALESCE(SUM(CASE WHEN UPPER(t.entry_type) IN ('CREDIT', 'CR') THEN t.amount ELSE 0.0 END), 0.0) AS total_credit,
-        COALESCE(SUM(CASE WHEN UPPER(t.entry_type) IN ('DEBIT', 'DR') THEN t.amount ELSE 0.0 END), 0.0) AS total_debit,
-        COALESCE(SUM(CASE WHEN UPPER(t.status) = 'SUCCESS' THEN 1 ELSE 0 END), 0) AS successful_transactions,
+        COALESCE(SUM(CASE WHEN UPPER(t.status) IN ('SUCCESS', 'COMPLETED', 'SETTLED') THEN t.amount ELSE 0.0 END), 0.0) AS total_volume,
+        COALESCE(SUM(CASE WHEN UPPER(t.status) IN ('SUCCESS', 'COMPLETED', 'SETTLED') AND UPPER(t.entry_type) IN ('CREDIT', 'CR') THEN t.amount ELSE 0.0 END), 0.0) AS total_credit,
+        COALESCE(SUM(CASE WHEN UPPER(t.status) IN ('SUCCESS', 'COMPLETED', 'SETTLED') AND UPPER(t.entry_type) IN ('DEBIT', 'DR') THEN t.amount ELSE 0.0 END), 0.0) AS total_debit,
+        COALESCE(SUM(CASE WHEN UPPER(t.status) IN ('SUCCESS', 'COMPLETED', 'SETTLED') THEN 1 ELSE 0 END), 0) AS successful_transactions,
         COALESCE(SUM(CASE WHEN UPPER(t.status) IN ('PENDING', 'PROCESSING', 'INITIATED') THEN 1 ELSE 0 END), 0) AS pending_transactions,
-        COALESCE(SUM(CASE WHEN UPPER(t.status) = 'FAILED' THEN 1 ELSE 0 END), 0) AS failed_transactions,
+        COALESCE(SUM(CASE WHEN UPPER(t.status) IN ('FAILED', 'REJECTED', 'TIMEOUT') THEN 1 ELSE 0 END), 0) AS failed_transactions,
         COALESCE(SUM(CASE WHEN UPPER(t.status) IN ('REVERSED', 'REFUNDED') THEN 1 ELSE 0 END), 0) AS reversed_transactions
     FROM public.transactions t
     LEFT JOIN public.retailer ret ON (ret.retailer_ref_id = t.user_ref_id AND t.user_type_ref_id = 2)
@@ -602,16 +627,19 @@ async def get_transaction_report(
     summary_row = summary_res.fetchone()
     total_records = int(summary_row[0] if summary_row else 0)
     total_pages = math.ceil(total_records / limit) if total_records > 0 else 0
+    succ_txns = int(summary_row[4] if summary_row else 0)
+    succ_rate = round((succ_txns / total_records * 100), 1) if total_records > 0 else 0.0
 
     summary_data = {
         "total_transactions": total_records,
         "total_volume": round_curr(summary_row[1] if summary_row else 0),
         "total_credit": round_curr(summary_row[2] if summary_row else 0),
         "total_debit": round_curr(summary_row[3] if summary_row else 0),
-        "successful_transactions": int(summary_row[4] if summary_row else 0),
+        "successful_transactions": succ_txns,
         "pending_transactions": int(summary_row[5] if summary_row else 0),
         "failed_transactions": int(summary_row[6] if summary_row else 0),
         "reversed_transactions": int(summary_row[7] if summary_row else 0),
+        "success_rate": succ_rate,
     }
 
     if total_records == 0:
@@ -690,10 +718,59 @@ async def get_transaction_report(
         op_bal_val = round_curr(m.get("opening_bal"))
         cl_bal_val = round_curr(m.get("closing_bal"))
 
+        raw_svc = m.get("service") or "PAYOUT"
+        raw_txn_id = m.get("txn_id") or ""
+        raw_ref_id = m.get("ref_id") or ""
+        raw_desc = m.get("description") or ""
+        row_status = (m.get("status") or "SUCCESS").upper()
+        orig_txn_id, is_rev_row, rev_ref_val = resolve_original_txn_id(
+            raw_txn_id,
+            ref_id=raw_ref_id,
+            narration=raw_desc,
+            entry_type=entry_val,
+            raw_service=raw_svc,
+            status=row_status,
+        )
+        svc_display = standardize_service_name(
+            raw_svc,
+            entry_type=entry_val,
+            narration=raw_desc,
+            status=row_status,
+            txn_id=raw_txn_id,
+            ref_id=raw_ref_id,
+        )
+        enriched_desc = enrich_ledger_description(
+            raw_desc,
+            raw_service=raw_svc,
+            service_display=svc_display,
+            entry_type=entry_val,
+            orig_txn_id=orig_txn_id,
+            ref_id=raw_ref_id,
+            is_reversal=is_rev_row,
+        )
+        comp_label = classify_ledger_component(
+            raw_desc,
+            entry_type=entry_val,
+            raw_service=raw_svc,
+            is_reversal=is_rev_row,
+        )
+        is_report_admin_or_crm = (
+            auth_ctx.user_type in ["ADMIN", "SUPER_ADMIN", "CRM"]
+            or any(r in ["ADMIN", "SUPER_ADMIN", "CRM"] for r in (auth_ctx.roles or []))
+        )
+        if not is_report_admin_or_crm:
+            enriched_desc = sanitize_vendor_text_for_retailer(enriched_desc)
+
         item = {
-            "txn_id": m.get("txn_id") or "",
-            "ref_id": m.get("ref_id") or "",
-            "service": m.get("service") or "PAYOUT",
+            "txn_id": orig_txn_id,
+            "original_txn_id": orig_txn_id,
+            "ledger_txn_id": raw_txn_id,
+            "ref_id": rev_ref_val or raw_ref_id or orig_txn_id,
+            "service": svc_display,
+            "raw_service": raw_svc,
+            "service_display": svc_display,
+            "is_reversal": is_rev_row,
+            "component": comp_label,
             "wallet": m.get("wallet") or "MAIN",
             "entry": entry_val,
             "entry_type": entry_val,
@@ -706,10 +783,10 @@ async def get_transaction_report(
             "amount": amt_val,
             "opening_bal": op_bal_val,
             "closing_bal": cl_bal_val,
-            "description": m.get("description") or "",
+            "description": enriched_desc,
             "date_time": formatted_dt,
             "status": (m.get("status") or "SUCCESS").upper(),
-            "company": m.get("company") or "Pay2Pay",
+            "company": m.get("company") or "",
             "retailer": m.get("retailer") or "Retailer",
             "distributor": m.get("distributor") or "",
             "sd": m.get("sd") or "",
@@ -744,6 +821,16 @@ SENSITIVE_KEYS = {
     "api_key", "apikey", "key", "authorization", "auth", "client_secret",
     "private_key", "mpin", "mpin_hash", "otp", "salt", "signature"
 }
+
+from app.application.ledger_standardization import (
+    classify_ledger_component,
+    enrich_ledger_description,
+    resolve_original_txn_id,
+    sanitize_customer_recharge_message,
+    sanitize_vendor_text_for_retailer,
+    standardize_service_name,
+    strip_ledger_prefix,
+)
 
 def sanitize_api_response(raw_val: Any) -> Optional[str]:
     """
@@ -820,7 +907,9 @@ async def get_transaction_dynamic_details(
     # 1. Authenticate user & evaluate RBAC scope
     auth_ctx = await resolve_auth_context(request, db)
 
-    # 2. Query all ledger lines for this transaction
+    # 2. Query all ledger lines for this transaction (supports original TID or legacy REV-/COMM-/GST-/TDS- prefix)
+    clean_input_id = txn_id.strip()
+    base_lookup_id = strip_ledger_prefix(clean_input_id) or clean_input_id
     res = await db.execute(text("""
         SELECT 
             t.transactions_ref_id,
@@ -843,9 +932,9 @@ async def get_transaction_dynamic_details(
             t.regional_manager_ref_id,
             r.retailer_code,
             COALESCE(t.retailer_name, r.store_name, r.owner_name) AS resolved_retailer_name,
-            COALESCE(c.display_name, c.company_name, c.legal_name, 'Pay2Pay') AS resolved_company_name,
-            COALESCE(c.legal_name, c.company_name, 'SUPER REX PRODUCTS PRIVATE LIMITED') AS resolved_legal_name,
-            COALESCE(c.company_code, 'P2P') AS resolved_company_code,
+            COALESCE(c.display_name, c.company_name, c.legal_name, '') AS resolved_company_name,
+            COALESCE(c.legal_name, c.company_name, '') AS resolved_legal_name,
+            COALESCE(c.company_code, '') AS resolved_company_code,
             COALESCE(cb.logo_url, '/branding/logo.png') AS resolved_logo_url,
             COALESCE(t.dist_name, d.business_name, d.owner_name) AS resolved_dist_name,
             COALESCE(t.sd_name, sd.business_name, sd.owner_name) AS resolved_sd_name,
@@ -853,15 +942,104 @@ async def get_transaction_dynamic_details(
         FROM public.transactions t
         LEFT JOIN public.retailer r ON r.retailer_ref_id = t.retailer_ref_id
         LEFT JOIN public.company c ON (c.company_ref_id = t.company_ref_id OR c.company_ref_id = r.company_ref_id)
-        LEFT JOIN public.company_branding cb ON (cb.company_id = c.public_id OR cb.company_ref_id = c.company_ref_id)
+        LEFT JOIN public.company_branding cb ON cb.company_id = c.public_id
         LEFT JOIN public.distributor d ON d.distributor_ref_id = t.distributor_ref_id
         LEFT JOIN public.super_distributor sd ON sd.super_distributor_ref_id = t.super_distributor_ref_id
-        LEFT JOIN public.regional_manager rm ON rm.regional_manager_ref_id = t.regional_manager_ref_id
-        WHERE t.txn_id = :txn_id OR t.ref_id = :txn_id
+        LEFT JOIN public.regional_manager rm ON (rm.id = t.regional_manager_ref_id OR rm.public_id = t.rm_id)
+        WHERE t.txn_id IN (:txn_id, :base_txn_id, :rev_txn_id, :comm_txn_id, :gst_txn_id, :tds_txn_id)
+           OR t.ref_id IN (:txn_id, :base_txn_id, :rev_txn_id, :comm_txn_id, :gst_txn_id, :tds_txn_id)
         ORDER BY t.created_at ASC, t.transactions_ref_id ASC;
-    """), {"txn_id": txn_id.strip()})
+    """), {
+        "txn_id": clean_input_id,
+        "base_txn_id": base_lookup_id,
+        "rev_txn_id": f"REV-{base_lookup_id}",
+        "comm_txn_id": f"COMM-{base_lookup_id}",
+        "gst_txn_id": f"GST-{base_lookup_id}",
+        "tds_txn_id": f"TDS-{base_lookup_id}",
+    })
 
     rows = [dict(r._mapping) for r in res.fetchall()]
+
+    # Fallback Tier 0: Check payin_transactions
+    if not rows:
+        try:
+            pt_fallback_res = await db.execute(text("""
+                SELECT 
+                    pt.tid as transaction_number,
+                    pt.provider_ref_id as ref_id,
+                    pt.txn_status as status,
+                    pt.failure_reason,
+                    pt.txn_amount,
+                    pt.mdr_amount,
+                    pt.tax_amount,
+                    pt.total_charges,
+                    pt.retailer_credit,
+                    pt.card_network,
+                    pt.cust_name,
+                    pt.cust_mobile,
+                    pt.receipt_short_code,
+                    pt.retailer_ref_id,
+                    pt.company_ref_id,
+                    pt.created_at,
+                    pt.completed_at,
+                    pv.vendor_name,
+                    pv.vendor_code,
+                    ppm.pay_mode_name,
+                    pct.card_type_name,
+                    r.retailer_code,
+                    COALESCE(r.store_name, r.owner_name) AS resolved_retailer_name,
+                    COALESCE(comp.display_name, comp.company_name, comp.legal_name, '') AS resolved_company_name,
+                    COALESCE(comp.legal_name, comp.company_name, '') AS resolved_legal_name,
+                    COALESCE(comp.company_code, '') AS resolved_company_code,
+                    COALESCE(cb.logo_url, '/branding/logo.png') AS resolved_logo_url
+                FROM public.payin_transactions pt
+                LEFT JOIN public.payin_vendors pv ON pv.payin_vendor_ref_id = pt.payin_vendor_ref_id
+                LEFT JOIN public.payin_payment_modes ppm ON ppm.payin_payment_mode_ref_id = pt.pay_mode_ref_id
+                LEFT JOIN public.payin_card_types pct ON pct.payin_card_type_ref_id = pt.card_type_ref_id
+                LEFT JOIN public.retailer r ON r.retailer_ref_id = pt.retailer_ref_id
+                LEFT JOIN public.company comp ON comp.company_ref_id = pt.company_ref_id
+                LEFT JOIN public.company_branding cb ON cb.company_id = comp.public_id
+                WHERE pt.tid = :txn_id OR pt.ledger_txn_id = :txn_id OR pt.provider_ref_id = :txn_id OR pt.merchant_ref_id = :txn_id
+                ORDER BY pt.payin_transactions_ref_id DESC LIMIT 1;
+            """), {"txn_id": txn_id.strip()})
+            pt_fb_row = pt_fallback_res.fetchone()
+            if pt_fb_row:
+                p = dict(pt_fb_row._mapping)
+                credit_amt = Decimal(str(p.get("retailer_credit") or p.get("txn_amount") or 0))
+                wl_res = await db.execute(text("""
+                    SELECT balance_before, balance_after 
+                    FROM public.wallet_ledger 
+                    WHERE reference_id = :tid 
+                    ORDER BY id DESC LIMIT 1;
+                """), {"tid": p.get("transaction_number")})
+                wl_row = wl_res.fetchone()
+                w_before = Decimal(str(wl_row.balance_before)) if wl_row and wl_row.balance_before is not None else Decimal("0.00")
+                w_after = Decimal(str(wl_row.balance_after)) if wl_row and wl_row.balance_after is not None else w_before + credit_amt
+                base_dt = p.get("completed_at") or p.get("created_at") or datetime.now(timezone.utc)
+                rows = [{
+                    "txn_id": p.get("transaction_number"),
+                    "ref_id": p.get("ref_id") or p.get("transaction_number"),
+                    "service_name": "PAYIN_TOPUP",
+                    "wallet_type": "MAIN",
+                    "entry_type": "CREDIT",
+                    "amount": credit_amt,
+                    "balance_before": w_before,
+                    "balance_after": w_after,
+                    "status": p.get("status") or "SUCCESS",
+                    "narration": f"PayIn Wallet Top-Up ({p.get('card_network') or p.get('pay_mode_name') or 'CARD'}, TID: {p.get('transaction_number')})",
+                    "created_at": base_dt,
+                    "updated_at": p.get("completed_at") or base_dt,
+                    "retailer_ref_id": p.get("retailer_ref_id"),
+                    "company_ref_id": p.get("company_ref_id"),
+                    "resolved_retailer_name": p.get("resolved_retailer_name"),
+                    "retailer_code": p.get("retailer_code"),
+                    "resolved_company_name": p.get("resolved_company_name"),
+                    "resolved_legal_name": p.get("resolved_legal_name"),
+                    "resolved_company_code": p.get("resolved_company_code"),
+                    "resolved_logo_url": p.get("resolved_logo_url"),
+                }]
+        except Exception as e:
+            logger.warning(f"Error checking payin fallback for {txn_id}: {e}")
 
     # Fallback Tier 1: Check enterprise_payout_transactions
     if not rows:
@@ -871,12 +1049,12 @@ async def get_transaction_dynamic_details(
                 ept.mode, ept.status, ept.status_description as error_message, ept.vendor_name,
                 ept.amount, ept.charges, ept.commission, ept.gst_amount, ept.tds_amount, ept.net_debit,
                 ept.wallet_before, ept.wallet_after,
-                ept.retailer_ref_id, ept.company_ref_id, ept.tenant_ref_id, ept.initiated_at, ept.completed_at, ept.created_date, ept.updated_date,
+                r.retailer_ref_id, comp.company_ref_id, r.tenant_ref_id, ept.initiated_at, ept.completed_at, ept.created_date, ept.updated_date,
                 r.retailer_code,
                 COALESCE(r.store_name, r.owner_name) AS resolved_retailer_name,
-                COALESCE(comp.display_name, comp.company_name, comp.legal_name, 'Pay2Pay') AS resolved_company_name,
-                COALESCE(comp.legal_name, comp.company_name, 'SUPER REX PRODUCTS PRIVATE LIMITED') AS resolved_legal_name,
-                COALESCE(comp.company_code, 'P2P') AS resolved_company_code,
+                COALESCE(comp.display_name, comp.company_name, comp.legal_name, '') AS resolved_company_name,
+                COALESCE(comp.legal_name, comp.company_name, '') AS resolved_legal_name,
+                COALESCE(comp.company_code, '') AS resolved_company_code,
                 COALESCE(cb.logo_url, '/branding/logo.png') AS resolved_logo_url,
                 COALESCE(b.full_name, bm.account_holder_name, bba.account_holder_name) as beneficiary_name,
                 COALESCE(bba.account_number, bm.account_number) as account_number,
@@ -885,13 +1063,13 @@ async def get_transaction_dynamic_details(
                 COALESCE(c.full_name, c.first_name) as customer_name,
                 c.mobile_number as customer_mobile
             FROM public.enterprise_payout_transactions ept
-            LEFT JOIN public.retailer r ON (r.retailer_ref_id = ept.retailer_ref_id OR r.public_id = ept.retailer_id)
-            LEFT JOIN public.company comp ON (comp.company_ref_id = ept.company_ref_id OR comp.public_id = ept.company_id)
-            LEFT JOIN public.company_branding cb ON (cb.company_ref_id = ept.company_ref_id OR cb.company_id = comp.public_id)
-            LEFT JOIN public.customer c ON (c.customer_ref_id = ept.customer_ref_id OR c.public_id = ept.customer_id)
-            LEFT JOIN public.beneficiary b ON (b.public_id = ept.beneficiary_id)
-            LEFT JOIN public.beneficiary_master bm ON (bm.beneficiary_master_ref_id = ept.beneficiary_master_ref_id OR bm.public_id = ept.beneficiary_id)
-            LEFT JOIN public.beneficiary_bank_account bba ON (bba.beneficiary_id = ept.beneficiary_id OR bba.beneficiary_master_ref_id = ept.beneficiary_master_ref_id)
+            LEFT JOIN public.retailer r ON r.public_id = ept.retailer_id
+            LEFT JOIN public.company comp ON comp.public_id = ept.company_id
+            LEFT JOIN public.company_branding cb ON cb.company_id = comp.public_id
+            LEFT JOIN public.customer c ON c.public_id = ept.customer_id
+            LEFT JOIN public.beneficiary b ON b.public_id = ept.beneficiary_id
+            LEFT JOIN public.beneficiary_master bm ON bm.public_id = ept.beneficiary_id
+            LEFT JOIN public.beneficiary_bank_account bba ON bba.beneficiary_id = ept.beneficiary_id
             WHERE ept.transaction_number = :txn_id OR ept.vendor_ref = :txn_id OR ept.utr_number = :txn_id
             ORDER BY ept.id DESC LIMIT 1;
         """), {"txn_id": txn_id.strip()})
@@ -990,14 +1168,14 @@ async def get_transaction_dynamic_details(
                 pt.retailer_ref_id, pt.company_ref_id, pt.tenant_ref_id, pt.created_date, pt.updated_date,
                 r.retailer_code,
                 COALESCE(r.store_name, r.owner_name) AS resolved_retailer_name,
-                COALESCE(comp.display_name, comp.company_name, comp.legal_name, 'Pay2Pay') AS resolved_company_name,
-                COALESCE(comp.legal_name, comp.company_name, 'SUPER REX PRODUCTS PRIVATE LIMITED') AS resolved_legal_name,
-                COALESCE(comp.company_code, 'P2P') AS resolved_company_code,
+                COALESCE(comp.display_name, comp.company_name, comp.legal_name, '') AS resolved_company_name,
+                COALESCE(comp.legal_name, comp.company_name, '') AS resolved_legal_name,
+                COALESCE(comp.company_code, '') AS resolved_company_code,
                 COALESCE(cb.logo_url, '/branding/logo.png') AS resolved_logo_url
             FROM public.payout_transaction pt
             LEFT JOIN public.retailer r ON (r.retailer_ref_id = pt.retailer_ref_id OR r.public_id = pt.retailer_id)
             LEFT JOIN public.company comp ON (comp.company_ref_id = pt.company_ref_id OR comp.public_id = pt.company_id)
-            LEFT JOIN public.company_branding cb ON (cb.company_ref_id = pt.company_ref_id OR cb.company_id = comp.public_id)
+            LEFT JOIN public.company_branding cb ON cb.company_id = comp.public_id
             WHERE (pt.transaction_number = :txn_id OR pt.gateway_reference = :txn_id OR pt.bank_reference = :txn_id OR pt.utr_number = :txn_id)
             ORDER BY pt.id DESC LIMIT 1;
         """), {"txn_id": txn_id.strip()})
@@ -1039,6 +1217,7 @@ async def get_transaction_dynamic_details(
             dmt_direct_row = dmt_direct.fetchone()
             if dmt_direct_row:
                 d_map = dict(dmt_direct_row._mapping)
+                d_preset = get_company_preset(d_map.get("company_ref_id")) or {}
                 rows = [{
                     "txn_id": d_map.get("transaction_number"),
                     "ref_id": d_map.get("reference_number") or d_map.get("transaction_number"),
@@ -1055,10 +1234,69 @@ async def get_transaction_dynamic_details(
                     "retailer_ref_id": d_map.get("retailer_ref_id"),
                     "company_ref_id": d_map.get("company_ref_id"),
                     "resolved_retailer_name": "Retailer",
-                    "resolved_company_name": "Pay2Pay",
-                    "resolved_legal_name": "SUPER REX PRODUCTS PRIVATE LIMITED",
-                    "resolved_company_code": "P2P",
-                    "resolved_logo_url": "/branding/logo.png",
+                    "resolved_company_name": d_preset.get("display_name") or d_preset.get("company_name") or "",
+                    "resolved_legal_name": d_preset.get("legal_name") or d_preset.get("company_name") or "",
+                    "resolved_company_code": d_preset.get("company_code") or "",
+                    "resolved_logo_url": d_preset.get("logo_url") or "/branding/logo.png",
+                }]
+        except Exception:
+            pass
+
+    # Fallback Tier 4: Check mobile_recharge_transactions
+    if not rows:
+        try:
+            mr_fb = await db.execute(text("""
+                SELECT mrt.order_id, mrt.service_mode, mrt.operator_code, mrt.operator_name,
+                       mrt.masked_mobile, mrt.recharge_amount, mrt.service_fee, mrt.gst_amount,
+                       mrt.total_debit_amount, mrt.opening_balance, mrt.closing_balance,
+                       mrt.status, mrt.status_message, mrt.reversal_txn_id, mrt.reversal_status,
+                       mrt.created_at, mrt.updated_at, mrt.user_ref_id, mrt.cmp_ref_id,
+                       r.retailer_code,
+                       COALESCE(r.store_name, r.owner_name, 'Retailer') AS resolved_retailer_name,
+                       COALESCE(comp.display_name, comp.company_name, comp.legal_name, '') AS resolved_company_name,
+                       COALESCE(comp.legal_name, comp.company_name, '') AS resolved_legal_name,
+                       COALESCE(comp.company_code, '') AS resolved_company_code,
+                       COALESCE(cb.logo_url, '/branding/logo.png') AS resolved_logo_url
+                FROM public.mobile_recharge_transactions mrt
+                LEFT JOIN public.retailer r ON r.retailer_ref_id = mrt.user_ref_id
+                LEFT JOIN public.company comp ON comp.company_ref_id = mrt.cmp_ref_id
+                LEFT JOIN public.company_branding cb ON cb.company_id = comp.public_id
+                WHERE mrt.order_id = :base_txn_id
+                   OR mrt.operator_ref = :txn_id
+                   OR mrt.vendor_txn_id = :txn_id
+                   OR mrt.reversal_txn_id = :txn_id
+                ORDER BY mrt.mobile_recharge_transactions_ref_id DESC
+                LIMIT 1;
+            """), {"base_txn_id": base_lookup_id, "txn_id": clean_input_id})
+            mr_fb_row = mr_fb.fetchone()
+            if mr_fb_row:
+                mr_m = dict(mr_fb_row._mapping)
+                svc_fallback = (
+                    "MOBILE_POSTPAID_BILL"
+                    if (mr_m.get("service_mode") or "").upper() == "POSTPAID"
+                    else "MOBILE_PREPAID_RECHARGE"
+                )
+                rows = [{
+                    "txn_id": mr_m.get("order_id"),
+                    "ref_id": mr_m.get("reversal_txn_id") or mr_m.get("operator_code") or mr_m.get("order_id"),
+                    "service_name": svc_fallback,
+                    "wallet_type": "MAIN",
+                    "entry_type": "CREDIT" if (mr_m.get("reversal_status") == "REVERSED" and clean_input_id.upper().startswith("REV-")) else "DEBIT",
+                    "amount": Decimal(str(mr_m.get("total_debit_amount") or mr_m.get("recharge_amount") or 0)),
+                    "balance_before": Decimal(str(mr_m.get("opening_balance") or 0)),
+                    "balance_after": Decimal(str(mr_m.get("closing_balance") or 0)),
+                    "status": mr_m.get("status") or "SUCCESS",
+                    "narration": f"Mobile {str(mr_m.get('service_mode') or 'PREPAID').title()} – {mr_m.get('operator_name')} ({mr_m.get('masked_mobile')}) – TID: {mr_m.get('order_id')}",
+                    "created_at": mr_m.get("created_at"),
+                    "updated_at": mr_m.get("updated_at"),
+                    "retailer_ref_id": mr_m.get("user_ref_id"),
+                    "company_ref_id": mr_m.get("cmp_ref_id"),
+                    "retailer_code": mr_m.get("retailer_code"),
+                    "resolved_retailer_name": mr_m.get("resolved_retailer_name"),
+                    "resolved_company_name": mr_m.get("resolved_company_name"),
+                    "resolved_legal_name": mr_m.get("resolved_legal_name"),
+                    "resolved_company_code": mr_m.get("resolved_company_code"),
+                    "resolved_logo_url": mr_m.get("resolved_logo_url"),
                 }]
         except Exception:
             pass
@@ -1116,6 +1354,10 @@ async def get_transaction_dynamic_details(
     gst_amt = Decimal("0.00")
     comm_amt = Decimal("0.00")
     tds_amt = Decimal("0.00")
+    gst_credit_amt = Decimal("0.00")
+    tds_credit_amt = Decimal("0.00")
+    has_reversal_entry = False
+    reversal_ref_found: Optional[str] = None
 
     opening_balance = rows[0].get("balance_before")
     closing_balance = rows[-1].get("balance_after")
@@ -1123,33 +1365,90 @@ async def get_transaction_dynamic_details(
     for r in rows:
         amt = Decimal(str(r.get("amount") or 0))
         entry_type = (r.get("entry_type") or "DEBIT").upper()
+        is_cr = entry_type in ("CREDIT", "CR")
         narr = (r.get("narration") or "").strip()
+        row_svc = (r.get("service_name") or service_raw).strip()
+        row_txn = (r.get("txn_id") or "").strip()
+        row_ref = (r.get("ref_id") or "").strip()
+        row_status = (r.get("status") or "SUCCESS").strip().upper()
 
-        if entry_type == "DEBIT":
+        row_orig_txn, row_is_rev, row_rev_ref = resolve_original_txn_id(
+            row_txn,
+            ref_id=row_ref,
+            narration=narr,
+            entry_type=entry_type,
+            raw_service=row_svc,
+            status=row_status,
+        )
+        if row_is_rev:
+            has_reversal_entry = True
+            reversal_ref_found = reversal_ref_found or row_rev_ref
+
+        row_svc_display = standardize_service_name(
+            row_svc,
+            entry_type=entry_type,
+            narration=narr,
+            status=row_status,
+            txn_id=row_txn,
+            ref_id=row_ref,
+        )
+        row_enriched_narr = enrich_ledger_description(
+            narr,
+            raw_service=row_svc,
+            service_display=row_svc_display,
+            entry_type=entry_type,
+            orig_txn_id=row_orig_txn,
+            ref_id=row_ref,
+            is_reversal=row_is_rev,
+        )
+        comp_name = classify_ledger_component(
+            narr,
+            entry_type=entry_type,
+            raw_service=row_svc,
+            is_reversal=row_is_rev,
+        )
+
+        if not is_cr:
             tot_debit += amt
             narr_lower = narr.lower()
-            if "gst" in narr_lower or "tax" in narr_lower:
+            if comp_name == "GST" or "gst" in narr_lower or "tax" in narr_lower:
                 gst_amt += amt
-            elif "charge" in narr_lower or "fee" in narr_lower:
+            elif comp_name == "Service Charge" or "charge" in narr_lower or "fee" in narr_lower:
                 charge_amt += amt
-            elif "commission" in narr_lower:
+            elif comp_name == "Commission" or "commission" in narr_lower:
                 comm_amt += amt
-            elif "tds" in narr_lower:
+            elif comp_name == "TDS" or "tds" in narr_lower:
                 tds_amt += amt
             else:
                 base_amt += amt
         else:
             tot_credit += amt
+            if comp_name == "GST":
+                gst_credit_amt += amt
+            elif comp_name == "TDS":
+                tds_credit_amt += amt
+            elif comp_name == "Commission":
+                comm_amt += amt
 
         dt_item = r.get("created_at")
         dt_ist_str = dt_item.astimezone(IST).strftime("%d-%b-%Y %I:%M:%S %p") if isinstance(dt_item, datetime) else str(dt_item or "")
 
         ledger_entries.append({
-            "entry_type": entry_type,
+            "txn_id": row_orig_txn,
+            "original_txn_id": row_orig_txn,
+            "ledger_txn_id": row_txn,
+            "ref_id": row_rev_ref or row_ref or row_orig_txn,
+            "service": row_svc_display,
+            "raw_service": row_svc,
+            "component": comp_name,
+            "entry_type": "CREDIT" if is_cr else "DEBIT",
+            "cr_dr": "CR" if is_cr else "DR",
             "amount": round_curr(amt),
             "balance_before": round_curr(r.get("balance_before")),
             "balance_after": round_curr(r.get("balance_after")),
-            "narration": narr,
+            "narration": row_enriched_narr,
+            "status": row_status,
+            "is_reversal": row_is_rev,
             "date_time": dt_ist_str,
             "created_at": dt_item.isoformat() if isinstance(dt_item, datetime) else str(dt_item or ""),
         })
@@ -1164,7 +1463,7 @@ async def get_transaction_dynamic_details(
         "api_status": "SUCCESS" if (primary.get("status") or "").upper() == "SUCCESS" else primary.get("status"),
         "api_response_code": "00" if (primary.get("status") or "").upper() == "SUCCESS" else "99",
         "channel": "SYSTEM",
-        "gateway": "PAY2PAY SYSTEM",
+        "gateway": "SYSTEM",
         "utr": None,
         "rrn": None,
     }
@@ -1174,8 +1473,86 @@ async def get_transaction_dynamic_details(
     vendor_api_status_val = None
     vendor_api_response_val = None
 
+    # Service Table: PAYIN
+    if "PAYIN" in service_code:
+        try:
+            pt_res = await db.execute(text("""
+                SELECT pt.*,
+                       pv.vendor_code, pv.vendor_name,
+                       ppm.pay_mode_code, ppm.pay_mode_name,
+                       pct.card_type_code, pct.card_type_name,
+                       pst.svc_code, pst.svc_name
+                FROM public.payin_transactions pt
+                LEFT JOIN public.payin_vendors pv ON pv.payin_vendor_ref_id = pt.payin_vendor_ref_id
+                LEFT JOIN public.payin_payment_modes ppm ON ppm.payin_payment_mode_ref_id = pt.pay_mode_ref_id
+                LEFT JOIN public.payin_card_types pct ON pct.payin_card_type_ref_id = pt.card_type_ref_id
+                LEFT JOIN public.payin_service_types pst ON pst.payin_service_type_ref_id = pt.svc_type_ref_id
+                WHERE (pt.tid = :txn_id OR pt.ledger_txn_id = :txn_id OR pt.provider_ref_id = :txn_id OR pt.merchant_ref_id = :txn_id)
+                  AND (CAST(:retailer_ref_id AS BIGINT) IS NULL OR pt.retailer_ref_id = CAST(:retailer_ref_id AS BIGINT))
+                  AND (CAST(:company_ref_id AS BIGINT) IS NULL OR pt.company_ref_id = CAST(:company_ref_id AS BIGINT))
+                ORDER BY pt.payin_transactions_ref_id DESC
+                LIMIT 1;
+            """), {
+                "txn_id": txn_id.strip(),
+                "retailer_ref_id": auth_ctx.retailer_ref_id if auth_ctx.user_type == "RETAILER" else None,
+                "company_ref_id": auth_ctx.company_ref_id if auth_ctx.company_ref_id else None,
+            })
+            pt_row = pt_res.fetchone()
+            if pt_row:
+                pt = dict(pt_row._mapping)
+                p_gross = Decimal(str(pt.get("txn_amount") or 0))
+                p_mdr = Decimal(str(pt.get("mdr_amount") or 0))
+                p_tax = Decimal(str(pt.get("tax_amount") or 0))
+                p_tot_chg = Decimal(str(pt.get("total_charges") or (p_mdr + p_tax)))
+                p_credit = Decimal(str(pt.get("retailer_credit") or (p_gross - p_tot_chg)))
+
+                base_amt = p_gross
+                charge_amt = p_mdr
+                gst_amt = p_tax
+                tot_credit = p_credit
+
+                short_code = pt.get("receipt_short_code")
+                receipt_url = f"https://receipt.smspay.store/r/{short_code}" if short_code else None
+
+                service_details = {
+                    "base_amount": round_curr(p_gross),
+                    "charges": round_curr(p_mdr),
+                    "gst": round_curr(p_tax),
+                    "total_charges": round_curr(p_tot_chg),
+                    "wallet_credit": round_curr(p_credit),
+                    "customer_payable": round_curr(pt.get("customer_payable") or p_gross),
+                    "payment_mode": pt.get("pay_mode_name") or pt.get("pay_mode_code") or (pt.get("request_ref") or {}).get("payment_mode") or "CARD",
+                    "card_type": pt.get("card_type_name") or pt.get("card_type_code"),
+                    "card_network": pt.get("card_network") or (pt.get("request_ref") or {}).get("card_network"),
+                    "gateway": pt.get("vendor_name") or pt.get("vendor_code") or "BankMe",
+                    "vendor_code": pt.get("vendor_code"),
+                    "provider_ref": pt.get("provider_ref_id"),
+                    "merchant_ref": pt.get("merchant_ref_id"),
+                    "receipt_short_code": short_code,
+                    "receipt_url": receipt_url,
+                    "customer_name": pt.get("cust_name"),
+                    "customer_mobile": pt.get("cust_mobile"),
+                    "failure_reason": pt.get("failure_reason"),
+                }
+                if pt.get("cust_name"):
+                    customer_info["customer"] = pt.get("cust_name")
+                if pt.get("cust_mobile"):
+                    customer_info["customer_mobile"] = pt.get("cust_mobile")
+                if pt.get("provider_ref_id"):
+                    processing_info["utr"] = pt.get("provider_ref_id")
+                if pt.get("merchant_ref_id"):
+                    processing_info["rrn"] = pt.get("merchant_ref_id")
+                processing_info["gateway"] = pt.get("vendor_name") or pt.get("vendor_code") or "BankMe"
+                processing_info["channel"] = pt.get("pay_mode_name") or "CARD"
+                if pt.get("card_network"):
+                    processing_info["card_network"] = pt.get("card_network")
+                if pt.get("failure_reason"):
+                    service_details["failure_reason"] = pt.get("failure_reason")
+        except Exception as e:
+            logger.warning(f"Error loading PayIn details for {txn_id}: {e}")
+
     # Service Table: PAYOUT
-    if "PAYOUT" in service_code:
+    elif "PAYOUT" in service_code:
         try:
             # Tier 1: Check public.payout_transaction with ordering and scoping
             pt_res = await db.execute(text("""
@@ -1195,7 +1572,7 @@ async def get_transaction_dynamic_details(
                 LEFT JOIN public.beneficiary_bank_account bba ON bba.beneficiary_master_ref_id = pt.beneficiary_master_ref_id
                 LEFT JOIN public.customer c ON c.customer_ref_id = pt.customer_ref_id
                 LEFT JOIN public.company comp ON comp.company_ref_id = pt.company_ref_id
-                LEFT JOIN public.company_branding cb ON (cb.company_ref_id = pt.company_ref_id OR cb.company_id = comp.public_id)
+                LEFT JOIN public.company_branding cb ON cb.company_id = comp.public_id
                 WHERE (pt.transaction_number = :txn_id OR pt.gateway_reference = :txn_id OR pt.bank_reference = :txn_id OR pt.utr_number = :txn_id)
                   AND (CAST(:retailer_ref_id AS BIGINT) IS NULL OR pt.retailer_ref_id = CAST(:retailer_ref_id AS BIGINT))
                   AND (CAST(:company_ref_id AS BIGINT) IS NULL OR pt.company_ref_id = CAST(:company_ref_id AS BIGINT))
@@ -1243,13 +1620,13 @@ async def get_transaction_dynamic_details(
                            c.mobile_number as customer_mobile,
                            comp.display_name as company_name, cb.logo_url as company_logo
                     FROM public.enterprise_payout_transactions ept
-                    LEFT JOIN public.retailer r ON (r.retailer_ref_id = ept.retailer_ref_id OR r.public_id = ept.retailer_id)
-                    LEFT JOIN public.company comp ON (comp.company_ref_id = ept.company_ref_id OR comp.public_id = ept.company_id)
-                    LEFT JOIN public.company_branding cb ON (cb.company_ref_id = ept.company_ref_id OR cb.company_id = comp.public_id)
-                    LEFT JOIN public.customer c ON (c.customer_ref_id = ept.customer_ref_id OR c.public_id = ept.customer_id)
-                    LEFT JOIN public.beneficiary b ON (b.public_id = ept.beneficiary_id)
-                    LEFT JOIN public.beneficiary_master bm ON (bm.beneficiary_master_ref_id = ept.beneficiary_master_ref_id OR bm.public_id = ept.beneficiary_id)
-                    LEFT JOIN public.beneficiary_bank_account bba ON (bba.beneficiary_id = ept.beneficiary_id OR bba.beneficiary_master_ref_id = ept.beneficiary_master_ref_id)
+                    LEFT JOIN public.retailer r ON r.public_id = ept.retailer_id
+                    LEFT JOIN public.company comp ON comp.public_id = ept.company_id
+                    LEFT JOIN public.company_branding cb ON cb.company_id = comp.public_id
+                    LEFT JOIN public.customer c ON c.public_id = ept.customer_id
+                    LEFT JOIN public.beneficiary b ON b.public_id = ept.beneficiary_id
+                    LEFT JOIN public.beneficiary_master bm ON bm.public_id = ept.beneficiary_id
+                    LEFT JOIN public.beneficiary_bank_account bba ON bba.beneficiary_id = ept.beneficiary_id
                     WHERE ept.transaction_number = :txn_id OR ept.vendor_ref = :txn_id OR ept.utr_number = :txn_id
                     ORDER BY ept.id DESC
                     LIMIT 1;
@@ -1421,6 +1798,89 @@ async def get_transaction_dynamic_details(
         except Exception as e:
             logger.warning(f"Error loading Settlement details for {txn_id}: {e}")
 
+    # Service Table: MOBILE RECHARGE (PREPAID / POSTPAID)
+    elif (
+        "RECHARGE" in service_code
+        or "PREPAID" in service_code
+        or "POSTPAID" in service_code
+        or base_lookup_id.upper().startswith("MR")
+    ):
+        try:
+            mr_res = await db.execute(text("""
+                SELECT mrt.order_id, mrt.service_mode, mrt.mobile_number, mrt.masked_mobile,
+                       mrt.consumer_name, mrt.bill_validation_id, mrt.operator_code, mrt.operator_name, mrt.circle_name,
+                       mrt.plan_category, mrt.plan_validity, mrt.plan_description,
+                       mrt.recharge_amount, mrt.service_fee, mrt.gst_amount, mrt.commission_amount,
+                       mrt.total_debit_amount, mrt.operator_ref, mrt.vendor_txn_id,
+                       mrt.status, mrt.status_message, mrt.reversal_txn_id, mrt.reversal_status,
+                       mrt.reversal_amount, mrt.opening_balance, mrt.closing_balance,
+                       mro.logo_url
+                FROM public.mobile_recharge_transactions mrt
+                LEFT JOIN public.mobile_recharge_operators mro
+                  ON mro.cmp_ref_id = mrt.cmp_ref_id
+                 AND mro.operator_code = mrt.operator_code
+                 AND mro.service_mode = mrt.service_mode
+                WHERE mrt.order_id = :base_txn_id
+                   OR mrt.operator_ref = :txn_id
+                   OR mrt.vendor_txn_id = :txn_id
+                   OR mrt.reversal_txn_id = :txn_id
+                ORDER BY mrt.mobile_recharge_transactions_ref_id DESC
+                LIMIT 1;
+            """), {"base_txn_id": base_lookup_id, "txn_id": clean_input_id})
+            mr_row = mr_res.fetchone()
+            if mr_row:
+                mr = dict(mr_row._mapping)
+                mode_str = (mr.get("service_mode") or "PREPAID").upper()
+                payout_db_status = (mr.get("status") or primary.get("status") or "SUCCESS").upper()
+                vendor_name_val = "EarthlyPath"
+                vendor_api_status_val = payout_db_status
+                vendor_api_response_val = mr.get("status_message")
+                mr_rev_confirmed = bool(
+                    payout_db_status == "REVERSED"
+                    and str(mr.get("reversal_status") or "").upper() == "REVERSED"
+                    and mr.get("reversal_txn_id")
+                )
+                service_details = {
+                    "service_mode": mode_str,
+                    "operator_name": mr.get("operator_name"),
+                    "operator_code": mr.get("operator_code"),
+                    "operator_logo": mr.get("logo_url"),
+                    "circle_name": mr.get("circle_name"),
+                    "masked_mobile": mr.get("masked_mobile"),
+                    "consumer_name": mr.get("consumer_name"),
+                    "bill_validation_id": mr.get("bill_validation_id"),
+                    "operator_ref": mr.get("operator_ref"),
+                    "vendor_txn_id": mr.get("vendor_txn_id"),
+                    "plan_category": mr.get("plan_category"),
+                    "plan_validity": mr.get("plan_validity"),
+                    "plan_description": mr.get("plan_description"),
+                    "mode": mode_str,
+                    "provider_ref": mr.get("operator_ref") or mr.get("vendor_txn_id"),
+                    "reversal_txn_id": mr.get("reversal_txn_id"),
+                    "reversal_status": mr.get("reversal_status"),
+                    "reversal_confirmed": mr_rev_confirmed,
+                    "failure_reason": (
+                        mr.get("status_message")
+                        if payout_db_status in ("FAILED", "REVERSED")
+                        else None
+                    ),
+                }
+                if mr.get("consumer_name"):
+                    customer_info["customer"] = mr.get("consumer_name")
+                if mr.get("masked_mobile"):
+                    customer_info["customer_mobile"] = mr.get("masked_mobile")
+                if mr.get("operator_ref"):
+                    processing_info["utr"] = mr.get("operator_ref")
+                if mr.get("vendor_txn_id"):
+                    processing_info["rrn"] = mr.get("vendor_txn_id")
+                processing_info["channel"] = mode_str
+                processing_info["gateway"] = "EarthlyPath"
+                if mr.get("reversal_txn_id"):
+                    has_reversal_entry = True
+                    reversal_ref_found = reversal_ref_found or mr.get("reversal_txn_id")
+        except Exception as e:
+            logger.warning(f"Error loading mobile recharge details for {txn_id}: {e}")
+
     # Clean empty values from service_details
     service_details = {k: v for k, v in service_details.items() if v is not None and str(v).strip() != ""}
 
@@ -1463,12 +1923,49 @@ async def get_transaction_dynamic_details(
 
     # 8. Status & Comments Resolution
     final_status = (payout_db_status or primary.get("status") or "SUCCESS").upper()
-    if final_status in ["FAILED", "REJECTED"]:
-        comments = "Payout failed - wallet reversed"
+    primary_orig_txn_id, primary_is_rev, primary_rev_ref = resolve_original_txn_id(
+        primary.get("txn_id"),
+        ref_id=primary.get("ref_id"),
+        narration=primary.get("narration"),
+        entry_type=primary.get("entry_type"),
+        raw_service=service_raw,
+        status=final_status,
+    )
+    primary_is_rev = primary_is_rev or has_reversal_entry
+    primary_rev_ref = primary_rev_ref or reversal_ref_found
+    svc_display = standardize_service_name(
+        service_raw,
+        entry_type=primary.get("entry_type"),
+        narration=primary.get("narration"),
+        status=final_status,
+        txn_id=primary.get("txn_id"),
+        ref_id=primary.get("ref_id"),
+    )
+    if final_status in ["FAILED", "REJECTED"] or primary_is_rev:
+        if "PAYOUT" in service_code and not service_details.get("failure_reason"):
+            comments = "Payout failed - wallet reversed"
+        else:
+            comments = service_details.get("failure_reason") or enrich_ledger_description(
+                primary.get("narration"),
+                raw_service=service_raw,
+                service_display=svc_display,
+                entry_type=primary.get("entry_type"),
+                orig_txn_id=primary_orig_txn_id,
+                ref_id=primary.get("ref_id"),
+                is_reversal=primary_is_rev,
+            )
     elif final_status in ["PENDING", "PROCESSING", "INITIATED"]:
-        comments = "Payout processing in progress"
+        comments = f"{svc_display} processing in progress"
     else:
-        comments = "Payout successful"
+        comments = enrich_ledger_description(
+            primary.get("narration"),
+            raw_service=service_raw,
+            service_display=svc_display,
+            entry_type=primary.get("entry_type"),
+            orig_txn_id=primary_orig_txn_id,
+            ref_id=primary.get("ref_id"),
+            is_reversal=False,
+        )
 
     # 9. Beneficiary & Customer & Vendor Object Construction (Strict Section 18 Schema)
     raw_acc = service_details.get("account") or None
@@ -1483,19 +1980,27 @@ async def get_transaction_dynamic_details(
             return "XXXXXX" + s
         return "XXXXXX" + s[-4:]
 
+    has_beneficiary = bool(
+        (service_details.get("beneficiary") or raw_acc or "PAYOUT" in service_code or "DMT" in service_code)
+        and "RECHARGE" not in service_code
+        and "PREPAID" not in service_code
+        and "POSTPAID" not in service_code
+    )
     beneficiary_obj = {
         "name": service_details.get("beneficiary") or primary.get("resolved_retailer_name") or "Not Available",
         "account": format_masked_acc(raw_acc),
         "bank": service_details.get("bank") or "Not Available",
         "ifsc": service_details.get("ifsc") or "Not Available",
-    }
+    } if has_beneficiary else None
 
+    cust_name_val = customer_info.get("customer") or party.get("customer")
+    cust_mob_val = customer_info.get("customer_mobile") or party.get("customer_mobile")
     customer_obj = {
-        "name": customer_info.get("customer") or party.get("customer") or "Not Available",
-        "mobile": customer_info.get("customer_mobile") or party.get("customer_mobile") or "Not Available",
-    }
+        "name": cust_name_val or "Not Available",
+        "mobile": cust_mob_val or "Not Available",
+    } if (cust_name_val or cust_mob_val) else None
 
-    company_name_val = primary.get("resolved_company_name") or "Pay2Pay Fintech"
+    company_name_val = primary.get("resolved_company_name") or ""
     company_logo_val = primary.get("resolved_logo_url") or "/branding/logo.png"
 
     company_obj = {
@@ -1503,8 +2008,8 @@ async def get_transaction_dynamic_details(
         "logo": company_logo_val,
         "company_name": company_name_val,
         "logo_url": company_logo_val,
-        "legal_name": primary.get("resolved_legal_name") or "SUPER REX PRODUCTS PRIVATE LIMITED",
-        "company_code": primary.get("resolved_company_code") or "P2P",
+        "legal_name": primary.get("resolved_legal_name") or "",
+        "company_code": primary.get("resolved_company_code") or "",
     }
 
     # 10. Role-Based Vendor / API Section (ADMIN & CRM only)
@@ -1512,6 +2017,25 @@ async def get_transaction_dynamic_details(
         auth_ctx.user_type in ["ADMIN", "SUPER_ADMIN", "CRM"] or
         any(r in ["ADMIN", "SUPER_ADMIN", "CRM"] for r in (auth_ctx.roles or []))
     )
+
+    if not is_admin_or_crm:
+        if "RECHARGE" in service_code or "PREPAID" in service_code or "POSTPAID" in service_code:
+            san_info = sanitize_customer_recharge_message(
+                vendor_api_response_val or service_details.get("failure_reason") or comments,
+                status=final_status,
+                reversal_status=service_details.get("reversal_status") or ("REVERSED" if primary_is_rev else None),
+                reversal_confirmed=bool(service_details.get("reversal_confirmed")),
+            )
+            if service_details.get("failure_reason"):
+                service_details["failure_reason"] = san_info["message"]
+            if final_status in ["FAILED", "REJECTED", "REVERSED"] or primary_is_rev:
+                comments = san_info["message"]
+            else:
+                comments = sanitize_vendor_text_for_retailer(comments)
+        else:
+            if service_details.get("failure_reason"):
+                service_details["failure_reason"] = sanitize_vendor_text_for_retailer(service_details.get("failure_reason"))
+            comments = sanitize_vendor_text_for_retailer(comments)
 
     vendor_obj = None
     if is_admin_or_crm:
@@ -1521,22 +2045,44 @@ async def get_transaction_dynamic_details(
             "api_response": sanitize_api_response(vendor_api_response_val or service_details.get("failure_reason")) or ("Transaction Processed Successfully" if final_status == "SUCCESS" else "Processing via Banking Switch")
         }
 
+    primary_is_credit = (primary.get("entry_type") or "").upper() in ("CREDIT", "CR")
+    total_debit_val = round_curr(
+        Decimal("0.00") if (primary_is_credit and tot_debit == Decimal("0.00"))
+        else (tot_debit if tot_debit > 0 else (base_amt + charge_amt + gst_amt))
+    )
+    total_credit_val = round_curr(tot_credit)
+    provider_ref_val = (
+        service_details.get("provider_ref")
+        or service_details.get("operator_ref")
+        or service_details.get("utr")
+        or processing_info.get("utr")
+        or processing_info.get("rrn")
+        or primary.get("ref_id")
+    )
+
     return {
         "success": True,
         "data": {
             "transaction": {
-                "txn_id": primary.get("txn_id"),
-                "reference_id": primary.get("ref_id") or primary.get("txn_id"),
+                "txn_id": primary_orig_txn_id,
+                "original_txn_id": primary_orig_txn_id,
+                "ledger_txn_id": primary.get("txn_id"),
+                "reference_id": primary.get("ref_id") or primary_orig_txn_id,
+                "provider_ref": provider_ref_val,
+                "is_reversal": primary_is_rev,
+                "reversal_reference": primary_rev_ref,
                 "amount": round_curr(base_amt),
-                "mode": service_details.get("mode") or "IMPS",
+                "mode": service_details.get("mode") or processing_info.get("channel") or "IMPS",
                 "status": final_status,
                 "initiated_at": formatted_dt,
                 "completed_at": formatted_completed_dt,
-                "service": service_raw,
+                "service": svc_display,
+                "raw_service": service_raw,
+                "service_display": svc_display,
                 "wallet": (primary.get("wallet_type") or "MAIN").upper(),
                 "entry": (primary.get("entry_type") or "DEBIT").upper(),
                 "entry_type": (primary.get("entry_type") or "DEBIT").upper(),
-                "cr_dr": "CR" if (primary.get("entry_type") or "").upper() in ("CREDIT", "CR") else "DR",
+                "cr_dr": "CR" if primary_is_credit else "DR",
                 "date_time": formatted_dt,
                 "created_at": created_at_iso,
             },
@@ -1545,18 +2091,21 @@ async def get_transaction_dynamic_details(
             "beneficiary": beneficiary_obj,
             "financial": {
                 "amount": round_curr(base_amt),
+                "principal": round_curr(base_amt),
                 "charge": round_curr(charge_amt),
                 "gst": round_curr(gst_amt),
+                "gst_credit": round_curr(gst_credit_amt),
                 "commission": round_curr(comm_amt),
                 "tds": round_curr(tds_amt),
-                "total_debit": round_curr(tot_debit if tot_debit > 0 else (base_amt + charge_amt + gst_amt)),
-                "total_credit": round_curr(tot_credit),
-                "net_amount": round_curr(tot_debit if tot_debit > 0 else tot_credit),
+                "tds_credit": round_curr(tds_credit_amt),
+                "total_debit": total_debit_val,
+                "total_credit": total_credit_val,
+                "net_amount": round_curr(tot_credit if primary_is_credit else (tot_debit if tot_debit > 0 else base_amt)),
             },
             "wallet": {
                 "wallet": (primary.get("wallet_type") or "MAIN").upper(),
                 "opening_balance": round_curr(opening_balance) if opening_balance is not None else 0.0,
-                "credit": round_curr(tot_credit),
+                "credit": total_credit_val,
                 "debit": round_curr(tot_debit),
                 "closing_balance": round_curr(closing_balance) if closing_balance is not None else 0.0,
             },
@@ -1566,7 +2115,7 @@ async def get_transaction_dynamic_details(
             "ledger_entries": ledger_entries,
             "service": {
                 "code": service_code,
-                "name": service_raw.title(),
+                "name": svc_display,
             },
             "service_details": service_details,
             "processing": processing_info,

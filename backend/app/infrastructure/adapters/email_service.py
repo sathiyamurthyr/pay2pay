@@ -33,7 +33,7 @@ class EmailService:
         self.smtp_username = smtp_username if smtp_username is not None else getattr(settings, "SMTP_USERNAME", "")
         self.smtp_password = smtp_password if smtp_password is not None else getattr(settings, "SMTP_PASSWORD", "")
         self.from_email = from_email if from_email is not None else getattr(settings, "SMTP_FROM_EMAIL", "")
-        self.from_name = from_name if from_name is not None else getattr(settings, "SMTP_FROM_NAME", "Pay2Pay Enterprise")
+        self.from_name = from_name if from_name is not None else getattr(settings, "SMTP_FROM_NAME", "FinTech Platform")
 
     def _build_otp_html(self, otp_code: str, recipient_email: str) -> str:
         return f"""
@@ -60,7 +60,7 @@ class EmailService:
         <body>
           <div class="container">
             <div class="header">
-              <div class="logo">Pay2Pay</div>
+              <div class="logo">{self.from_name or "FinTech Platform"}</div>
               <div class="sub-logo">Enterprise Retailer Platform</div>
             </div>
             <div class="content">
@@ -71,12 +71,12 @@ class EmailService:
                 <div class="expiry">⏱ Valid for 10 minutes</div>
               </div>
               <div class="security-note">
-                <strong>🔒 Security Reminder:</strong> Pay2Pay staff will never ask for your verification code, password, or MPIN over call or chat. Do not share this code with anyone.
+                <strong>🔒 Security Reminder:</strong> Staff will never ask for your verification code, password, or MPIN over call or chat. Do not share this code with anyone.
               </div>
             </div>
             <div class="footer">
-              &copy; 2021 SUPER REX PRODUCTS PRIVATE LIMITED. All rights reserved.<br>
-              Pay2Pay Retailer Portal
+              &copy; {datetime.now(timezone.utc).year} {self.from_name or "FinTech Platform"}. All rights reserved.<br>
+              Retailer Portal
             </div>
           </div>
         </body>
@@ -115,24 +115,23 @@ class EmailService:
         smtp_username = self.smtp_username if self.smtp_username is not None else getattr(settings, "SMTP_USERNAME", "")
         smtp_password = self.smtp_password if self.smtp_password is not None else getattr(settings, "SMTP_PASSWORD", "")
         from_email = self.from_email if self.from_email is not None else (getattr(settings, "SMTP_FROM_EMAIL", "") or smtp_username)
-        from_name = self.from_name if self.from_name is not None else getattr(settings, "SMTP_FROM_NAME", "Pay2Pay Enterprise")
+        from_name = self.from_name if self.from_name is not None else getattr(settings, "SMTP_FROM_NAME", "FinTech Platform")
 
         if smtp_password:
             # Gmail App passwords may contain spaces for readability - strip them for SMTP auth
             smtp_password = smtp_password.strip()
 
         msg = MIMEMultipart("alternative")
-        msg["Subject"] = f"{otp_code} is your Pay2Pay Email Verification Code"
+        msg["Subject"] = f"{otp_code} is your Email Verification Code"
         msg["From"] = f"{from_name} <{from_email}>"
         msg["To"] = recipient_email
 
         plain_text = (
-            f"Your Pay2Pay Email Verification Code is: {otp_code}\n\n"
+            f"Your Email Verification Code is: {otp_code}\n\n"
             f"This code is valid for 10 minutes.\n"
             f"Please do not share this code with anyone.\n\n"
             f"Regards,\n"
-            f"{from_name}\n"
-            f"SUPER REX PRODUCTS PRIVATE LIMITED"
+            f"{from_name}"
         )
         msg.attach(MIMEText(plain_text, "plain"))
         html_content = self._build_otp_html(otp_code, recipient_email)
@@ -249,22 +248,22 @@ class EmailService:
         smtp_username = self.smtp_username if self.smtp_username is not None else getattr(settings, "SMTP_USERNAME", "")
         smtp_password = self.smtp_password if self.smtp_password is not None else getattr(settings, "SMTP_PASSWORD", "")
         from_email = self.from_email if self.from_email is not None else getattr(settings, "SMTP_FROM_EMAIL", "") or smtp_username
-        from_name = self.from_name if self.from_name is not None else getattr(settings, "SMTP_FROM_NAME", "Pay2Pay Enterprise")
+        from_name = self.from_name if self.from_name is not None else getattr(settings, "SMTP_FROM_NAME", "FinTech Platform")
+        brand_name = from_name or "FinTech Platform"
 
         if smtp_password:
             smtp_password = smtp_password.strip()
 
-        subject = "Reset Your Pay2Pay Password"
+        subject = f"Reset Your {brand_name} Password"
         plain_text = (
             f"Hello,\n\n"
-            f"We received a request to reset the password for your Pay2Pay account.\n\n"
+            f"We received a request to reset the password for your {brand_name} account.\n\n"
             f"Please click or visit the secure link below to create a new password:\n"
             f"{reset_link}\n\n"
             f"⏱ This link is valid for 30 minutes.\n\n"
             f"If you did not request this change, you can safely ignore this email.\n\n"
             f"Regards,\n"
-            f"Pay2Pay Security Team\n"
-            f"SUPER REX PRODUCTS PRIVATE LIMITED"
+            f"{brand_name} Security Team"
         )
         html_content = f"""
         <!DOCTYPE html>
@@ -287,14 +286,14 @@ class EmailService:
         <body>
           <div class="container">
             <div class="header">
-              <div class="logo">Pay2Pay</div>
+              <div class="logo">{brand_name}</div>
               <div class="sub-logo">Enterprise Security Team</div>
             </div>
             <div class="content">
-              <div class="title">Reset Your Pay2Pay Password</div>
+              <div class="title">Reset Your {brand_name} Password</div>
               <p style="font-size: 14px; color: #cbd5e1;">Hello,</p>
               <p style="font-size: 14px; color: #cbd5e1; line-height: 1.6;">
-                We received a request to reset the password for your Pay2Pay account.
+                We received a request to reset the password for your {brand_name} account.
               </p>
               <p style="font-size: 14px; color: #cbd5e1; line-height: 1.6;">
                 Click the secure button below to create a new password:
@@ -310,11 +309,11 @@ class EmailService:
               </div>
               <p style="font-size: 13px; color: #94a3b8; margin-top: 24px;">
                 Regards,<br>
-                <strong style="color: #f8fafc;">Pay2Pay Security Team</strong>
+                <strong style="color: #f8fafc;">{brand_name} Security Team</strong>
               </p>
             </div>
             <div class="footer">
-              &copy; 2021 SUPER REX PRODUCTS PRIVATE LIMITED. All rights reserved.
+              &copy; {brand_name}. All rights reserved.
             </div>
           </div>
         </body>
@@ -482,7 +481,7 @@ class EmailService:
           <div class="container">
             <div class="header">
               <div class="badge">✓ Payment Verified</div>
-              <div class="logo">Pay2Pay Enterprise</div>
+              <div class="logo">{payload.get("company_name") or self.from_name or "FinTech Platform"}</div>
               <div class="sub-logo">Wallet Credit Confirmation</div>
             </div>
             <div class="content">
@@ -534,8 +533,8 @@ class EmailService:
               </div>
             </div>
             <div class="footer">
-              &copy; 2026 SUPER REX PRODUCTS PRIVATE LIMITED All rights reserved.<br>
-              Need help? Contact support at <a href="mailto:support@pay2pay.in" style="color: #38bdf8; text-decoration: none;">support@pay2pay.in</a>
+              &copy; {payload.get("company_name") or self.from_name or "FinTech Platform"} All rights reserved.<br>
+              Need help? Contact support at <a href="mailto:{payload.get('support_email') or self.from_email or 'support@localhost'}" style="color: #38bdf8; text-decoration: none;">{payload.get('support_email') or self.from_email or 'Support'}</a>
             </div>
           </div>
         </body>
@@ -579,7 +578,7 @@ class EmailService:
         smtp_username = self.smtp_username if self.smtp_username is not None else getattr(settings, "SMTP_USERNAME", "")
         smtp_password = self.smtp_password if self.smtp_password is not None else getattr(settings, "SMTP_PASSWORD", "")
         from_email = self.from_email if self.from_email is not None else (getattr(settings, "SMTP_FROM_EMAIL", "") or smtp_username)
-        from_name = self.from_name if self.from_name is not None else getattr(settings, "SMTP_FROM_NAME", "Pay2Pay Enterprise")
+        from_name = self.from_name if self.from_name is not None else getattr(settings, "SMTP_FROM_NAME", "FinTech Platform")
 
         if smtp_password:
             smtp_password = smtp_password.strip()
@@ -696,13 +695,13 @@ class EmailService:
         smtp_port = self.smtp_port if self.smtp_port is not None else getattr(settings, "SMTP_PORT", 587)
         smtp_username = self.smtp_username if self.smtp_username is not None else getattr(settings, "SMTP_USERNAME", "")
         smtp_password = self.smtp_password if self.smtp_password is not None else getattr(settings, "SMTP_PASSWORD", "")
-        from_email = self.from_email or getattr(settings, "SMTP_FROM_EMAIL", "") or smtp_username or "statements@pay2pay.in"
-        from_name = self.from_name or getattr(settings, "SMTP_FROM_NAME", "Pay2Pay")
+        from_email = self.from_email or getattr(settings, "SMTP_FROM_EMAIL", "") or smtp_username
+        from_name = self.from_name or getattr(settings, "SMTP_FROM_NAME", "FinTech Platform")
 
         if smtp_password:
             smtp_password = smtp_password.strip()
 
-        subject = f"Pay2Pay Account Statement – {statement_date_str}"
+        subject = f"{from_name} Account Statement – {statement_date_str}"
 
         # Build password instruction blocks for plain text and HTML
         pwd_box_html = ""
@@ -756,10 +755,12 @@ Example: {example_val}
               </div>
             """
 
+        brand_label = from_name or "FinTech Platform"
+
         # Plain text exact body
         plain_body = f"""Dear {recipient_name},
 
-Please find attached your Pay2Pay Account Statement for {statement_date_str}.
+Please find attached your {brand_label} Account Statement for {statement_date_str}.
 
 Opening Balance: ₹{opening_balance:,.2f}
 Total Credit: ₹{total_credit:,.2f}
@@ -769,8 +770,7 @@ Closing Balance: ₹{closing_balance:,.2f}
 This is a system-generated statement.
 
 Regards,
-Pay2Pay
-SUPER REX PRODUCTS PRIVATE LIMITED
+{brand_label}
 """
 
         # HTML styled body
@@ -799,14 +799,13 @@ SUPER REX PRODUCTS PRIVATE LIMITED
         <body>
           <div class="card">
             <div class="header">
-              <div class="logo">PAY2PAY</div>
-              <div class="company">SUPER REX PRODUCTS PRIVATE LIMITED</div>
+              <div class="logo">{brand_label.upper()}</div>
               <div style="font-size: 12px; color: #38bdf8; margin-top: 6px; font-weight: bold;">ACCOUNT STATEMENT</div>
             </div>
             <div class="body-content">
               <div class="greeting">Dear {recipient_name},</div>
               <div class="intro">
-                Please find attached your Pay2Pay Account Statement for <strong>{statement_date_str}</strong>.
+                Please find attached your {brand_label} Account Statement for <strong>{statement_date_str}</strong>.
               </div>
               <div class="summary-box">
                 <div class="summary-row">
@@ -831,8 +830,7 @@ SUPER REX PRODUCTS PRIVATE LIMITED
             </div>
             <div class="footer">
               Regards,<br>
-              <strong>Pay2Pay</strong><br>
-              SUPER REX PRODUCTS PRIVATE LIMITED
+              <strong>{brand_label}</strong>
             </div>
           </div>
         </body>
@@ -952,6 +950,328 @@ SUPER REX PRODUCTS PRIVATE LIMITED
         except RuntimeError:
             loop = asyncio.get_event_loop()
         return await loop.run_in_executor(None, self.send_topup_approval_email_sync, payload)
+
+    def send_payin_notification_email_sync(
+        self,
+        recipient_email: str,
+        recipient_name: str,
+        transaction_id: str,
+        amount: float,
+        net_credit: float,
+        payment_mode: str,
+        payment_date: str,
+        status: str,
+        receipt_token: str,
+        company_context: Optional[Any] = None,
+        failure_reason: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """
+        Dispatches automated branded PayIn notification email (SUCCESS or FAILED) directly via local SMTP.
+        """
+        if not recipient_email or "@" not in recipient_email:
+            return {"status": "ERROR", "delivered": False, "message": "Invalid recipient email address."}
+
+        from app.core.company_resolver import get_company_preset
+
+        comp_str = str(company_context or "").strip().upper()
+        preset = None
+        if comp_str.isdigit():
+            preset = get_company_preset(int(comp_str))
+        else:
+            for cid in (1, 2, 47):
+                cand = get_company_preset(cid)
+                if cand and cand.get("company_code", "").upper() in comp_str:
+                    preset = cand
+                    break
+
+        if preset:
+            company_display = preset.get("company_name") or preset.get("display_name") or "FinTech Platform"
+            brand_name = preset.get("display_name") or preset.get("company_code") or "FinTech Platform"
+            primary_color = "#059669" if brand_name.upper() == "SMSPAY" else ("#A20A3A" if "NEAR4YOU" in brand_name.upper() else "#2563EB")
+            domain = (preset.get("website") or "").replace("https://", "").replace("http://", "").strip("/")
+        else:
+            company_display = self.from_name or "FinTech Platform"
+            brand_name = self.from_name or "FinTech Platform"
+            primary_color = "#1E293B"
+            domain = ""
+
+        smtp_server = self.smtp_server if self.smtp_server is not None else getattr(settings, "SMTP_SERVER", "smtp.gmail.com")
+        smtp_port = self.smtp_port if self.smtp_port is not None else getattr(settings, "SMTP_PORT", 587)
+        smtp_username = self.smtp_username if self.smtp_username is not None else getattr(settings, "SMTP_USERNAME", "")
+        smtp_password = self.smtp_password if self.smtp_password is not None else getattr(settings, "SMTP_PASSWORD", "")
+        from_email = self.from_email or getattr(settings, "SMTP_FROM_EMAIL", "") or smtp_username or f"donotreply@{domain}"
+        from_name = f"{brand_name} Notifications"
+
+        if smtp_password:
+            smtp_password = smtp_password.strip()
+
+        safe_status = status.upper()
+        safe_token = str(receipt_token or transaction_id).strip()
+        receipt_url = f"https://receipt.{domain}/r/{safe_token}"
+
+        is_success = safe_status == "SUCCESS"
+        subject = f"Wallet Top-Up {safe_status} - {transaction_id} | {brand_name}"
+
+        status_color = "#16a34a" if is_success else "#dc2626"
+        card_bg = "#f0fdf4" if is_success else "#fef2f2"
+        card_border = "#bbf7d0" if is_success else "#fecaca"
+        card_title = "Total Credited Amount" if is_success else "Top-Up Payment Unsuccessful"
+        card_sub = f"₹{float(net_credit or amount):,.2f}" if is_success else f"Attempted: ₹{float(amount):,.2f}"
+
+        status_msg = (
+            f"Your wallet top-up payment has been <strong>successfully processed</strong> and your main wallet has been credited."
+            if is_success
+            else f"Your wallet top-up payment attempt could not be completed.<br><span style='color: #dc2626;'>Reason: {failure_reason or 'Payment failed or declined at gateway.'}</span>"
+        )
+
+        credit_row = (
+            f"<tr><td>Net Wallet Credit</td><td style='color: #16a34a;'>₹{float(net_credit or amount):,.2f}</td></tr>"
+            if is_success
+            else ""
+        )
+        fail_row = (
+            f"<tr><td>Failure Note</td><td style='color: #dc2626;'>{failure_reason}</td></tr>"
+            if failure_reason and not is_success
+            else ""
+        )
+
+        html_body = f"""
+        <!DOCTYPE html>
+        <html>
+        <head>
+          <meta charset="utf-8">
+          <style>
+            body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f8fafc; margin: 0; padding: 20px; color: #1e293b; }}
+            .container {{ max-width: 580px; margin: 0 auto; background: #ffffff; border-radius: 16px; border: 1px solid #e2e8f0; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1); }}
+            .header {{ background: {primary_color}; padding: 24px; text-align: center; color: #ffffff; }}
+            .content {{ padding: 28px; }}
+            .amount-card {{ background: {card_bg}; border: 1px solid {card_border}; border-radius: 12px; padding: 18px; text-align: center; margin: 20px 0; }}
+            .table-details {{ width: 100%; border-collapse: collapse; margin-top: 16px; font-size: 14px; }}
+            .table-details td {{ padding: 10px 0; border-bottom: 1px solid #f1f5f9; }}
+            .table-details td:last-child {{ text-align: right; font-weight: 600; color: #0f172a; }}
+            .btn {{ display: block; text-align: center; background: {primary_color}; color: #ffffff !important; padding: 14px 24px; border-radius: 10px; font-weight: bold; text-decoration: none; margin: 24px 0 12px 0; }}
+            .footer {{ background: #f8fafc; padding: 16px; text-align: center; font-size: 11px; color: #64748b; border-top: 1px solid #e2e8f0; }}
+          </style>
+        </head>
+        <body>
+          <div class="container">
+            <div class="header">
+              <h2 style="margin: 0; font-size: 20px; font-weight: 700;">{company_display}</h2>
+              <p style="margin: 4px 0 0 0; font-size: 12px; opacity: 0.9;">Wallet Top-Up Notification</p>
+            </div>
+            <div class="content">
+              <p style="font-size: 15px; margin-top: 0;">Hello <strong>{recipient_name}</strong>,</p>
+              <p style="font-size: 14px; color: #475569;">{status_msg}</p>
+
+              <div class="amount-card">
+                <div style="font-size: 12px; font-weight: 600; color: {status_color}; text-transform: uppercase;">{card_title}</div>
+                <div style="font-size: 28px; font-weight: 800; color: {status_color}; margin-top: 4px;">{card_sub}</div>
+              </div>
+
+              <table class="table-details">
+                <tr><td>Transaction Ref ID (TID)</td><td style="font-family: monospace;">{transaction_id}</td></tr>
+                <tr><td>Gross Payment</td><td>₹{float(amount):,.2f}</td></tr>
+                {credit_row}
+                <tr><td>Payment Date</td><td>{payment_date}</td></tr>
+                <tr><td>Payment Mode</td><td>{payment_mode}</td></tr>
+                <tr><td>Status</td><td style="color: {status_color}; font-weight: 700;">{safe_status}</td></tr>
+                {fail_row}
+              </table>
+
+              <a href="{receipt_url}" class="btn" target="_blank">View Official Digital Receipt</a>
+              <p style="text-align: center; font-size: 12px; color: #64748b; margin-top: 8px;">Receipt Link: <a href="{receipt_url}" style="color: {primary_color};">{receipt_url}</a></p>
+            </div>
+            <div class="footer">
+              <p style="margin: 0;">Thank you for choosing {brand_name}.</p>
+              <p style="margin: 4px 0 0 0;">This is an automated notification. Please do not reply to this email.</p>
+            </div>
+          </div>
+        </body>
+        </html>
+        """
+
+        plain_body = f"""
+{brand_name} - Wallet Top-Up Notification
+=========================================
+Hello {recipient_name},
+
+Transaction ID: {transaction_id}
+Status: {safe_status}
+Amount: INR {float(amount):,.2f}
+Net Credit: INR {float(net_credit or amount):,.2f}
+Date: {payment_date}
+Payment Mode: {payment_mode}
+{f"Reason: {failure_reason}" if failure_reason else ""}
+
+View Official Digital Receipt: {receipt_url}
+
+Thank you,
+{company_display}
+"""
+
+        msg = MIMEMultipart("alternative")
+        msg["Subject"] = subject
+        msg["From"] = f"{from_name} <{from_email}>"
+        msg["To"] = recipient_email
+        msg.attach(MIMEText(plain_body, "plain"))
+        msg.attach(MIMEText(html_body, "html"))
+
+        if not smtp_username or not smtp_password:
+            logger.info(f"[EMAIL SERVICE SIMULATED] PayIn top-up email for {recipient_email} | Txn: {transaction_id} | Status: {safe_status} (No SMTP credentials)")
+            return {"status": "SIMULATED", "delivered": False, "recipient": recipient_email, "detail": "SMTP credentials not configured."}
+
+        try:
+            with smtplib.SMTP(smtp_server, int(smtp_port), timeout=12.0) as server:
+                server.ehlo()
+                server.starttls()
+                server.ehlo()
+                server.login(smtp_username, smtp_password)
+                server.send_message(msg)
+            logger.info(f"[EMAIL SERVICE SUCCESS] PayIn top-up email sent to {recipient_email} via Port {smtp_port}")
+            return {"status": "SUCCESS", "delivered": True, "recipient": recipient_email, "provider": "LOCAL_SMTP"}
+        except Exception as ex587:
+            logger.warning(f"[EMAIL SERVICE 587 FAILED] Attempting Port 465 SSL: {ex587}")
+            try:
+                with smtplib.SMTP_SSL(smtp_server, 465, timeout=12.0) as ssl_server:
+                    ssl_server.ehlo()
+                    ssl_server.login(smtp_username, smtp_password)
+                    ssl_server.send_message(msg)
+                logger.info(f"[EMAIL SERVICE SUCCESS] PayIn top-up email sent to {recipient_email} via Port 465 SSL")
+                return {"status": "SUCCESS", "delivered": True, "recipient": recipient_email, "provider": "LOCAL_SMTP_SSL"}
+            except Exception as ex465:
+                logger.error(f"[EMAIL SERVICE ERROR] Failed to send PayIn top-up email to {recipient_email}: {ex465}")
+                return {"status": "FAILED", "delivered": False, "detail": str(ex465)}
+
+    async def send_payin_notification_email(
+        self,
+        recipient_email: str,
+        recipient_name: str,
+        transaction_id: str,
+        amount: float,
+        net_credit: float,
+        payment_mode: str,
+        payment_date: str,
+        status: str,
+        receipt_token: str,
+        company_context: Optional[Any] = None,
+        failure_reason: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Async wrapper for dispatching PayIn notification email."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = asyncio.get_event_loop()
+        return await loop.run_in_executor(
+            None,
+            self.send_payin_notification_email_sync,
+            recipient_email,
+            recipient_name,
+            transaction_id,
+            amount,
+            net_credit,
+            payment_mode,
+            payment_date,
+            status,
+            receipt_token,
+            company_context,
+            failure_reason
+        )
+
+    def send_customer_registration_email_sync(
+        self,
+        recipient_email: str,
+        customer_name: str,
+        masked_mobile: str,
+        customer_number: str,
+        company_name: str = "Near4You",
+        company_logo_url: str = "https://login.near4you.store/branding/logo.svg",
+        support_email: str = "support@near4you.store",
+        support_phone: str = "",
+        primary_color: str = "#A20A3A",
+    ) -> Dict[str, Any]:
+        """Send non-blocking registration confirmation email from no-reply@sathus.in."""
+        if not recipient_email or "@" not in recipient_email:
+            return {"status": "SKIPPED", "delivered": False, "detail": "No valid recipient email."}
+
+        smtp_server = self.smtp_server if self.smtp_server is not None else getattr(settings, "SMTP_SERVER", "smtp.gmail.com")
+        smtp_port = self.smtp_port if self.smtp_port is not None else getattr(settings, "SMTP_PORT", 587)
+        smtp_username = self.smtp_username if self.smtp_username is not None else getattr(settings, "SMTP_USERNAME", "")
+        smtp_password = (self.smtp_password if self.smtp_password is not None else getattr(settings, "SMTP_PASSWORD", "")).strip()
+        sender_email = "no-reply@sathus.in"
+        brand_label = company_name or "Near4You"
+
+        msg = MIMEMultipart("alternative")
+        msg["Subject"] = f"Welcome to {brand_label} – Customer Registration Successful"
+        msg["From"] = f"{brand_label} <{sender_email}>"
+        msg["To"] = recipient_email
+
+        support_line = f"{support_email}" + (f" | {support_phone}" if support_phone else "")
+        plain_text = (
+            f"Welcome to {brand_label}!\n\n"
+            f"Dear {customer_name},\n\n"
+            f"Your customer registration is complete.\n"
+            f"Customer ID: {customer_number}\n"
+            f"Registered Mobile: {masked_mobile}\n"
+            f"Registered Email: {recipient_email}\n\n"
+            f"Support: {support_line}\n"
+        )
+        html_body = f"""
+        <html><body style="font-family: 'Plus Jakarta Sans', Arial, sans-serif; background:#FAF8F9; padding:24px; color:#292329;">
+          <div style="max-width:560px; margin:0 auto; background:#FFFFFF; border:1px solid #E8E2E5; border-radius:14px; overflow:hidden;">
+            <div style="background:{primary_color}; padding:20px 24px; color:#FFFFFF; display:flex; align-items:center;">
+              <img src="{company_logo_url}" alt="{brand_label}" style="height:32px; margin-right:12px; background:#FFFFFF; border-radius:6px; padding:3px;" />
+              <div>
+                <div style="font-size:18px; font-weight:800;">{brand_label}</div>
+                <div style="font-size:12px; opacity:0.9;">Customer Registration Confirmation</div>
+              </div>
+            </div>
+            <div style="padding:24px;">
+              <p style="margin:0 0 12px; font-size:15px;">Dear <strong>{customer_name}</strong>,</p>
+              <p style="margin:0 0 18px; font-size:14px; color:#475569;">Your customer profile has been verified and registered successfully.</p>
+              <table style="width:100%; border-collapse:collapse; font-size:13px; background:#FAF8F9; border:1px solid #E8E2E5; border-radius:8px;">
+                <tr><td style="padding:10px 14px; color:#64748B;">Customer Reference</td><td style="padding:10px 14px; font-weight:700;">{customer_number}</td></tr>
+                <tr><td style="padding:10px 14px; color:#64748B;">Verified Name</td><td style="padding:10px 14px; font-weight:700;">{customer_name}</td></tr>
+                <tr><td style="padding:10px 14px; color:#64748B;">Mobile Number</td><td style="padding:10px 14px; font-weight:700;">{masked_mobile}</td></tr>
+                <tr><td style="padding:10px 14px; color:#64748B;">Email Address</td><td style="padding:10px 14px; font-weight:700;">{recipient_email}</td></tr>
+              </table>
+              <p style="margin:20px 0 0; font-size:12px; color:#64748B;">Need help? Contact {support_line}</p>
+            </div>
+          </div>
+        </body></html>
+        """
+        msg.attach(MIMEText(plain_text, "plain"))
+        msg.attach(MIMEText(html_body, "html"))
+
+        if not smtp_username or not smtp_password:
+            logger.info(f"[EMAIL SIMULATED] Registration confirmation for {customer_number} ({recipient_email})")
+            return {"status": "SIMULATED", "delivered": False, "recipient": recipient_email}
+
+        try:
+            with smtplib.SMTP(smtp_server, int(smtp_port), timeout=10.0) as server:
+                server.ehlo()
+                server.starttls()
+                server.ehlo()
+                server.login(smtp_username, smtp_password)
+                server.send_message(msg)
+            return {"status": "SENT", "delivered": True, "recipient": recipient_email, "provider": "SMTP_587"}
+        except Exception as ex587:
+            try:
+                with smtplib.SMTP_SSL(smtp_server, 465, timeout=10.0) as ssl_server:
+                    ssl_server.ehlo()
+                    ssl_server.login(smtp_username, smtp_password)
+                    ssl_server.send_message(msg)
+                return {"status": "SENT", "delivered": True, "recipient": recipient_email, "provider": "SMTP_465"}
+            except Exception as ex465:
+                logger.warning(f"[REGISTRATION EMAIL FAILED] {customer_number}: {ex587} / {ex465}")
+                return {"status": "FAILED", "delivered": False, "detail": str(ex465)}
+
+    async def send_customer_registration_email(self, **kwargs) -> Dict[str, Any]:
+        """Async wrapper for registration confirmation email."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = asyncio.get_event_loop()
+        return await loop.run_in_executor(None, lambda: self.send_customer_registration_email_sync(**kwargs))
 
 email_service = EmailService()
 

@@ -150,9 +150,12 @@ class BeneficiaryService:
                     and_(
                         BeneficiaryModel.customer_id == req.customer_id,
                         BeneficiaryModel.is_active == True,
-                        BeneficiaryModel.beneficiary_status != "MERGED",
+                        BeneficiaryModel.is_deleted == False,
+                        BeneficiaryModel.beneficiary_status.notin_(("INACTIVE", "SOFT_DELETED", "DELETED", "MERGED")),
                         BeneficiaryBankAccountModel.account_number == clean_acc,
                         BeneficiaryBankAccountModel.ifsc_code == clean_ifsc,
+                        BeneficiaryBankAccountModel.is_active == True,
+                        BeneficiaryBankAccountModel.is_deleted == False,
                     )
                 )
                 .with_for_update()
@@ -164,7 +167,7 @@ class BeneficiaryService:
                     status_code=status.HTTP_409_CONFLICT,
                     detail={
                         "code": "BENEFICIARY_ALREADY_EXISTS",
-                        "message": "This beneficiary is already registered.",
+                        "message": "This bank account is already registered for this customer.",
                         "existing_beneficiary": {
                             "beneficiary_id": str(bm.public_id),
                             "account_holder_name": ba.account_holder_name or bm.full_name,
@@ -473,7 +476,7 @@ class BeneficiaryService:
                         bank_name=master.bank_name,
                         branch_name="Main Branch",
                         cooling_period_ends_at=None,
-                        is_favourite=False,
+                        is_favourite=bool(master.is_favourite or False),
                     ))
 
         return results

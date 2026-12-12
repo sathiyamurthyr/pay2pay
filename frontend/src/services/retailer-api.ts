@@ -1,150 +1,6 @@
-import axios from "axios";
-import { getApiBaseUrl } from "@/lib/api-config";
+import { apiClient } from "@/lib/api";
 
-const API_BASE_URL = getApiBaseUrl();
-
-export const apiClient = axios.create({
-  baseURL: API_BASE_URL,
-  withCredentials: true,
-  headers: {
-    "Content-Type": "application/json",
-  },
-});
-
-apiClient.interceptors.request.use((config) => {
-  if (config.url && config.url.startsWith("/api/v1")) {
-    config.url = config.url.replace(/^\/api\/v1/, "");
-  }
-
-  if (typeof window !== "undefined") {
-    let token = "";
-    const cookies = document.cookie ? document.cookie.split("; ") : [];
-    const tokenCookie = cookies.find((row) =>
-      row.startsWith("p2p_access_token=") ||
-      row.startsWith("pay2pay_access_token=") ||
-      row.startsWith("pay2pay_auth_token=") ||
-      row.startsWith("p2p_sales_token=") ||
-      row.startsWith("pay2pay_sales_token=") ||
-      row.startsWith("access_token=") ||
-      row.startsWith("token=")
-    );
-    if (tokenCookie) {
-      token = tokenCookie.split("=")[1]?.trim() || "";
-    }
-    if (!token) {
-      try {
-        token =
-          localStorage.getItem("p2p_access_token") ||
-          localStorage.getItem("access_token") ||
-          localStorage.getItem("pay2pay_access_token") ||
-          localStorage.getItem("pay2pay_auth_token") ||
-          localStorage.getItem("retailer_token") ||
-          localStorage.getItem("token") ||
-          "";
-      } catch {}
-    }
-
-    if (token && token.trim().length > 10) {
-      config.headers.Authorization = `Bearer ${token.trim()}`;
-    }
-
-    const activeRetailerId = resolveActiveRetailerId();
-    if (activeRetailerId) {
-      if (!config.headers["x-retailer-code"]) {
-        config.headers["x-retailer-code"] = activeRetailerId;
-      }
-      if (!config.headers["x-retailer-id"]) {
-        config.headers["x-retailer-id"] = activeRetailerId;
-      }
-    }
-  }
-  return config;
-});
-
-apiClient.interceptors.response.use(
-  (response) => response,
-  (error) => {
-    if (error.response?.status === 401) {
-      const url = String(error.config?.url || "");
-      const errorData = error.response?.data;
-      const errorDetail = String(
-        typeof errorData === "string"
-          ? errorData
-          : errorData?.detail || errorData?.message || ""
-      ).toLowerCase();
-
-      // Check if this error is explicitly a token/session expiry or missing auth
-      const isExplicitTokenExpiry =
-        errorDetail.includes("token has expired") ||
-        errorDetail.includes("token expired") ||
-        errorDetail.includes("jwt expired") ||
-        errorDetail.includes("invalid token") ||
-        errorDetail.includes("not authenticated") ||
-        errorDetail.includes("could not validate credentials") ||
-        errorDetail.includes("session expired") ||
-        errorDetail.includes("token_expired");
-
-      // Check if this is a transactional wrong-PIN/MPIN attempt inside a modal dialog
-      const isTransactionalPinError =
-        !isExplicitTokenExpiry &&
-        (url.includes("/mpin/verify") || url.includes("/verify-pin") || url.includes("/unlock")) &&
-        (errorDetail.includes("pin") || errorDetail.includes("mpin") || errorDetail.includes("wrong") || errorDetail.includes("incorrect"));
-
-      if (isTransactionalPinError) {
-        // User entered a wrong transaction MPIN: do NOT wipe session
-        return Promise.reject(error);
-      }
-
-      // For all other genuine session/token expiry 401s, clear cookies and session storage
-      if (typeof window !== "undefined") {
-        const isAuthPage =
-          window.location.pathname.includes("/login") ||
-          window.location.pathname.includes("/register");
-
-        if (!isAuthPage) {
-          const cookieNames = [
-            "p2p_access_token",
-            "pay2pay_access_token",
-            "pay2pay_auth_token",
-            "p2p_sales_token",
-            "pay2pay_sales_token",
-            "p2p_user_role",
-            "pay2pay_user_role",
-            "p2p_user_type_ref_id",
-            "pay2pay_user_type_ref_id",
-            "p2p_session_locked",
-            "p2p_session_id",
-            "p2p_destination",
-            "token",
-            "access_token",
-          ];
-          cookieNames.forEach((name) => {
-            document.cookie = `${name}=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT; max-age=0`;
-            try {
-              document.cookie = `${name}=; path=/; domain=${window.location.hostname}; expires=Thu, 01 Jan 1970 00:00:00 GMT; max-age=0`;
-            } catch {}
-          });
-          try {
-            localStorage.removeItem("p2p_access_token");
-            localStorage.removeItem("pay2pay_access_token");
-            localStorage.removeItem("pay2pay_auth_token");
-            localStorage.removeItem("p2p_sales_token");
-            localStorage.removeItem("pay2pay_sales_token");
-            localStorage.removeItem("p2p_session_locked");
-            localStorage.removeItem("p2p_session_locked_at");
-            localStorage.removeItem("p2p_session_last_active");
-            localStorage.removeItem("p2p_session_start_time");
-            sessionStorage.clear();
-          } catch {}
-
-          const currentPath = window.location.pathname;
-          window.location.replace(`/login?reason=session_expired&redirect=${encodeURIComponent(currentPath)}`);
-        }
-      }
-    }
-    return Promise.reject(error);
-  }
-);
+export { apiClient };
 
 const dynamicBeneficiaryStore: Record<string, any[]> = {};
 
@@ -495,6 +351,7 @@ export const retailerApi = {
       if (activeRetailerId) params.retailer_id = activeRetailerId;
 
       const res = await apiClient.patch("/retailer/profile/contact", data, { params });
+      retailerApi.invalidateProfileCache();
       return res.data;
     } catch (e) {
       console.error("Failed to update contact details:", e);
@@ -509,6 +366,7 @@ export const retailerApi = {
       if (activeRetailerId) params.retailer_id = activeRetailerId;
 
       const res = await apiClient.patch("/retailer/profile/address", data, { params });
+      retailerApi.invalidateProfileCache();
       return res.data;
     } catch (e) {
       console.error("Failed to update address details:", e);
@@ -521,6 +379,10 @@ export const retailerApi = {
       const res = await apiClient.post("/retailer/profile/photo", formData, {
         headers: { "Content-Type": "multipart/form-data" }
       });
+      retailerApi.invalidateProfileCache();
+      if (typeof window !== "undefined" && res.data?.photo_url) {
+        window.dispatchEvent(new CustomEvent("p2p_profile_updated", { detail: { photo_url: res.data.photo_url } }));
+      }
       return res.data;
     } catch (e) {
       console.error("Failed to upload profile photo:", e);
@@ -541,6 +403,7 @@ export const retailerApi = {
   changePassword: async (data: { current_password?: string; new_password: string; confirm_password: string; otp_code: string }) => {
     try {
       const res = await apiClient.post("/retailer/profile/security/password", data);
+      retailerApi.invalidateProfileCache();
       return res.data;
     } catch (e) {
       console.error("Failed to change password:", e);
@@ -551,6 +414,7 @@ export const retailerApi = {
   changeMpin: async (data: { current_pin?: string; new_pin: string; confirm_pin: string; otp_code: string }) => {
     try {
       const res = await apiClient.post("/retailer/profile/security/pin", data);
+      retailerApi.invalidateProfileCache();
       return res.data;
     } catch (e) {
       console.error("Failed to change mpin:", e);
@@ -808,10 +672,12 @@ export const retailerApi = {
             c.aadhaar_verified === true ||
             c.aadhaar_verification_status === "VERIFIED" ||
             c.aadhaarVerificationStatus === "VERIFIED" ||
-            c.aadhaar_status === "VERIFIED" ||
-            c.kyc_status === "VERIFIED" ||
-            c.kyc_status === "APPROVED" ||
-            c.kyc_level === "FULL_KYC"
+            c.aadhaar_status === "VERIFIED"
+          );
+          const isPanVerified = Boolean(
+            c.pan_verified === true ||
+            (String(c.verification_method || "").toUpperCase() === "PAN" &&
+              String(c.kyc_verification_status || "").toUpperCase() === "VERIFIED")
           );
           return {
             ...c,
@@ -819,18 +685,22 @@ export const retailerApi = {
             customer_number: c.customer_number || `CUST${c.mobile_number?.slice(-4) || '0000'}`,
             full_name: c.full_name || `${c.first_name || ''} ${c.last_name || ''}`.trim() || "Customer",
             mobile_number: c.mobile_number || query,
-            kyc_status: c.kyc_status || "VERIFIED",
-            kyc_level: c.kyc_level || "FULL_KYC",
-            risk_score: c.risk_score || 15,
+            kyc_status: c.kyc_status || "PENDING",
+            kyc_level: c.kyc_level || "MINIMUM_KYC",
+            risk_score: c.risk_score ?? 15,
             monthly_limit: c.monthly_limit || 200000.0,
             monthly_used: c.monthly_used || 0.0,
-            monthly_remaining: c.monthly_remaining || 200000.0,
+            monthly_remaining: c.monthly_remaining ?? 200000.0,
             aadhaar_verified: isAadhaarVerified,
-            aadhaar_verification_status: isAadhaarVerified ? "VERIFIED" : "PENDING",
-            aadhaarVerificationStatus: isAadhaarVerified ? "VERIFIED" : "PENDING",
+            pan_verified: isPanVerified,
+            verification_method: c.verification_method ?? null,
+            kyc_verification_status: c.kyc_verification_status || (isAadhaarVerified || isPanVerified ? "VERIFIED" : "NOT_VERIFIED"),
+            aadhaar_verification_status: isAadhaarVerified ? "VERIFIED" : (c.aadhaar_verification_status || "PENDING"),
+            aadhaarVerificationStatus: isAadhaarVerified ? "VERIFIED" : (c.aadhaar_verification_status || "PENDING"),
             aadhaar_status: isAadhaarVerified ? "VERIFIED" : "PENDING",
             aadhaar_masked: c.masked_aadhaar || c.aadhaar_masked || "",
-            pan_status: "VERIFIED",
+            masked_pan: c.masked_pan || "",
+            pan_status: isPanVerified ? "VERIFIED" : "NOT_VERIFIED",
             pin_status: "SET",
             last_transaction: "Today",
             onboarding_complete: true,
@@ -1181,6 +1051,58 @@ export const retailerApi = {
     }
   },
 
+  getBankVerificationConfig: async (): Promise<{
+    verification_method: "PENNY_LESS" | "PENNY_DROP";
+    verification_charge: number;
+    is_enabled: boolean;
+  }> => {
+    try {
+      const res = await apiClient.get("/beneficiaries/bank-verification-config");
+      const d = res.data?.data;
+      if (d) {
+        return {
+          verification_method: d.verification_method === "PENNY_DROP" ? "PENNY_DROP" : "PENNY_LESS",
+          verification_charge: Number(d.verification_charge ?? 3.54),
+          is_enabled: d.is_enabled !== false,
+        };
+      }
+    } catch {
+      // Fallback to default
+    }
+    return { verification_method: "PENNY_LESS", verification_charge: 3.54, is_enabled: true };
+  },
+
+  getBeneficiaryDirectory: async (params: {
+    customer_id: string;
+    search?: string;
+    status_filter?: string;
+    bank_name?: string;
+    from_date?: string;
+    to_date?: string;
+    page?: number;
+    page_size?: number;
+  }): Promise<{
+    items: any[];
+    total: number;
+    active_total: number;
+    page: number;
+    page_size: number;
+    total_pages: number;
+    available_banks: string[];
+  }> => {
+    const res = await apiClient.get("/beneficiaries/directory", { params });
+    const d = res.data?.data || {};
+    return {
+      items: Array.isArray(d.items) ? d.items : [],
+      total: Number(d.total ?? 0),
+      active_total: Number(d.active_total ?? 0),
+      page: Number(d.page ?? params.page ?? 1),
+      page_size: Number(d.page_size ?? params.page_size ?? 5),
+      total_pages: Number(d.total_pages ?? 1),
+      available_banks: Array.isArray(d.available_banks) ? d.available_banks : [],
+    };
+  },
+
   addAndVerifyEpic014Beneficiary: async (payload: {
     customer_id: string;
     account_number: string;
@@ -1296,10 +1218,7 @@ export const retailerApi = {
   // ── P0 SECURE BENEFICIARY SESSION & CONTEXT METHODS ──
   createBeneficiarySession: async (data: { customer_id?: string; customer_mobile?: string; customer_name?: string; referrer?: string }) => {
     try {
-      const res = await apiClient.post("/beneficiary/session", data);
-      if (res?.data?.session_token && typeof window !== "undefined") {
-        sessionStorage.setItem("p2p_ben_session_token", res.data.session_token);
-      }
+      const res = await apiClient.post("/beneficiaries/session", data);
       return res.data;
     } catch (err: any) {
       console.error("Failed to create beneficiary session:", err);
@@ -1310,12 +1229,9 @@ export const retailerApi = {
     }
   },
 
-  getBeneficiaryContext: async (sessionToken?: string) => {
+  getBeneficiaryContext: async () => {
     try {
-      const token = sessionToken || (typeof window !== "undefined" ? sessionStorage.getItem("p2p_ben_session_token") || "" : "");
-      const res = await apiClient.get("/beneficiary/context", {
-        headers: token ? { "X-Beneficiary-Session-Token": token } : {}
-      });
+      const res = await apiClient.get("/beneficiaries/context");
       return res.data;
     } catch {
       return null;
@@ -1336,20 +1252,11 @@ export const retailerApi = {
     }
   },
 
-  invalidateBeneficiarySession: async (sessionToken?: string) => {
+  invalidateBeneficiarySession: async () => {
     try {
-      const token = sessionToken || (typeof window !== "undefined" ? sessionStorage.getItem("p2p_ben_session_token") || "" : "");
-      const res = await apiClient.delete("/beneficiary/session", {
-        headers: token ? { "X-Beneficiary-Session-Token": token } : {}
-      });
-      if (typeof window !== "undefined") {
-        sessionStorage.removeItem("p2p_ben_session_token");
-      }
+      const res = await apiClient.delete("/beneficiaries/session");
       return res.data;
     } catch {
-      if (typeof window !== "undefined") {
-        sessionStorage.removeItem("p2p_ben_session_token");
-      }
       return { status: "SUCCESS", message: "Session invalidated" };
     }
   },
@@ -1365,53 +1272,82 @@ export const retailerApi = {
     }
   },
 
-  // ─── FAVORITE MENUS (PostgreSQL Stored Procedures & DB APIs) ───────────────
+  // ─── FAVORITE MENUS & DYNAMIC PORTAL MENUS (Reference-ID DB APIs) ──────────
 
-  getFavoriteMenus: async (userRefId?: string) => {
+  getAvailableMenus: async () => {
     try {
-      // Backend derives user identity from Authorization Bearer token
-      const params: Record<string, string> = {};
-      if (userRefId) params.user_ref_id = userRefId;
-      const res = await apiClient.get("/favorites/menus", { params });
+      const res = await apiClient.get("/favorites/available-menus");
+      return res.data;
+    } catch (err: any) {
+      console.warn("Available menus fetch notice:", err);
+      return { status: "ERROR", menus: [], favorites: [] };
+    }
+  },
+
+  getFavoriteMenus: async () => {
+    try {
+      // Backend derives company_ref_id, retailer_ref_id, user_ref_id strictly from JWT
+      const res = await apiClient.get("/favorites/menus");
       return res.data;
     } catch (err: any) {
       console.warn("Favorites fetch notice:", err);
-      return { status: "SUCCESS", favorites: [] };
+      return { status: "ERROR", favorites: [] };
+    }
+  },
+
+  checkFavoriteMenu: async (params: { menu_ref_id?: number; menu_href?: string }) => {
+    try {
+      const res = await apiClient.get("/favorites/check", { params });
+      return res.data;
+    } catch (err: any) {
+      return { status: "ERROR", is_favorite: false };
     }
   },
 
   saveFavoriteMenu: async (payload: {
-    user_ref_id?: string;
-    menu_href: string;
-    menu_label: string;
+    menu_ref_id?: number;
+    menu_href?: string;
+    menu_label?: string;
     menu_category?: string;
     icon_name?: string;
     display_order?: number;
-    user_role?: string;
   }) => {
     try {
       const res = await apiClient.post("/favorites/menus", payload);
       return res.data;
     } catch (err: any) {
       console.error("Save favorite error:", err);
-      return { status: "ERROR", message: err.message };
+      return { status: "ERROR", message: err?.response?.data?.detail || err.message };
+    }
+  },
+
+  removeFavoriteMenu: async (payload: {
+    menu_ref_id?: number;
+    menu_href?: string;
+    menu_label?: string;
+  }) => {
+    try {
+      const res = await apiClient.post("/favorites/menus/remove", payload);
+      return res.data;
+    } catch (err: any) {
+      console.error("Remove favorite error:", err);
+      return { status: "ERROR", message: err?.response?.data?.detail || err.message };
     }
   },
 
   toggleFavoriteMenu: async (payload: {
-    user_ref_id?: string;
-    menu_href: string;
+    menu_ref_id?: number;
+    menu_href?: string;
     menu_label?: string;
     menu_category?: string;
     icon_name?: string;
-    user_role?: string;
   }) => {
     try {
       const res = await apiClient.post("/favorites/toggle", payload);
       return res.data;
     } catch (err: any) {
       console.error("Toggle favorite error:", err);
-      return { status: "ERROR", message: err.message };
+      return { status: "ERROR", message: err?.response?.data?.detail || err.message };
     }
   },
 };

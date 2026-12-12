@@ -25,8 +25,22 @@ from app.application.wallet_balance_service import WalletBalanceAdjustmentServic
 from app.core.beneficiary_name_sanitizer import sanitize_beneficiary_name
 
 
+INACTIVE_BENEFICIARY_STATUSES = ("INACTIVE", "SOFT_DELETED", "DELETED", "MERGED")
+
+
 class Epic014BeneficiaryService:
     """Enterprise Beneficiary Registration & Cashfree V2 Penny Drop Workflow Service."""
+
+    @classmethod
+    def _active_master_filters(cls):
+        return (
+            BeneficiaryMasterModel.is_active == True,
+            BeneficiaryMasterModel.is_deleted == False,
+            or_(
+                BeneficiaryMasterModel.status.is_(None),
+                BeneficiaryMasterModel.status.notin_(INACTIVE_BENEFICIARY_STATUSES),
+            ),
+        )
 
     @classmethod
     async def soft_delete_beneficiary(
@@ -35,29 +49,35 @@ class Epic014BeneficiaryService:
         beneficiary_id: str,
         customer_id: Optional[str] = None,
         reason: Optional[str] = "Soft delete requested",
+        deleted_by: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
-        Soft delete beneficiary record: updates is_active=False, is_deleted=True, status='INACTIVE'.
+        Soft delete beneficiary record: updates is_active=False, is_deleted=True, status='INACTIVE', deleted_at.
         Does NOT physically delete DB rows.
         """
+        from app.infrastructure.db.beneficiary_models import BeneficiaryBankAccountModel, BeneficiaryModel
+
+        now_utc = datetime.now(timezone.utc)
         try:
             b_uuid = uuid.UUID(beneficiary_id)
         except Exception:
             b_uuid = None
 
         if b_uuid:
+            map_filters = [BeneficiaryCustomerMappingModel.beneficiary_id == b_uuid]
             if customer_id:
                 try:
-                    c_uuid = uuid.UUID(customer_id)
-                    stmt_m = select(BeneficiaryCustomerMappingModel).where(
-                        BeneficiaryCustomerMappingModel.beneficiary_id == b_uuid,
-                        BeneficiaryCustomerMappingModel.customer_id == c_uuid
-                    )
-                    mappings = (await db.execute(stmt_m)).scalars().all()
-                    for m in mappings:
-                        m.is_active = False
+                    map_filters.append(BeneficiaryCustomerMappingModel.customer_id == uuid.UUID(customer_id))
                 except Exception:
                     pass
+            stmt_m = select(BeneficiaryCustomerMappingModel).where(and_(*map_filters))
+            mappings = (await db.execute(stmt_m)).scalars().all()
+            for m in mappings:
+                m.is_active = False
+                m.is_deleted = True
+                m.deleted_at = now_utc
+                if deleted_by:
+                    m.deleted_by = deleted_by
 
             stmt_b = select(BeneficiaryMasterModel).where(BeneficiaryMasterModel.public_id == b_uuid)
             master = (await db.execute(stmt_b)).scalars().first()
@@ -65,6 +85,31 @@ class Epic014BeneficiaryService:
                 master.is_active = False
                 master.is_deleted = True
                 master.status = "INACTIVE"
+                master.record_status = "INACTIVE"
+                master.deleted_at = now_utc
+                if deleted_by:
+                    master.deleted_by = deleted_by
+
+            stmt_leg = select(BeneficiaryModel).where(BeneficiaryModel.public_id == b_uuid)
+            leg = (await db.execute(stmt_leg)).scalars().first()
+            if leg:
+                leg.is_active = False
+                leg.is_deleted = True
+                leg.beneficiary_status = "INACTIVE"
+                leg.record_status = "INACTIVE"
+                leg.deleted_at = now_utc
+                if deleted_by:
+                    leg.deleted_by = deleted_by
+
+            stmt_bba = select(BeneficiaryBankAccountModel).where(
+                BeneficiaryBankAccountModel.beneficiary_id == b_uuid
+            )
+            for bba in (await db.execute(stmt_bba)).scalars().all():
+                bba.is_active = False
+                bba.is_deleted = True
+                bba.deleted_at = now_utc
+                if deleted_by:
+                    bba.deleted_by = deleted_by
 
             await db.commit()
 
@@ -85,7 +130,8 @@ class Epic014BeneficiaryService:
         ifsc_code: Optional[str] = None
     ) -> Dict[str, Any]:
         """
-        Check if an account number is ALREADY registered for the active customer in DB.
+        Check if an account number is ALREADY actively registered for the customer in DB.
+        Ignores INACTIVE, SOFT_DELETED, DELETED, and MERGED records.
         """
         clean_account = (account_number or "").strip().replace(" ", "")
         if not clean_account:
@@ -101,7 +147,9 @@ class Epic014BeneficiaryService:
                 and_(
                     BeneficiaryCustomerMappingModel.customer_id == customer_id,
                     BeneficiaryCustomerMappingModel.is_active == True,
+                    BeneficiaryCustomerMappingModel.is_deleted == False,
                     BeneficiaryMasterModel.account_number == clean_account,
+                    *cls._active_master_filters(),
                 )
             )
         )
@@ -113,7 +161,7 @@ class Epic014BeneficiaryService:
         if existing_master:
             return {
                 "is_duplicate": True,
-                "message": f"Account number ending in {clean_account[-4:]} is already registered for this customer.",
+                "message": "This bank account is already registered for this customer.",
                 "existing_beneficiary": {
                     "beneficiary_id": str(existing_master.public_id),
                     "account_holder_name": existing_master.account_holder_name,
@@ -144,6 +192,8 @@ class Epic014BeneficiaryService:
         wallet_id: Optional[uuid.UUID] = None,
         current_wallet_balance: float = 5000.0,
         store_id: Optional[uuid.UUID] = None,
+        verification_method: str = "PENNY_LESS",
+        configured_charge: float = 3.54,
     ) -> Dict[str, Any]:
         """
         Full Production Workflow:
@@ -172,7 +222,7 @@ class Epic014BeneficiaryService:
         masked_account = f"XXXX-XXXX-{clean_account[-4:]}"
 
         # ----------------------------------------------------
-        # 1. DUPLICATE CHECK WITH ROW LOCKING & 409 CONFLICT
+        # 1. DUPLICATE CHECK WITH ROW LOCKING & 409 CONFLICT (ACTIVE ONLY)
         # ----------------------------------------------------
         stmt_active_dup = (
             select(BeneficiaryMasterModel)
@@ -184,10 +234,10 @@ class Epic014BeneficiaryService:
                 and_(
                     BeneficiaryCustomerMappingModel.customer_id == customer_id,
                     BeneficiaryCustomerMappingModel.is_active == True,
+                    BeneficiaryCustomerMappingModel.is_deleted == False,
                     BeneficiaryMasterModel.account_number == clean_account,
                     BeneficiaryMasterModel.ifsc_code == clean_ifsc,
-                    BeneficiaryMasterModel.status != "MERGED",
-                    BeneficiaryMasterModel.is_deleted == False
+                    *cls._active_master_filters(),
                 )
             )
             .with_for_update()
@@ -198,7 +248,7 @@ class Epic014BeneficiaryService:
                 status_code=status.HTTP_409_CONFLICT,
                 detail={
                     "code": "BENEFICIARY_ALREADY_EXISTS",
-                    "message": "This beneficiary is already registered.",
+                    "message": "This bank account is already registered for this customer.",
                     "existing_beneficiary": {
                         "beneficiary_id": str(existing_active.public_id),
                         "account_holder_name": existing_active.account_holder_name,
@@ -212,7 +262,7 @@ class Epic014BeneficiaryService:
                 }
             )
 
-        # Check existing master by account number and IFSC (exact or bank prefix matching)
+        # Check existing ACTIVE master by account number and IFSC (never reactivate soft-deleted rows)
         stmt_master = select(BeneficiaryMasterModel).where(
             and_(
                 BeneficiaryMasterModel.account_number == clean_account,
@@ -221,7 +271,7 @@ class Epic014BeneficiaryService:
                     BeneficiaryMasterModel.ifsc_code.like(f"{clean_ifsc[:4]}%"),
                     func.substr(BeneficiaryMasterModel.ifsc_code, 1, 4) == clean_ifsc[:4]
                 ),
-                BeneficiaryMasterModel.status != "MERGED",
+                *cls._active_master_filters(),
             )
         )
         existing_master = (await db.execute(stmt_master)).scalars().first()
@@ -231,14 +281,10 @@ class Epic014BeneficiaryService:
             if clean_ifsc and existing_master.ifsc_code != clean_ifsc:
                 existing_master.ifsc_code = clean_ifsc
             
-            # 2. Reactivate master
+            # 2. Reactivate master (preserve authoritative bank-verified name)
             existing_master.is_active = True
             existing_master.is_deleted = False
             existing_master.status = "ACTIVE"
-            if account_holder_name:
-                clean_name = sanitize_beneficiary_name(account_holder_name)
-                if clean_name:
-                    existing_master.account_holder_name = clean_name
             
             # 3. Check customer mapping
             stmt_map = select(BeneficiaryCustomerMappingModel).where(
@@ -318,54 +364,79 @@ class Epic014BeneficiaryService:
         # Line 1: Base Charge ₹3.00 (Service: BENE_VERIFY)
         # Line 2: GST 18% ₹0.54 (Service: BENE_VERIFY)
         # ----------------------------------------------------
-        charge_amount = 3.00
-        gst_amount = 0.54
-        net_amount = 3.54
+        is_pennyless = str(verification_method or "PENNY_LESS").upper() == "PENNY_LESS"
+        net_amount = round(max(0.0, float(configured_charge)), 2)
+        charge_amount = round(net_amount / 1.18, 2) if net_amount > 0 else 0.0
+        gst_amount = round(net_amount - charge_amount, 2) if net_amount > 0 else 0.0
 
-        ref_id = f"CFV2-PD-{int(time.time() * 1000)}"
+        ref_id = f"{'CFV2-PL' if is_pennyless else 'CFV2-PD'}-{int(time.time() * 1000)}"
         from app.core.transaction_id_generator import generate_transaction_number
-        txn_id = await generate_transaction_number(db, service_prefix="RPD")
+        txn_id = await generate_transaction_number(db, service_prefix="BPL" if is_pennyless else "RPD")
 
-        debit_dto = WalletAdjustmentDTO(
-            retailer_id=str(retailer_id) if retailer_id else None,
-            entry_type="DEBIT",
-            amount=net_amount,
-            payout_amount=0.0,
-            charge_amount=charge_amount,
-            gst_amount=gst_amount,
-            service_name="BENE_VERIFY",
-            wallet_type="MAIN",
-            user_type="RETAILER",
-            txn_id=txn_id,
-            ref_id=ref_id,
-            narration=f"{clean_account} - {clean_ifsc}"
-        )
-        debit_result = await WalletBalanceAdjustmentService.execute_wallet_balance_update(db, debit_dto)
-
-        # Strict Pre-Condition: If debit failed / balance insufficient -> STOP, DO NOT CALL VENDOR API
-        if not debit_result.success:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail={
-                    "status": "FAILED",
-                    "error_code": debit_result.error_code or "INSUFFICIENT_BALANCE",
-                    "message": debit_result.error_message or f"Insufficient wallet balance. Available: ₹{debit_result.balance_before:.2f}, Required: ₹{net_amount:.2f}",
-                    "wallet_balance": debit_result.balance_before,
-                    "required_amount": net_amount
-                }
+        if net_amount > 0:
+            debit_dto = WalletAdjustmentDTO(
+                retailer_id=str(retailer_id) if retailer_id else None,
+                entry_type="DEBIT",
+                amount=net_amount,
+                payout_amount=0.0,
+                charge_amount=charge_amount,
+                gst_amount=gst_amount,
+                service_name="BENE_VERIFY",
+                wallet_type="MAIN",
+                user_type="RETAILER",
+                txn_id=txn_id,
+                ref_id=ref_id,
+                narration=f"{clean_account} - {clean_ifsc}"
             )
+            debit_result = await WalletBalanceAdjustmentService.execute_wallet_balance_update(db, debit_dto)
+
+            # Strict Pre-Condition: If debit failed / balance insufficient -> STOP, DO NOT CALL VENDOR API
+            if not debit_result.success:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail={
+                        "status": "FAILED",
+                        "error_code": debit_result.error_code or "INSUFFICIENT_BALANCE",
+                        "message": debit_result.error_message or f"Insufficient wallet balance. Available: ₹{debit_result.balance_before:.2f}, Required: ₹{net_amount:.2f}",
+                        "wallet_balance": live_wallet_balance if 'live_wallet_balance' in locals() else debit_result.balance_before,
+                        "required_amount": net_amount
+                    }
+                )
+            balance_after_debit = debit_result.balance_after
+        else:
+            balance_after_debit = current_wallet_balance
 
         # ----------------------------------------------------
-        # 3. PHASE 2: CALL CASHFREE V2 PENNY DROP VENDOR API
-        # Only reached if Phase 1 debit successfully completed
+        # 3. PHASE 2: CALL CASHFREE V2 BANK VERIFICATION API
+        # Routes between Penny-less BAV V2 and Penny Drop V2 per Admin Config
         # ----------------------------------------------------
         start_time = time.time()
         try:
-            cf_res = CashfreeVerificationService.verify_bank_account_penny_drop_v2(
-                bank_account=clean_account,
-                ifsc=clean_ifsc,
-                name=account_holder_name,
-            )
+            if is_pennyless:
+                pl_res = CashfreeVerificationService.verify_bank_account_pennyless_v2(
+                    bank_account=clean_account,
+                    ifsc=clean_ifsc,
+                    expected_name=account_holder_name,
+                    verification_id=ref_id,
+                )
+                is_pl_ok = bool(pl_res.get("is_valid")) and pl_res.get("outcome") == "VERIFIED"
+                cf_res = {
+                    "status": "SUCCESS" if is_pl_ok else "FAILED",
+                    "is_valid": is_pl_ok,
+                    "account_status": pl_res.get("account_existence_status") or pl_res.get("outcome"),
+                    "name_at_bank": pl_res.get("name_at_bank"),
+                    "ref_id": pl_res.get("ref_id"),
+                    "utr": None,
+                    "message": pl_res.get("message") or ("Bank account verified (Penny-less)." if is_pl_ok else "Penny-less verification failed."),
+                    "http_status_code": 200 if is_pl_ok else 422,
+                    "raw_response": pl_res.get("raw_summary") or {},
+                }
+            else:
+                cf_res = CashfreeVerificationService.verify_bank_account_penny_drop_v2(
+                    bank_account=clean_account,
+                    ifsc=clean_ifsc,
+                    name=account_holder_name,
+                )
         except Exception as vendor_err:
             cf_res = {
                 "status": "FAILED",
@@ -380,7 +451,7 @@ class Epic014BeneficiaryService:
                 tenant_id=tenant_id,
                 company_id=company_id,
                 provider="CASHFREE",
-                service_code="PENNY_DROP_V2",
+                service_code="PENNY_LESS_V2" if is_pennyless else "PENNY_DROP_V2",
                 reference_id=ref_id,
                 endpoint="https://api.cashfree.com/verification/bank-account/sync",
                 request_payload_masked=json.dumps({"bank_account": masked_account, "ifsc": clean_ifsc}),
@@ -418,7 +489,8 @@ class Epic014BeneficiaryService:
         # 4. PHASE 3: SUCCESS PERSISTENCE OR AUTOMATIC REVERSAL
         # ----------------------------------------------------
         if cf_res.get("status") == "SUCCESS" and cf_res.get("is_valid"):
-            raw_name = cf_res.get("name_at_bank") or account_holder_name or "VERIFIED HOLDER"
+            # Authoritative name exclusively from bank verification provider response
+            raw_name = cf_res.get("name_at_bank") or "VERIFIED HOLDER"
             verified_name = sanitize_beneficiary_name(raw_name)
 
             # Create or update Beneficiary Master
@@ -426,10 +498,11 @@ class Epic014BeneficiaryService:
             if not existing_master:
                 bene_ref_id = None
                 try:
-                    seq_res = await db.execute(text("SELECT nextval('beneficiary_master_beneficiary_master_ref_id_seq')"))
-                    bene_ref_id = seq_res.scalar()
+                    async with db.begin_nested():
+                        seq_res = await db.execute(text("SELECT nextval('beneficiary_master_beneficiary_master_ref_id_seq')"))
+                        bene_ref_id = seq_res.scalar()
                 except Exception:
-                    pass
+                    bene_ref_id = None
 
                 master = BeneficiaryMasterModel(
                     tenant_id=tenant_id,
@@ -507,7 +580,7 @@ class Epic014BeneficiaryService:
                 tenant_id=tenant_id,
                 company_id=company_id,
                 beneficiary_id=master_id,
-                verification_type="CASHFREE_V2_PENNY_DROP",
+                verification_type="CASHFREE_V2_PENNY_LESS" if is_pennyless else "CASHFREE_V2_PENNY_DROP",
                 verification_status="SUCCESS",
                 cashfree_reference_id=cf_ref_str,
                 bank_response_code="200",
@@ -533,12 +606,17 @@ class Epic014BeneficiaryService:
                 "status": "SUCCESS",
                 "is_reused": False,
                 "verification_status": "VERIFIED",
-                "message": "Beneficiary verified and registered successfully via Cashfree V2 Penny Drop",
+                "verification_method": "PENNY_LESS" if is_pennyless else "PENNY_DROP",
+                "message": (
+                    "Beneficiary verified and registered successfully via Cashfree Penny-less Verification"
+                    if is_pennyless
+                    else "Beneficiary verified and registered successfully via Cashfree V2 Penny Drop"
+                ),
                 "refund_issued": False,
                 "wallet_debit": net_amount,
                 "charge_amount": charge_amount,
                 "gst_amount": gst_amount,
-                "wallet_balance_after": debit_result.balance_after,
+                "wallet_balance_after": balance_after_debit,
                 "transaction_id": txn_id,
                 "beneficiary": {
                     "beneficiary_id": str(master_id),
@@ -558,40 +636,47 @@ class Epic014BeneficiaryService:
                     "micr": raw_rsp.get("micr") or ifsc_det.get("micr"),
                     "ifsc_details": ifsc_det,
                     "is_read_only_name": True,
-                    "verified_by_badge": "Verified by Cashfree V2",
+                    "verified_by_badge": "Verified by Cashfree Penny-less" if is_pennyless else "Verified by Cashfree V2",
                 }
             }
 
         else:
-            # FAILURE PATH: IMMEDIATE AUTOMATIC REVERSAL CREDIT (+₹3.54)
-            # Reversal generates 2 double-entry credit lines in public.transactions (Charge ₹3.00 + GST ₹0.54)
-            rev_txn_id = f"REV-{txn_id}"
-            rev_dto = WalletAdjustmentDTO(
-                retailer_id=str(retailer_id) if retailer_id else None,
-                entry_type="CREDIT",
-                amount=net_amount,
-                payout_amount=0.0,
-                charge_amount=charge_amount,
-                gst_amount=gst_amount,
-                service_name="BENE_VERIFY",
-                wallet_type="MAIN",
-                user_type="RETAILER",
-                txn_id=rev_txn_id,
-                ref_id=f"REFUND-{ref_id}",
-                narration=f"Reversal: Failed Penny Drop Verification for A/C {clean_account} ({clean_ifsc})"
-            )
-            rev_result = await WalletBalanceAdjustmentService.execute_wallet_balance_update(db, rev_dto)
+            # FAILURE PATH: IMMEDIATE AUTOMATIC REVERSAL CREDIT (if debited)
+            balance_after_rev = balance_after_debit
+            wallet_refunded = False
+            if net_amount > 0:
+                rev_txn_id = f"REV-{txn_id}"
+                rev_dto = WalletAdjustmentDTO(
+                    retailer_id=str(retailer_id) if retailer_id else None,
+                    entry_type="CREDIT",
+                    amount=net_amount,
+                    payout_amount=0.0,
+                    charge_amount=charge_amount,
+                    gst_amount=gst_amount,
+                    service_name="BENE_VERIFY",
+                    wallet_type="MAIN",
+                    user_type="RETAILER",
+                    txn_id=rev_txn_id,
+                    ref_id=f"REFUND-{ref_id}",
+                    narration=f"Reversal: Failed {'Penny-less' if is_pennyless else 'Penny Drop'} Verification for A/C {clean_account} ({clean_ifsc})"
+                )
+                rev_result = await WalletBalanceAdjustmentService.execute_wallet_balance_update(db, rev_dto)
+                balance_after_rev = rev_result.balance_after
+                wallet_refunded = True
 
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail={
                     "status": "FAILED",
-                    "error_code": "PENNY_DROP_FAILED",
-                    "message": cf_res.get("message") or "Penny Drop Verification failed with bank gateway. Verification fee ₹3.54 has been fully refunded to your wallet.",
+                    "error_code": "PENNY_LESS_FAILED" if is_pennyless else "PENNY_DROP_FAILED",
+                    "verification_method": "PENNY_LESS" if is_pennyless else "PENNY_DROP",
+                    "message": cf_res.get("message") or (
+                        f"Bank verification failed with bank gateway.{' Verification fee ₹' + f'{net_amount:.2f} has been fully refunded to your wallet.' if wallet_refunded else ''}"
+                    ),
                     "reference_id": ref_id,
-                    "wallet_refunded": True,
-                    "refund_amount": net_amount,
-                    "wallet_balance_after": rev_result.balance_after,
+                    "wallet_refunded": wallet_refunded,
+                    "refund_amount": net_amount if wallet_refunded else 0.0,
+                    "wallet_balance_after": balance_after_rev,
                 }
             )
 
@@ -608,10 +693,16 @@ class Epic014BeneficiaryService:
         from app.infrastructure.db.beneficiary_models import BeneficiaryModel, BeneficiaryBankAccountModel
         resolved_tenant = tenant_id or master.tenant_id or uuid.UUID("00000000-0000-0000-0000-000000000001")
 
-        # 1. BeneficiaryModel
+        # 1. BeneficiaryModel (only match active non-deleted record; preserve soft-deleted history)
         stmt_leg = select(BeneficiaryModel).where(
             and_(
                 BeneficiaryModel.customer_id == customer_id,
+                BeneficiaryModel.is_active == True,
+                BeneficiaryModel.is_deleted == False,
+                or_(
+                    BeneficiaryModel.beneficiary_status.is_(None),
+                    BeneficiaryModel.beneficiary_status.notin_(INACTIVE_BENEFICIARY_STATUSES),
+                ),
                 or_(
                     BeneficiaryModel.public_id == master.public_id,
                     BeneficiaryModel.full_name == master.account_holder_name,
@@ -696,4 +787,200 @@ class Epic014BeneficiaryService:
                 bba_row.registered_name_in_bank = master.registered_name_in_bank
             bba_row.verification_status = "VERIFIED"
             bba_row.bank_name = master.bank_name or bba_row.bank_name
+
+    @classmethod
+    async def get_beneficiary_directory(
+        cls,
+        db: AsyncSession,
+        customer_id: uuid.UUID,
+        company_id: Optional[uuid.UUID] = None,
+        search: Optional[str] = None,
+        status_filter: Optional[str] = None,
+        bank_name: Optional[str] = None,
+        from_date: Optional[str] = None,
+        to_date: Optional[str] = None,
+        page: int = 1,
+        page_size: int = 5,
+    ) -> Dict[str, Any]:
+        """
+        Server-side paginated, filtered, and searched Registered Beneficiaries Directory.
+        Shows latest active beneficiaries first with stable secondary sort key (id DESC).
+        Never exposes full bank account numbers.
+        """
+        import math
+        from datetime import time as dt_time
+
+        base_filters = [BeneficiaryCustomerMappingModel.customer_id == customer_id]
+        if company_id is not None:
+            base_filters.append(
+                or_(
+                    BeneficiaryMasterModel.company_id == company_id,
+                    BeneficiaryMasterModel.company_id.is_(None),
+                )
+            )
+
+        active_conditions = [
+            BeneficiaryCustomerMappingModel.is_active == True,
+            BeneficiaryCustomerMappingModel.is_deleted == False,
+            *cls._active_master_filters(),
+        ]
+
+        st_up = (status_filter or "ALL").strip().upper()
+        filters = list(base_filters)
+        if st_up == "INACTIVE":
+            filters.append(
+                or_(
+                    BeneficiaryMasterModel.is_active == False,
+                    BeneficiaryMasterModel.is_deleted == True,
+                    BeneficiaryCustomerMappingModel.is_active == False,
+                    BeneficiaryCustomerMappingModel.is_deleted == True,
+                    BeneficiaryMasterModel.status.in_(INACTIVE_BENEFICIARY_STATUSES),
+                )
+            )
+        else:
+            filters.extend(active_conditions)
+            if st_up in ("VERIFIED", "PENDING", "FAILED"):
+                filters.append(func.upper(BeneficiaryMasterModel.verification_status) == st_up)
+
+        if bank_name and bank_name.strip() and bank_name.strip().upper() != "ALL":
+            filters.append(func.lower(BeneficiaryMasterModel.bank_name) == bank_name.strip().lower())
+
+        if from_date and from_date.strip():
+            try:
+                fd = datetime.strptime(from_date.strip(), "%Y-%m-%d").replace(tzinfo=timezone.utc)
+                filters.append(BeneficiaryMasterModel.created_date >= fd)
+            except ValueError:
+                pass
+
+        if to_date and to_date.strip():
+            try:
+                td = datetime.combine(
+                    datetime.strptime(to_date.strip(), "%Y-%m-%d").date(),
+                    dt_time(23, 59, 59, 999999),
+                    tzinfo=timezone.utc,
+                )
+                filters.append(BeneficiaryMasterModel.created_date <= td)
+            except ValueError:
+                pass
+
+        if search and search.strip():
+            q = search.strip()
+            q_like = f"%{q}%"
+            q_digits = "".join(ch for ch in q if ch.isdigit())
+            search_clauses = [
+                BeneficiaryMasterModel.account_holder_name.ilike(q_like),
+                BeneficiaryMasterModel.registered_name_in_bank.ilike(q_like),
+                BeneficiaryMasterModel.bank_name.ilike(q_like),
+                BeneficiaryMasterModel.account_number_masked.ilike(q_like),
+                BeneficiaryMasterModel.ifsc_code.ilike(q_like),
+                BeneficiaryCustomerMappingModel.nickname.ilike(q_like),
+            ]
+            if q_digits:
+                search_clauses.append(BeneficiaryMasterModel.account_number.like(f"%{q_digits}"))
+            filters.append(or_(*search_clauses))
+
+        where_clause = and_(*filters)
+
+        # Total matching records
+        count_stmt = (
+            select(func.count(BeneficiaryMasterModel.id))
+            .select_from(BeneficiaryMasterModel)
+            .join(
+                BeneficiaryCustomerMappingModel,
+                BeneficiaryCustomerMappingModel.beneficiary_id == BeneficiaryMasterModel.public_id,
+            )
+            .where(where_clause)
+        )
+        total = int((await db.execute(count_stmt)).scalar() or 0)
+
+        # Total active records for customer
+        active_count_stmt = (
+            select(func.count(BeneficiaryMasterModel.id))
+            .select_from(BeneficiaryMasterModel)
+            .join(
+                BeneficiaryCustomerMappingModel,
+                BeneficiaryCustomerMappingModel.beneficiary_id == BeneficiaryMasterModel.public_id,
+            )
+            .where(and_(*base_filters, *active_conditions))
+        )
+        active_total = int((await db.execute(active_count_stmt)).scalar() or 0)
+
+        # Available banks in customer's records
+        banks_stmt = (
+            select(BeneficiaryMasterModel.bank_name)
+            .select_from(BeneficiaryMasterModel)
+            .join(
+                BeneficiaryCustomerMappingModel,
+                BeneficiaryCustomerMappingModel.beneficiary_id == BeneficiaryMasterModel.public_id,
+            )
+            .where(and_(*base_filters, *active_conditions))
+            .distinct()
+            .order_by(BeneficiaryMasterModel.bank_name.asc())
+        )
+        available_banks = [
+            b for b in (await db.execute(banks_stmt)).scalars().all() if b and str(b).strip()
+        ]
+
+        safe_page_size = max(1, min(int(page_size or 5), 50))
+        total_pages = max(1, math.ceil(total / safe_page_size)) if total > 0 else 1
+        safe_page = max(1, min(int(page or 1), total_pages))
+        offset = (safe_page - 1) * safe_page_size
+
+        data_stmt = (
+            select(BeneficiaryMasterModel, BeneficiaryCustomerMappingModel)
+            .join(
+                BeneficiaryCustomerMappingModel,
+                BeneficiaryCustomerMappingModel.beneficiary_id == BeneficiaryMasterModel.public_id,
+            )
+            .where(where_clause)
+            .order_by(BeneficiaryMasterModel.created_date.desc(), BeneficiaryMasterModel.id.desc())
+            .offset(offset)
+            .limit(safe_page_size)
+        )
+        rows = (await db.execute(data_stmt)).all()
+
+        items = []
+        for master, mapping in rows:
+            is_active_row = bool(
+                master.is_active
+                and not master.is_deleted
+                and mapping.is_active
+                and not mapping.is_deleted
+                and (master.status or "ACTIVE").upper() not in INACTIVE_BENEFICIARY_STATUSES
+            )
+            masked = master.account_number_masked or (
+                f"XXXX-XXXX-{master.account_number[-4:]}" if master.account_number else "XXXX"
+            )
+            items.append({
+                "id": str(master.public_id),
+                "public_id": str(master.public_id),
+                "beneficiary_id": str(master.public_id),
+                "name": master.registered_name_in_bank or master.account_holder_name,
+                "account_holder_name": master.account_holder_name,
+                "registered_name_in_bank": master.registered_name_in_bank or master.account_holder_name,
+                "nickname": mapping.nickname or f"{master.bank_name} Account",
+                "relationship": "Beneficiary",
+                "bankName": master.bank_name or "Bank",
+                "bank_name": master.bank_name or "Bank",
+                "maskedAccountNumber": masked,
+                "account_number_masked": masked,
+                "ifsc": master.ifsc_code,
+                "ifsc_code": master.ifsc_code,
+                "verification_status": (master.verification_status or "VERIFIED").upper(),
+                "status": "ACTIVE" if is_active_row else "INACTIVE",
+                "is_active": is_active_row,
+                "is_favourite": bool(master.is_favourite or False),
+                "is_favorite": bool(master.is_favourite or False),
+                "created_date": master.created_date.isoformat() if master.created_date else None,
+            })
+
+        return {
+            "items": items,
+            "total": total,
+            "active_total": active_total,
+            "page": safe_page,
+            "page_size": safe_page_size,
+            "total_pages": total_pages,
+            "available_banks": available_banks,
+        }
 

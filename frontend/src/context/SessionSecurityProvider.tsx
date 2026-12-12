@@ -1,7 +1,8 @@
 "use client";
 
-import React, { createContext, useContext, useEffect, useState, useRef, ReactNode } from "react";
+import React, { createContext, useContext, useEffect, useState, useRef, useCallback, ReactNode } from "react";
 import axios from "axios";
+import { apiClient } from "@/lib/api";
 import { SessionLockScreenOverlay } from "@/components/security/SessionLockScreenOverlay";
 import { SessionWarningDialog } from "@/components/security/SessionWarningDialog";
 import { getApiBaseUrl } from "@/lib/api-config";
@@ -23,7 +24,7 @@ interface SessionSecurityContextType {
   remainingWarningSeconds: number;
   securitySettings: SecuritySettings;
   lockedAt: number | null;
-  lockSession: () => void;
+  lockSession: () => Promise<void> | void;
   stayActive: () => void;
   unlockSession: (pin?: string) => Promise<{ success: boolean; message?: string }>;
   updateSettings: (newSettings: Partial<SecuritySettings>) => Promise<void>;
@@ -36,6 +37,8 @@ export const MAX_SESSION_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000; // 30 Days (Mat
 export const MAX_INACTIVITY_LOGOUT_MS = 15 * 60 * 1000;     // 15 Minutes Inactivity Auto-Logout
 export const AUTO_LOCK_IDLE_MS = 5 * 60 * 1000;             // 5 Minutes Idle Screen Lock
 export const WARNING_LEAD_MS = 60 * 1000;                   // 60 Seconds Inactivity Warning Window
+
+let globalLastSecurityRedirect = 0;
 
 const DEFAULT_SETTINGS: SecuritySettings = {
   auto_lock_enabled: true,
@@ -51,50 +54,59 @@ export const getAuthToken = (): string | null => {
   try {
     const port = window.location.port;
     const path = window.location.pathname;
+    const host = window.location.hostname.toLowerCase();
+    const isAdminHost = host.startsWith("admin.") || host.includes("admin.smspay.store") || host.includes("admin.near4you.store") || host.includes("admin.pay2pay.in");
+    const isSuperAdminHost = port === "4003" || host.startsWith("super-admin.") || host.startsWith("superadmin.");
+    const isRetailerHost = host.startsWith("retailer.");
+
     let portTokenKey: string | null = null;
-    if (port === "4001" || path.startsWith("/retailer")) {
+    if (port === "4001" || isRetailerHost || path.startsWith("/retailer")) {
       portTokenKey = "p2p_retailer_token";
-    } else if (port === "4002" || path.startsWith("/admin")) {
+    } else if (port === "4002" || isAdminHost || path.startsWith("/admin")) {
       portTokenKey = "p2p_admin_token";
-    } else if (port === "4003" || path.startsWith("/super-admin")) {
+    } else if (isSuperAdminHost || path.startsWith("/super-admin")) {
       portTokenKey = "p2p_super_admin_token";
     }
 
     if (portTokenKey) {
       const specificLs = localStorage.getItem(portTokenKey);
-      if (specificLs && specificLs.trim() !== "") return specificLs.trim();
+      if (specificLs && specificLs.trim() !== "" && !isJwtExpired(specificLs)) return specificLs.trim();
 
       const cookies = document.cookie.split("; ");
       const specificCookie = cookies.find((row) => row.startsWith(`${portTokenKey}=`));
       if (specificCookie) {
         const val = specificCookie.split("=")[1]?.trim();
-        if (val) return val;
+        if (val && !isJwtExpired(val)) return val;
       }
     }
 
-    const lsToken =
-      localStorage.getItem("p2p_access_token") ||
-      localStorage.getItem("pay2pay_access_token") ||
-      localStorage.getItem("pay2pay_auth_token") ||
-      localStorage.getItem("p2p_sales_token") ||
-      localStorage.getItem("pay2pay_sales_token") ||
-      localStorage.getItem("access_token") ||
-      localStorage.getItem("token");
-    if (lsToken && lsToken.trim() !== "") return lsToken.trim();
+    // Comprehensive scan: find any valid non-expired token
+    const candidateKeys = [
+      "p2p_admin_token",
+      "p2p_retailer_token",
+      "p2p_super_admin_token",
+      "p2p_access_token",
+      "pay2pay_access_token",
+      "pay2pay_auth_token",
+      "p2p_sales_token",
+      "pay2pay_sales_token",
+      "access_token",
+      "token",
+      "p2p_token",
+    ];
 
     const cookies = document.cookie.split("; ");
-    for (const c of cookies) {
-      if (
-        c.startsWith("p2p_access_token=") ||
-        c.startsWith("pay2pay_access_token=") ||
-        c.startsWith("pay2pay_auth_token=") ||
-        c.startsWith("p2p_sales_token=") ||
-        c.startsWith("pay2pay_sales_token=") ||
-        c.startsWith("access_token=") ||
-        c.startsWith("token=")
-      ) {
-        const val = c.split("=")[1]?.trim();
-        if (val) return val;
+    for (const k of candidateKeys) {
+      const lsVal = localStorage.getItem(k)?.trim();
+      if (lsVal && lsVal.length > 10 && !isJwtExpired(lsVal)) {
+        return lsVal;
+      }
+      const cMatch = cookies.find((row) => row.startsWith(`${k}=`));
+      if (cMatch) {
+        const cVal = cMatch.split("=")[1]?.trim();
+        if (cVal && cVal.length > 10 && !isJwtExpired(cVal)) {
+          return cVal;
+        }
       }
     }
     return null;
@@ -175,6 +187,13 @@ export const SessionSecurityProvider: React.FC<{ children: ReactNode }> = ({ chi
       "pay2pay_auth_token",
       "p2p_sales_token",
       "pay2pay_sales_token",
+      "p2p_admin_token",
+      "p2p_retailer_token",
+      "p2p_super_admin_token",
+      "p2p_sd_token",
+      "p2p_dist_token",
+      "p2p_token",
+      "pay2pay_token",
       "p2p_user_role",
       "pay2pay_user_role",
       "p2p_session_locked",
@@ -197,6 +216,15 @@ export const SessionSecurityProvider: React.FC<{ children: ReactNode }> = ({ chi
       localStorage.removeItem("pay2pay_auth_token");
       localStorage.removeItem("p2p_sales_token");
       localStorage.removeItem("pay2pay_sales_token");
+      localStorage.removeItem("p2p_admin_token");
+      localStorage.removeItem("p2p_retailer_token");
+      localStorage.removeItem("p2p_super_admin_token");
+      localStorage.removeItem("p2p_sd_token");
+      localStorage.removeItem("p2p_dist_token");
+      localStorage.removeItem("p2p_token");
+      localStorage.removeItem("pay2pay_token");
+      localStorage.removeItem("access_token");
+      localStorage.removeItem("token");
       localStorage.removeItem("p2p_session_locked");
       localStorage.removeItem("p2p_session_locked_at");
       localStorage.removeItem("p2p_session_last_active");
@@ -206,15 +234,38 @@ export const SessionSecurityProvider: React.FC<{ children: ReactNode }> = ({ chi
       sessionStorage.clear();
     } catch (e) {}
 
+    if (typeof window !== "undefined") {
+      const p = window.location.pathname.toLowerCase();
+      const s = window.location.search.toLowerCase();
+      if (
+        p.includes("/login") ||
+        p.includes("/register") ||
+        p.includes("/logout") ||
+        s.includes("reason=") ||
+        s.includes("logout")
+      ) {
+        return;
+      }
+      const now = Date.now();
+      if (now - globalLastSecurityRedirect < 15000) {
+        return;
+      }
+      globalLastSecurityRedirect = now;
+    }
+
     soundSystem.playWarningSound();
     logAuditEvent("SESSION_TERMINATED", { reason });
 
     const currentPath = window.location.pathname;
+    const host = window.location.hostname.toLowerCase();
+    const isAdminHost = host.startsWith("admin.") || host.includes("admin.smspay.store") || host.includes("admin.near4you.store") || host.includes("admin.pay2pay.in");
+    const isSuperAdminHost = window.location.port === "4003" || host.startsWith("super-admin.") || host.startsWith("superadmin.");
+
     let loginPath = "/retailer/login";
-    if (currentPath.startsWith("/admin")) loginPath = "/admin/login";
+    if (isAdminHost || currentPath.startsWith("/admin")) loginPath = "/admin/login";
+    else if (isSuperAdminHost || currentPath.startsWith("/super-admin")) loginPath = "/super-admin/login";
     else if (currentPath.startsWith("/sd")) loginPath = "/sd/login";
     else if (currentPath.startsWith("/dist")) loginPath = "/dist/login";
-    else if (currentPath.startsWith("/super-admin")) loginPath = "/super-admin/login";
 
     window.location.replace(`${loginPath}?reason=${reason}&redirect=${encodeURIComponent(currentPath)}`);
   };
@@ -222,8 +273,8 @@ export const SessionSecurityProvider: React.FC<{ children: ReactNode }> = ({ chi
   // Initialize & Check Lock Persistence on Mount (Prevents Bypass via Refresh / URL Navigate)
   useEffect(() => {
     if (typeof window !== "undefined") {
-      // On public login/auth pages or if user has no token, NEVER lock
-      if (isPublicAuthRoute() || !hasAuthToken()) {
+      // On public login/auth pages, NEVER lock and clear lock flags
+      if (isPublicAuthRoute()) {
         try {
           localStorage.removeItem("p2p_session_locked");
           localStorage.removeItem("p2p_session_locked_at");
@@ -233,9 +284,15 @@ export const SessionSecurityProvider: React.FC<{ children: ReactNode }> = ({ chi
         return;
       }
 
-      // Check if JWT token is expired on mount
       const currentToken = getAuthToken();
-      if (currentToken && isJwtExpired(currentToken)) {
+      if (!currentToken) {
+        setSessionState("ACTIVE");
+        setLockedAt(null);
+        return;
+      }
+
+      // Check if JWT token is expired on mount
+      if (isJwtExpired(currentToken)) {
         terminateSessionAndRedirect("session_expired");
         return;
       }
@@ -260,6 +317,60 @@ export const SessionSecurityProvider: React.FC<{ children: ReactNode }> = ({ chi
         setSessionState("ACTIVE");
         setLockedAt(null);
       }
+
+      // Authoritative Backend Lock Status Verification on Mount (P0 Anti-Bypass)
+      const verifyBackendLockStatus = async () => {
+        try {
+          const res = await apiClient.get("/session/status", { timeout: 5000 });
+          if (res.data?.is_locked) {
+            setSessionState("LOCKED");
+            const lockTime = Date.now();
+            setLockedAt((prev) => prev || lockTime);
+            try {
+              localStorage.setItem("p2p_session_locked", "true");
+              localStorage.setItem("p2p_session_locked_at", String(lockTime));
+            } catch (e) {}
+          } else if (res.data?.is_locked === false) {
+            setSessionState("ACTIVE");
+            setLockedAt(null);
+            try {
+              localStorage.removeItem("p2p_session_locked");
+              localStorage.removeItem("p2p_session_locked_at");
+            } catch (e) {}
+          }
+        } catch (err) {
+          // Keep local state on network error
+        }
+      };
+      verifyBackendLockStatus();
+
+      // Live Terminal Lock/Unlock Event Listener (Real-Time Admin & System Sync)
+      const handleTerminalLockEvent = (e: any) => {
+        const isLocked = Boolean(e?.detail?.locked);
+        if (isLocked) {
+          const lockTime = Date.now();
+          setSessionState("LOCKED");
+          setLockedAt(lockTime);
+          try {
+            localStorage.setItem("p2p_session_locked", "true");
+            localStorage.setItem("p2p_session_locked_at", String(lockTime));
+          } catch (err) {}
+          soundSystem.playLockSound();
+        } else {
+          setSessionState("ACTIVE");
+          setLockedAt(null);
+          try {
+            localStorage.removeItem("p2p_session_locked");
+            localStorage.removeItem("p2p_session_locked_at");
+          } catch (err) {}
+          soundSystem.playUnlockSound();
+        }
+      };
+      window.addEventListener("pay2pay:terminal_lock_event", handleTerminalLockEvent);
+
+      return () => {
+        window.removeEventListener("pay2pay:terminal_lock_event", handleTerminalLockEvent);
+      };
     }
   }, []);
 
@@ -411,11 +522,12 @@ export const SessionSecurityProvider: React.FC<{ children: ReactNode }> = ({ chi
     return () => clearInterval(interval);
   }, [sessionState, securitySettings, isProcessingTx]);
 
-  // Explicit Lock Session Action
-  const lockSession = () => {
-    if (isPublicAuthRoute() || !hasAuthToken()) return;
+  // Explicit Lock Session Action (Immediate UI Lock + Authoritative Backend Persistence)
+  const lockSession = useCallback(async () => {
+    if (isPublicAuthRoute()) return;
 
     const now = Date.now();
+    // 1. Immediately activate locked terminal state in UI & prevent interaction
     setSessionState("LOCKED");
     setLockedAt(now);
 
@@ -424,45 +536,72 @@ export const SessionSecurityProvider: React.FC<{ children: ReactNode }> = ({ chi
       localStorage.setItem("p2p_session_locked_at", String(now));
     } catch (e) {}
 
-    soundSystem.playLockSound();
-    logAuditEvent("SESSION_LOCKED", { timestamp: now });
+    // Play lock chime immediately
+    try {
+      soundSystem.playLockSound();
+    } catch (e) {}
 
-    // Broadcast lock to other tabs
+    logAuditEvent("SESSION_LOCKED", { timestamp: now, method: "MANUAL" });
+
+    // Broadcast lock to other tabs immediately
     if (broadcastChannelRef.current) {
-      broadcastChannelRef.current.postMessage({ type: "BROADCAST_LOCK", lockedAt: now });
+      try {
+        broadcastChannelRef.current.postMessage({ type: "BROADCAST_LOCK", lockedAt: now });
+      } catch (e) {}
     }
-  };
+
+    // 2. Authoritative backend lock persistence using apiClient (credentials & Bearer token automatically included)
+    try {
+      await apiClient.post("/session/lock", {
+        reason: "Manual workstation lock",
+        browser: typeof navigator !== "undefined" ? navigator.userAgent : "WebBrowser",
+        os_name: typeof navigator !== "undefined" ? navigator.platform : "UnknownOS",
+      });
+    } catch (err: any) {
+      console.warn("[SessionSecurityProvider] Backend lock sync notice:", err?.message || err);
+    }
+  }, []);
+
+  // Global Keyboard Shortcut: Ctrl+L / Cmd+L to Lock Terminal Immediately
+  useEffect(() => {
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && (e.key === "l" || e.key === "L" || e.code === "KeyL")) {
+        // Intercept before browser can steal focus to the address bar
+        e.preventDefault();
+        e.stopPropagation();
+
+        if (sessionState !== "LOCKED" && !isPublicAuthRoute()) {
+          lockSession();
+        }
+      }
+    };
+
+    // Use capture: true so the keydown is caught at the highest level early
+    window.addEventListener("keydown", handleGlobalKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", handleGlobalKeyDown, true);
+    };
+  }, [sessionState, lockSession]);
 
   // Stay Active / Dismiss Inactivity Warning
-  const stayActive = () => {
+  const stayActive = useCallback(() => {
     handleUserActivity();
     setSessionState("ACTIVE");
     soundSystem.playSuccessSound();
-  };
+  }, []);
 
   // Unlock Session using 4-digit PIN
-  const unlockSession = async (pin?: string): Promise<{ success: boolean; message?: string }> => {
-    if (!pin || pin.length < 4) {
+  const unlockSession = useCallback(async (pin?: string): Promise<{ success: boolean; message?: string }> => {
+    const cleanPin = (pin || "").replace(/\D/g, "");
+    if (!cleanPin || cleanPin.length !== 4) {
       return { success: false, message: "Please enter your valid 4-digit PIN." };
     }
 
     try {
-      const baseUrl = getApiBaseUrl().replace(/\/api\/v1\/?$/, "");
-      const token = getAuthToken();
+      const response = await apiClient.post("/auth/verify-pin", { pin: cleanPin }, { timeout: 8000 });
+      const resData = response.data;
 
-      const response = await axios.post(
-        `${baseUrl}/api/v1/auth/verify-pin`,
-        { pin },
-        {
-          headers: {
-            Authorization: token ? `Bearer ${token}` : "",
-            "Content-Type": "application/json",
-          },
-          timeout: 8000,
-        }
-      );
-
-      if (response.data?.success || response.data?.valid || response.status === 200) {
+      if (resData?.success || resData?.valid || resData?.status === "UNLOCKED" || response.status === 200) {
         setSessionState("ACTIVE");
         setLockedAt(null);
         lastActivityRef.current = Date.now();
@@ -478,15 +617,22 @@ export const SessionSecurityProvider: React.FC<{ children: ReactNode }> = ({ chi
 
         // Broadcast unlock to other tabs
         if (broadcastChannelRef.current) {
-          broadcastChannelRef.current.postMessage({ type: "BROADCAST_UNLOCK" });
+          try {
+            broadcastChannelRef.current.postMessage({ type: "BROADCAST_UNLOCK" });
+          } catch (e) {}
         }
 
-        return { success: true };
+        // Notify any window event listeners
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("pay2pay:terminal_lock_event", { detail: { locked: false } }));
+        }
+
+        return { success: true, message: "Session unlocked successfully." };
       } else {
         soundSystem.playErrorSound();
         return {
           success: false,
-          message: response.data?.message || response.data?.detail || "Invalid security PIN. Please try again.",
+          message: resData?.message || resData?.detail || "Invalid security PIN. Please try again.",
         };
       }
     } catch (err: any) {
@@ -497,7 +643,7 @@ export const SessionSecurityProvider: React.FC<{ children: ReactNode }> = ({ chi
         "Incorrect security PIN. Access denied.";
       return { success: false, message: errorMsg };
     }
-  };
+  }, []);
 
   // Update Security Settings
   const updateSettings = async (newSettings: Partial<SecuritySettings>) => {
@@ -534,8 +680,8 @@ export const SessionSecurityProvider: React.FC<{ children: ReactNode }> = ({ chi
     } catch (e) {}
   };
 
-  const isProtectedSessionLocked = sessionState === "LOCKED" && !isPublicAuthRoute() && hasAuthToken();
-  const isProtectedWarning = sessionState === "WARNING" && !isPublicAuthRoute() && hasAuthToken();
+  const isProtectedSessionLocked = sessionState === "LOCKED" && !isPublicAuthRoute();
+  const isProtectedWarning = sessionState === "WARNING" && !isPublicAuthRoute();
 
   return (
     <SessionSecurityContext.Provider

@@ -45,6 +45,17 @@ class Settings(BaseSettings):
             "postgresql+psycopg://postgres:postgres@localhost:5432/pay2pay"
         )
     )
+    DB_POOL_SIZE: int = Field(default_factory=lambda: int(os.getenv("DB_POOL_SIZE", "20")))
+    DB_MAX_OVERFLOW: int = Field(default_factory=lambda: int(os.getenv("DB_MAX_OVERFLOW", "30")))
+    DB_POOL_TIMEOUT: int = Field(default_factory=lambda: int(os.getenv("DB_POOL_TIMEOUT", "15")))
+    DB_POOL_RECYCLE: int = Field(default_factory=lambda: int(os.getenv("DB_POOL_RECYCLE", "1800")))
+    DB_COMMAND_TIMEOUT: int = Field(default_factory=lambda: int(os.getenv("DB_COMMAND_TIMEOUT", "30")))
+    DB_USE_NULL_POOL: bool = Field(default_factory=lambda: os.getenv("DB_USE_NULL_POOL", "false").lower() == "true")
+
+    # Redis & Rate Limiting
+    REDIS_URL: Optional[str] = Field(default_factory=lambda: os.getenv("REDIS_URL"))
+    RATE_LIMIT_DEFAULT_PER_MIN: int = Field(default_factory=lambda: int(os.getenv("RATE_LIMIT_DEFAULT_PER_MIN", "240")))
+    RATE_LIMIT_FINANCIAL_PER_MIN: int = Field(default_factory=lambda: int(os.getenv("RATE_LIMIT_FINANCIAL_PER_MIN", "60")))
     
     # JWT Security
     SECRET_KEY: str = Field(
@@ -58,6 +69,9 @@ class Settings(BaseSettings):
             "REFRESH_SECRET_KEY",
             "0000000000000000000000000000000000000000000000000000000000000000"
         )
+    )
+    RETAILER_MASTER_ENCRYPTION_KEY: Optional[str] = Field(
+        default_factory=lambda: os.getenv("RETAILER_MASTER_ENCRYPTION_KEY")
     )
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440  # 24 hours (Maximum Session Validity)
@@ -107,6 +121,8 @@ class Settings(BaseSettings):
         "https://api.smspay.store",
         "https://smspay.in",
         "https://login.smspay.in",
+        "https://inspel.smspay.store",
+        "http://inspel.smspay.store",
     ]
     
     # Session Inactivity Timeout (Minutes) - Closes session after 15m idle

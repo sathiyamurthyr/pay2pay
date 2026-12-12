@@ -8,13 +8,15 @@ callbacks, and audit trails.
 import logging
 from typing import Optional, Dict, Any, List
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from sqlalchemy import text, select, func, and_, desc
+from sqlalchemy import text, select, func, and_, desc, or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from pydantic import BaseModel, Field
 
 from datetime import datetime, timezone
 from app.core.database import get_db
+from app.core.company_resolver import resolve_request_company_ref
 from app.application.dependencies import get_current_token_payload, get_current_user, CompanyContext, get_company_context, AdminUserModel
+from app.infrastructure.db.models import CompanyModel
 from app.infrastructure.db.payin_models import (
     PayinCompanyCfgModel, PayinVendorModel, PayinCompanyVendorModel,
     PayinServiceTypeModel, PayinPaymentModeModel, PayinCardTypeModel,
@@ -148,58 +150,114 @@ AVAILABLE_POLICIES = [
 
 @router.get("/companies")
 async def list_company_configurations(
+    request: Request,
     ctx: CompanyContext = Depends(get_company_context),
     db: AsyncSession = Depends(get_db)
 ):
-    """Lists company PayIn configurations strictly filtered by company for Company Admins."""
+    """Lists company PayIn configurations strictly filtered by company for Company Admins and active tenant domain."""
+    domain_comp_ref = resolve_request_company_ref(request)
     where_clause = ""
     params = {}
-    if not ctx.is_super_admin:
-        where_clause = "WHERE cfg.company_ref_id = :comp_ref"
-        params["comp_ref"] = ctx.company_ref_id
+    target_comp_ref = ctx.company_ref_id if not ctx.is_super_admin else domain_comp_ref
+    if target_comp_ref is not None:
+        where_clause = "AND c.company_ref_id = :comp_ref"
+        params["comp_ref"] = target_comp_ref
 
     stmt = text(f"""
         SELECT 
-            cfg.payin_company_cfg_ref_id,
-            cfg.company_ref_id,
+            COALESCE(cfg.payin_company_cfg_ref_id, 0) AS payin_company_cfg_ref_id,
+            c.company_ref_id,
             c.company_name,
             c.company_code,
-            cfg.payin_enabled,
-            cfg.min_amount,
-            cfg.max_amount,
-            cfg.daily_txn_limit,
-            cfg.daily_amt_limit,
+            COALESCE(cfg.payin_enabled, TRUE) AS payin_enabled,
+            COALESCE(cfg.min_amount, 10.00) AS min_amount,
+            COALESCE(cfg.max_amount, 500000.00) AS max_amount,
+            COALESCE(cfg.daily_txn_limit, 500) AS daily_txn_limit,
+            COALESCE(cfg.daily_amt_limit, 2000000.00) AS daily_amt_limit,
             COALESCE(cfg.customer_payable_policy, 'WITH_MDR') AS customer_payable_policy,
             cfg.updated_by,
             cfg.updated_at
-        FROM public.payin_company_cfg cfg
-        JOIN public.company c ON cfg.company_ref_id = c.company_ref_id
+        FROM public.company c
+        LEFT JOIN public.payin_company_cfg cfg ON c.company_ref_id = cfg.company_ref_id
+        WHERE c.is_active = TRUE AND c.is_deleted = FALSE
         {where_clause}
-        ORDER BY cfg.company_ref_id ASC;
+        ORDER BY c.company_ref_id ASC;
     """)
     res = await db.execute(stmt, params)
+
+    v_where_clause = ""
+    v_params = {}
+    if target_comp_ref is not None:
+        v_where_clause = "WHERE cv.company_ref_id = :target_comp_ref"
+        v_params["target_comp_ref"] = target_comp_ref
+
+    # Fetch company vendors mapping
+    v_stmt = text(f"""
+        SELECT 
+            cv.payin_company_vendor_ref_id,
+            cv.company_ref_id,
+            cv.payin_vendor_ref_id,
+            v.vendor_code,
+            v.vendor_name,
+            v.provider_name,
+            cv.gateway_code,
+            cv.retailer_display_name,
+            cv.description,
+            cv.display_order,
+            cv.status,
+            cv.is_enabled,
+            cv.is_default,
+            COALESCE(cv.min_amount, 10.00) AS min_amount,
+            COALESCE(cv.max_amount, 500000.00) AS max_amount,
+            cv.updated_by,
+            cv.updated_at
+        FROM public.payin_company_vendors cv
+        JOIN public.payin_vendors v ON cv.payin_vendor_ref_id = v.payin_vendor_ref_id
+        {v_where_clause}
+        ORDER BY cv.company_ref_id ASC, cv.display_order ASC, cv.vendor_priority ASC;
+    """)
+    v_res = await db.execute(v_stmt, v_params)
+    vendors_by_company = {}
+    for vr in v_res.mappings().all():
+        cid = vr["company_ref_id"]
+        if cid not in vendors_by_company:
+            vendors_by_company[cid] = []
+        vd = dict(vr)
+        vd["min_amount"] = float(vd["min_amount"]) if vd.get("min_amount") is not None else 10.0
+        vd["max_amount"] = float(vd["max_amount"]) if vd.get("max_amount") is not None else 500000.0
+        vd["updated_at"] = vd["updated_at"].isoformat() if vd.get("updated_at") else None
+        vendors_by_company[cid].append(vd)
+
     rows = []
     for r in res.mappings().all():
         d = dict(r)
+        d["min_amount"] = float(d["min_amount"]) if d.get("min_amount") is not None else 10.0
+        d["max_amount"] = float(d["max_amount"]) if d.get("max_amount") is not None else 500000.0
+        d["daily_amt_limit"] = float(d["daily_amt_limit"]) if d.get("daily_amt_limit") is not None else 2000000.0
         d["customer_payable_policy_name"] = "Customer Pays MDR Charges" if d.get("customer_payable_policy") == "WITH_MDR" else "Retailer Bears MDR Charges"
+        d["vendors"] = vendors_by_company.get(d["company_ref_id"], [])
         rows.append(d)
     return {"success": True, "companies": rows, "data": rows}
 
 
 @router.get("/policy", response_model=PayinPolicyResponse)
 async def get_payin_policy(
+    request: Request,
     company_ref_id: Optional[int] = Query(None),
     ctx: CompanyContext = Depends(get_company_context),
     db: AsyncSession = Depends(get_db)
 ):
     """
     Retrieves the effective Customer Payable Amount Policy for the requested or authenticated company.
-    Strictly isolated by company scope.
+    Strictly isolated by company scope and active domain.
     """
-    target_comp = company_ref_id or ctx.company_ref_id or 2
+    domain_comp_ref = resolve_request_company_ref(request)
+    target_comp = company_ref_id or (ctx.company_ref_id if not ctx.is_super_admin else domain_comp_ref)
     if not ctx.is_super_admin:
         ctx.validate_access(target_comp)
-        target_comp = ctx.company_ref_id or 2
+        target_comp = ctx.company_ref_id or domain_comp_ref
+    if not target_comp:
+        raise HTTPException(status_code=400, detail="Company reference ID could not be resolved.")
 
     comp_stmt = text("""
         SELECT c.company_ref_id, c.company_name, c.company_code,
@@ -218,11 +276,14 @@ async def get_payin_policy(
     policy_code = row["policy"] or "WITH_MDR"
     meta = next((p for p in AVAILABLE_POLICIES if p.policy == policy_code), AVAILABLE_POLICIES[0])
 
+    c_name = row["company_name"]
+    c_code = row["company_code"]
+
     return PayinPolicyResponse(
         success=True,
         company_ref_id=row["company_ref_id"],
-        company_name=row["company_name"],
-        company_code=row["company_code"],
+        company_name=c_name,
+        company_code=c_code,
         policy=meta.policy,
         display_name=meta.display_name,
         option=meta.option,
@@ -359,33 +420,572 @@ async def toggle_company_payin(
     res = await db.execute(stmt)
     cfg = res.scalars().first()
     if not cfg:
-        raise HTTPException(status_code=404, detail="Company configuration not found")
-
-    cfg.payin_enabled = req.is_enabled
+        cfg = PayinCompanyCfgModel(
+            company_ref_id=company_ref_id,
+            payin_enabled=req.is_enabled,
+            min_amount=10.0,
+            max_amount=500000.0,
+            daily_txn_limit=500,
+            daily_amt_limit=2000000.0,
+            customer_payable_policy="WITH_MDR",
+            updated_by=ctx.user_email
+        )
+        db.add(cfg)
+    else:
+        cfg.payin_enabled = req.is_enabled
+        cfg.updated_by = ctx.user_email
+        cfg.updated_at = datetime.now(timezone.utc)
     await db.commit()
     return {"success": True, "company_ref_id": company_ref_id, "payin_enabled": cfg.payin_enabled}
 
 
-@router.get("/vendors")
-async def list_vendors(db: AsyncSession = Depends(get_db)):
-    """Lists all configured payment vendors."""
-    stmt = select(PayinVendorModel).order_by(PayinVendorModel.payin_vendor_ref_id.asc())
-    res = await db.execute(stmt)
-    vendors = res.scalars().all()
+@router.post("/companies/{company_ref_id}/limits")
+async def update_company_limits(
+    company_ref_id: int,
+    req: UpdateCompanyLimitsRequest,
+    ctx: CompanyContext = Depends(get_company_context),
+    db: AsyncSession = Depends(get_db)
+):
+    """Updates company-level PayIn limits (min_amount, max_amount, daily_amt_limit, daily_txn_limit, payin_enabled)."""
+    ctx.validate_access(company_ref_id)
+    stmt = select(PayinCompanyCfgModel).where(PayinCompanyCfgModel.company_ref_id == company_ref_id)
+    cfg = (await db.execute(stmt)).scalars().first()
+    if not cfg:
+        cfg = PayinCompanyCfgModel(
+            company_ref_id=company_ref_id,
+            payin_enabled=True if req.payin_enabled is None else req.payin_enabled,
+            min_amount=10.0 if req.min_amount is None else req.min_amount,
+            max_amount=500000.0 if req.max_amount is None else req.max_amount,
+            daily_txn_limit=500 if req.daily_txn_limit is None else req.daily_txn_limit,
+            daily_amt_limit=2000000.0 if req.daily_amt_limit is None else req.daily_amt_limit,
+            customer_payable_policy="WITH_MDR",
+            updated_by=ctx.user_email
+        )
+        db.add(cfg)
+    else:
+        if req.payin_enabled is not None:
+            cfg.payin_enabled = req.payin_enabled
+        if req.min_amount is not None:
+            cfg.min_amount = req.min_amount
+        if req.max_amount is not None:
+            cfg.max_amount = req.max_amount
+        if req.daily_txn_limit is not None:
+            cfg.daily_txn_limit = req.daily_txn_limit
+        if req.daily_amt_limit is not None:
+            cfg.daily_amt_limit = req.daily_amt_limit
+        cfg.updated_by = ctx.user_email
+        cfg.updated_at = datetime.now(timezone.utc)
+
+    await db.commit()
     return {
         "success": True,
-        "vendors": [
-            {
-                "payin_vendor_ref_id": v.payin_vendor_ref_id,
-                "vendor_code": v.vendor_code,
-                "vendor_name": v.vendor_name,
-                "provider_name": v.provider_name,
-                "provider_type": v.provider_type,
-                "api_base_url": v.api_base_url,
-                "vendor_status": v.vendor_status,
-                "timeout_sec": v.timeout_sec
-            } for v in vendors
-        ]
+        "company_ref_id": company_ref_id,
+        "min_amount": float(cfg.min_amount),
+        "max_amount": float(cfg.max_amount),
+        "daily_txn_limit": cfg.daily_txn_limit,
+        "daily_amt_limit": float(cfg.daily_amt_limit),
+        "payin_enabled": cfg.payin_enabled
+    }
+
+
+# ── ADMIN ACCESS GUARD ──
+
+def require_admin_guard(
+    payload: dict = Depends(get_current_token_payload),
+    current_user: AdminUserModel = Depends(get_current_user)
+) -> AdminUserModel:
+    token_roles = [str(r).upper() for r in (payload.get("roles") or [])]
+    user_type = str(getattr(current_user, "user_type", "") or "").upper()
+    admin_roles = {"SUPER_ADMIN", "PLATFORM_ADMIN", "OPERATIONS_ADMIN", "ROOT_ADMIN", "ADMIN", "COMPANY_ADMIN"}
+    
+    is_admin = bool(
+        any(r in admin_roles for r in token_roles)
+        or user_type in admin_roles
+    )
+    if not is_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: Administrative privileges required to manage payment settings."
+        )
+    return current_user
+
+
+# ── PAYMENT VENDOR MANAGEMENT DTOs ──
+
+class CreatePayinVendorRequest(BaseModel):
+    vendor_code: str = Field(..., min_length=2, max_length=50, description="Unique vendor identifier, e.g. PHONEPE")
+    vendor_name: str = Field(..., min_length=2, max_length=150, description="Full descriptive vendor name")
+    provider_name: str = Field(..., min_length=2, max_length=100, description="Provider entity name")
+    provider_type: str = Field("PAYMENT_GATEWAY", min_length=2, max_length=50, description="PAYMENT_GATEWAY, BANK, AGGREGATOR")
+    api_base_url: str = Field(..., min_length=5, max_length=255, description="Provider API base endpoint URL")
+    auth_type: str = Field("API_KEY", min_length=2, max_length=50, description="API_KEY, BEARER, BASIC, HMAC")
+    cred_ref: str = Field(..., min_length=2, max_length=255, description="Vault or environment credential key reference")
+    callback_url: Optional[str] = Field(None, max_length=255, description="Webhook/Callback URL")
+    timeout_sec: int = Field(30, ge=1, le=300, description="Timeout in seconds")
+    retry_policy: str = Field("EXPONENTIAL_BACKOFF", min_length=2, max_length=100)
+    vendor_status: str = Field("ACTIVE", description="Initial status: ACTIVE or INACTIVE")
+
+
+class UpdatePayinVendorRequest(BaseModel):
+    vendor_code: Optional[str] = Field(None, min_length=2, max_length=50)
+    vendor_name: Optional[str] = Field(None, min_length=2, max_length=150)
+    provider_name: Optional[str] = Field(None, min_length=2, max_length=100)
+    provider_type: Optional[str] = Field(None, min_length=2, max_length=50)
+    api_base_url: Optional[str] = Field(None, min_length=5, max_length=255)
+    auth_type: Optional[str] = Field(None, min_length=2, max_length=50)
+    cred_ref: Optional[str] = Field(None, min_length=2, max_length=255)
+    callback_url: Optional[str] = Field(None, max_length=255)
+    timeout_sec: Optional[int] = Field(None, ge=1, le=300)
+    retry_policy: Optional[str] = Field(None, min_length=2, max_length=100)
+    vendor_status: Optional[str] = Field(None, description="ACTIVE or INACTIVE")
+
+
+class ToggleVendorStatusRequest(BaseModel):
+    vendor_status: Optional[str] = Field(None, description="Target status: ACTIVE or INACTIVE")
+
+
+# ── PAYMENT VENDOR MASTER ENDPOINTS ──
+
+@router.get("/vendors")
+async def list_vendors(
+    _admin: AdminUserModel = Depends(require_admin_guard),
+    db: AsyncSession = Depends(get_db)
+):
+    """Lists all configured payment vendors with runtime metadata and transaction counts."""
+    subq = select(
+        PayinTransactionModel.payin_vendor_ref_id,
+        func.count(PayinTransactionModel.payin_txn_ref_id).label("txn_count")
+    ).group_by(PayinTransactionModel.payin_vendor_ref_id).subquery()
+
+    stmt = select(
+        PayinVendorModel,
+        func.coalesce(subq.c.txn_count, 0).label("txn_count")
+    ).outerjoin(
+        subq,
+        PayinVendorModel.payin_vendor_ref_id == subq.c.payin_vendor_ref_id
+    ).order_by(
+        PayinVendorModel.payin_vendor_ref_id.asc()
+    )
+    res = await db.execute(stmt)
+    rows = res.all()
+
+    vendor_list = []
+    for v, txn_cnt in rows:
+        vendor_list.append({
+            "payin_vendor_ref_id": v.payin_vendor_ref_id,
+            "vendor_code": v.vendor_code,
+            "vendor_name": v.vendor_name,
+            "provider_name": v.provider_name,
+            "provider_type": v.provider_type,
+            "api_base_url": v.api_base_url,
+            "auth_type": v.auth_type,
+            "cred_ref": v.cred_ref,
+            "callback_url": v.callback_url,
+            "timeout_sec": v.timeout_sec,
+            "retry_policy": v.retry_policy,
+            "vendor_status": v.vendor_status,
+            "created_by": v.created_by,
+            "updated_by": v.updated_by,
+            "created_at": v.created_at.isoformat() if v.created_at else None,
+            "updated_at": v.updated_at.isoformat() if v.updated_at else None,
+            "txn_count": int(txn_cnt or 0)
+        })
+
+    return {
+        "success": True,
+        "vendors": vendor_list,
+        "data": vendor_list,
+        "total": len(vendor_list)
+    }
+
+
+@router.get("/vendors/{vendor_ref_id}")
+async def get_vendor_detail(
+    vendor_ref_id: int,
+    _admin: AdminUserModel = Depends(require_admin_guard),
+    db: AsyncSession = Depends(get_db)
+):
+    """Retrieves full details for a single payment vendor."""
+    stmt = select(PayinVendorModel).where(PayinVendorModel.payin_vendor_ref_id == vendor_ref_id)
+    vendor = (await db.execute(stmt)).scalars().first()
+    if not vendor:
+        raise HTTPException(status_code=404, detail=f"Payment vendor Ref #{vendor_ref_id} not found.")
+
+    txn_count = (await db.execute(
+        select(func.count(PayinTransactionModel.payin_txn_ref_id)).where(
+            PayinTransactionModel.payin_vendor_ref_id == vendor_ref_id
+        )
+    )).scalar() or 0
+
+    return {
+        "success": True,
+        "vendor": {
+            "payin_vendor_ref_id": vendor.payin_vendor_ref_id,
+            "vendor_code": vendor.vendor_code,
+            "vendor_name": vendor.vendor_name,
+            "provider_name": vendor.provider_name,
+            "provider_type": vendor.provider_type,
+            "api_base_url": vendor.api_base_url,
+            "auth_type": vendor.auth_type,
+            "cred_ref": vendor.cred_ref,
+            "callback_url": vendor.callback_url,
+            "timeout_sec": vendor.timeout_sec,
+            "retry_policy": vendor.retry_policy,
+            "vendor_status": vendor.vendor_status,
+            "created_by": vendor.created_by,
+            "updated_by": vendor.updated_by,
+            "created_at": vendor.created_at.isoformat() if vendor.created_at else None,
+            "updated_at": vendor.updated_at.isoformat() if vendor.updated_at else None,
+            "txn_count": int(txn_count)
+        }
+    }
+
+
+@router.post("/vendors", status_code=status.HTTP_201_CREATED)
+async def create_vendor(
+    req: CreatePayinVendorRequest,
+    _admin: AdminUserModel = Depends(require_admin_guard),
+    ctx: CompanyContext = Depends(get_company_context),
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Creates a new Payment Vendor in payin_vendors, prevents duplicate codes,
+    and maps default company gateway configs with full audit logging.
+    """
+    code_clean = req.vendor_code.strip().upper()
+    if not code_clean:
+        raise HTTPException(status_code=400, detail="Vendor code cannot be empty.")
+
+    # Check duplicate vendor code
+    dup_stmt = select(PayinVendorModel).where(func.upper(PayinVendorModel.vendor_code) == code_clean)
+    dup = (await db.execute(dup_stmt)).scalars().first()
+    if dup:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Vendor code '{code_clean}' already exists (#{dup.payin_vendor_ref_id} - {dup.vendor_name})."
+        )
+
+    status_clean = (req.vendor_status or "ACTIVE").strip().upper()
+    if status_clean not in ("ACTIVE", "INACTIVE"):
+        raise HTTPException(status_code=400, detail="Invalid vendor status. Must be ACTIVE or INACTIVE.")
+
+    new_vendor = PayinVendorModel(
+        vendor_code=code_clean,
+        vendor_name=req.vendor_name.strip(),
+        provider_name=req.provider_name.strip(),
+        provider_type=req.provider_type.strip().upper(),
+        api_base_url=req.api_base_url.strip(),
+        auth_type=req.auth_type.strip().upper(),
+        cred_ref=req.cred_ref.strip(),
+        callback_url=req.callback_url.strip() if req.callback_url else None,
+        timeout_sec=req.timeout_sec or 30,
+        retry_policy=req.retry_policy.strip(),
+        vendor_status=status_clean,
+        created_by=ctx.user_email,
+        updated_by=ctx.user_email
+    )
+    db.add(new_vendor)
+    await db.flush()
+
+    # Map to active companies in payin_company_vendors
+    comp_stmt = select(CompanyModel.company_ref_id).where(CompanyModel.status == "ACTIVE")
+    active_companies = (await db.execute(comp_stmt)).scalars().all()
+    if not active_companies:
+        active_companies = [1, 2]
+
+    for c_id in active_companies:
+        existing_cvs = (await db.execute(
+            select(PayinCompanyVendorModel).where(PayinCompanyVendorModel.company_ref_id == c_id)
+        )).scalars().all()
+        next_order = len(existing_cvs) + 1
+        gw_code = f"G-{next_order}"
+
+        cv_mapping = PayinCompanyVendorModel(
+            company_ref_id=c_id,
+            payin_vendor_ref_id=new_vendor.payin_vendor_ref_id,
+            gateway_code=gw_code,
+            retailer_display_name=f"Gateway {gw_code}",
+            description=f"Payment processing via {new_vendor.vendor_name}.",
+            display_order=next_order,
+            status=status_clean,
+            is_enabled=(status_clean == "ACTIVE"),
+            vendor_priority=next_order,
+            is_default=False,
+            updated_by=ctx.user_email
+        )
+        db.add(cv_mapping)
+
+    # Record Audit Log
+    db.add(PayinAuditLogModel(
+        company_ref_id=ctx.company_ref_id or 1,
+        actor_ref_id=getattr(ctx.user, "admin_user_ref_id", None) or getattr(ctx.user, "id", None),
+        action_type="CREATE_PAYIN_VENDOR",
+        entity_type="payin_vendors",
+        entity_ref_id=new_vendor.payin_vendor_ref_id,
+        old_value=None,
+        new_value={
+            "vendor_code": new_vendor.vendor_code,
+            "vendor_name": new_vendor.vendor_name,
+            "provider_name": new_vendor.provider_name,
+            "provider_type": new_vendor.provider_type,
+            "api_base_url": new_vendor.api_base_url,
+            "vendor_status": new_vendor.vendor_status
+        },
+        created_at=datetime.now(timezone.utc)
+    ))
+    await db.commit()
+
+    return {
+        "success": True,
+        "message": f"Payment vendor '{new_vendor.vendor_name}' ({new_vendor.vendor_code}) created successfully.",
+        "vendor": {
+            "payin_vendor_ref_id": new_vendor.payin_vendor_ref_id,
+            "vendor_code": new_vendor.vendor_code,
+            "vendor_name": new_vendor.vendor_name,
+            "provider_name": new_vendor.provider_name,
+            "provider_type": new_vendor.provider_type,
+            "api_base_url": new_vendor.api_base_url,
+            "auth_type": new_vendor.auth_type,
+            "cred_ref": new_vendor.cred_ref,
+            "callback_url": new_vendor.callback_url,
+            "timeout_sec": new_vendor.timeout_sec,
+            "retry_policy": new_vendor.retry_policy,
+            "vendor_status": new_vendor.vendor_status,
+            "created_by": new_vendor.created_by,
+            "updated_by": new_vendor.updated_by,
+            "created_at": new_vendor.created_at.isoformat() if new_vendor.created_at else None,
+            "updated_at": new_vendor.updated_at.isoformat() if new_vendor.updated_at else None,
+            "txn_count": 0
+        }
+    }
+
+
+@router.put("/vendors/{vendor_ref_id}")
+@router.post("/vendors/{vendor_ref_id}")
+async def update_vendor(
+    vendor_ref_id: int,
+    req: UpdatePayinVendorRequest,
+    _admin: AdminUserModel = Depends(require_admin_guard),
+    ctx: CompanyContext = Depends(get_company_context),
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Updates an existing vendor's configuration.
+    Preserves relational integrity by locking vendor_code if transactions exist.
+    Cascades status changes to company-level mappings.
+    """
+    stmt = select(PayinVendorModel).where(PayinVendorModel.payin_vendor_ref_id == vendor_ref_id)
+    vendor = (await db.execute(stmt)).scalars().first()
+    if not vendor:
+        raise HTTPException(status_code=404, detail=f"Payment vendor Ref #{vendor_ref_id} not found.")
+
+    old_val = {
+        "vendor_code": vendor.vendor_code,
+        "vendor_name": vendor.vendor_name,
+        "provider_name": vendor.provider_name,
+        "provider_type": vendor.provider_type,
+        "api_base_url": vendor.api_base_url,
+        "auth_type": vendor.auth_type,
+        "cred_ref": vendor.cred_ref,
+        "callback_url": vendor.callback_url,
+        "timeout_sec": vendor.timeout_sec,
+        "retry_policy": vendor.retry_policy,
+        "vendor_status": vendor.vendor_status
+    }
+
+    # Validate vendor_code modification
+    if req.vendor_code is not None and req.vendor_code.strip():
+        new_code = req.vendor_code.strip().upper()
+        if new_code != vendor.vendor_code:
+            txn_count = (await db.execute(
+                select(func.count(PayinTransactionModel.payin_txn_ref_id)).where(
+                    PayinTransactionModel.payin_vendor_ref_id == vendor_ref_id
+                )
+            )).scalar() or 0
+            if txn_count > 0:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Vendor code cannot be modified because {txn_count} transaction(s) are associated with this vendor. Primary identifier modification is prohibited to maintain relational and financial integrity."
+                )
+            dup = (await db.execute(
+                select(PayinVendorModel).where(
+                    func.upper(PayinVendorModel.vendor_code) == new_code,
+                    PayinVendorModel.payin_vendor_ref_id != vendor_ref_id
+                )
+            )).scalars().first()
+            if dup:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Vendor code '{new_code}' is already assigned to vendor #{dup.payin_vendor_ref_id} ({dup.vendor_name})."
+                )
+            vendor.vendor_code = new_code
+
+    if req.vendor_name is not None and req.vendor_name.strip():
+        vendor.vendor_name = req.vendor_name.strip()
+    if req.provider_name is not None and req.provider_name.strip():
+        vendor.provider_name = req.provider_name.strip()
+    if req.provider_type is not None and req.provider_type.strip():
+        vendor.provider_type = req.provider_type.strip().upper()
+    if req.api_base_url is not None and req.api_base_url.strip():
+        vendor.api_base_url = req.api_base_url.strip()
+    if req.auth_type is not None and req.auth_type.strip():
+        vendor.auth_type = req.auth_type.strip().upper()
+    if req.cred_ref is not None and req.cred_ref.strip():
+        vendor.cred_ref = req.cred_ref.strip()
+    if req.callback_url is not None:
+        vendor.callback_url = req.callback_url.strip() if req.callback_url.strip() else None
+    if req.timeout_sec is not None:
+        vendor.timeout_sec = req.timeout_sec
+    if req.retry_policy is not None and req.retry_policy.strip():
+        vendor.retry_policy = req.retry_policy.strip()
+
+    if req.vendor_status is not None and req.vendor_status.strip():
+        target_status = req.vendor_status.strip().upper()
+        if target_status not in ("ACTIVE", "INACTIVE"):
+            raise HTTPException(status_code=400, detail="Invalid status. Must be ACTIVE or INACTIVE.")
+        if target_status != vendor.vendor_status:
+            vendor.vendor_status = target_status
+            is_en = (target_status == "ACTIVE")
+            await db.execute(
+                update(PayinCompanyVendorModel).where(
+                    PayinCompanyVendorModel.payin_vendor_ref_id == vendor_ref_id
+                ).values(
+                    status=target_status,
+                    is_enabled=is_en,
+                    updated_by=ctx.user_email,
+                    updated_at=func.now()
+                )
+            )
+
+    vendor.updated_by = ctx.user_email
+    vendor.updated_at = datetime.now(timezone.utc)
+
+    new_val = {
+        "vendor_code": vendor.vendor_code,
+        "vendor_name": vendor.vendor_name,
+        "provider_name": vendor.provider_name,
+        "provider_type": vendor.provider_type,
+        "api_base_url": vendor.api_base_url,
+        "auth_type": vendor.auth_type,
+        "cred_ref": vendor.cred_ref,
+        "callback_url": vendor.callback_url,
+        "timeout_sec": vendor.timeout_sec,
+        "retry_policy": vendor.retry_policy,
+        "vendor_status": vendor.vendor_status
+    }
+
+    db.add(PayinAuditLogModel(
+        company_ref_id=ctx.company_ref_id or 1,
+        actor_ref_id=getattr(ctx.user, "admin_user_ref_id", None) or getattr(ctx.user, "id", None),
+        action_type="UPDATE_PAYIN_VENDOR",
+        entity_type="payin_vendors",
+        entity_ref_id=vendor_ref_id,
+        old_value=old_val,
+        new_value=new_val,
+        created_at=datetime.now(timezone.utc)
+    ))
+    await db.commit()
+
+    return {
+        "success": True,
+        "message": f"Payment vendor '{vendor.vendor_name}' ({vendor.vendor_code}) updated successfully.",
+        "vendor": {
+            "payin_vendor_ref_id": vendor.payin_vendor_ref_id,
+            "vendor_code": vendor.vendor_code,
+            "vendor_name": vendor.vendor_name,
+            "provider_name": vendor.provider_name,
+            "provider_type": vendor.provider_type,
+            "api_base_url": vendor.api_base_url,
+            "auth_type": vendor.auth_type,
+            "cred_ref": vendor.cred_ref,
+            "callback_url": vendor.callback_url,
+            "timeout_sec": vendor.timeout_sec,
+            "retry_policy": vendor.retry_policy,
+            "vendor_status": vendor.vendor_status,
+            "created_by": vendor.created_by,
+            "updated_by": vendor.updated_by,
+            "created_at": vendor.created_at.isoformat() if vendor.created_at else None,
+            "updated_at": vendor.updated_at.isoformat() if vendor.updated_at else None
+        }
+    }
+
+
+@router.post("/vendors/{vendor_ref_id}/toggle-status")
+async def toggle_vendor_status(
+    vendor_ref_id: int,
+    req: Optional[ToggleVendorStatusRequest] = None,
+    _admin: AdminUserModel = Depends(require_admin_guard),
+    ctx: CompanyContext = Depends(get_company_context),
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Explicitly activates or deactivates a payment vendor.
+    Deactivation immediately blocks retailer checkout and fails closed on new collections.
+    Cascades status update to all company vendor mappings.
+    Historical transactions, logs, and settlements remain fully preserved.
+    """
+    stmt = select(PayinVendorModel).where(PayinVendorModel.payin_vendor_ref_id == vendor_ref_id)
+    vendor = (await db.execute(stmt)).scalars().first()
+    if not vendor:
+        raise HTTPException(status_code=404, detail=f"Payment vendor Ref #{vendor_ref_id} not found.")
+
+    old_status = vendor.vendor_status
+    if req and req.vendor_status:
+        target_status = req.vendor_status.strip().upper()
+    else:
+        target_status = "INACTIVE" if old_status == "ACTIVE" else "ACTIVE"
+
+    if target_status not in ("ACTIVE", "INACTIVE"):
+        raise HTTPException(status_code=400, detail="Invalid status. Must be ACTIVE or INACTIVE.")
+
+    vendor.vendor_status = target_status
+    vendor.updated_by = ctx.user_email
+    vendor.updated_at = datetime.now(timezone.utc)
+
+    # Cascade to payin_company_vendors
+    is_en = (target_status == "ACTIVE")
+    await db.execute(
+        update(PayinCompanyVendorModel).where(
+            PayinCompanyVendorModel.payin_vendor_ref_id == vendor_ref_id
+        ).values(
+            status=target_status,
+            is_enabled=is_en,
+            updated_by=ctx.user_email,
+            updated_at=func.now()
+        )
+    )
+
+    action_label = "DEACTIVATE_PAYIN_VENDOR" if target_status == "INACTIVE" else "ACTIVATE_PAYIN_VENDOR"
+    user_msg = (
+        f"Vendor '{vendor.vendor_name}' ({vendor.vendor_code}) deactivated successfully. Retailer checkout and new PayIn collections are now blocked for this vendor."
+        if target_status == "INACTIVE" else
+        f"Vendor '{vendor.vendor_name}' ({vendor.vendor_code}) activated successfully. Vendor is now available for retailer checkout."
+    )
+
+    db.add(PayinAuditLogModel(
+        company_ref_id=ctx.company_ref_id or 1,
+        actor_ref_id=getattr(ctx.user, "admin_user_ref_id", None) or getattr(ctx.user, "id", None),
+        action_type=action_label,
+        entity_type="payin_vendors",
+        entity_ref_id=vendor_ref_id,
+        old_value={"vendor_status": old_status},
+        new_value={"vendor_status": target_status},
+        created_at=datetime.now(timezone.utc)
+    ))
+    await db.commit()
+
+    return {
+        "success": True,
+        "vendor_status": target_status,
+        "message": user_msg,
+        "vendor": {
+            "payin_vendor_ref_id": vendor.payin_vendor_ref_id,
+            "vendor_code": vendor.vendor_code,
+            "vendor_name": vendor.vendor_name,
+            "vendor_status": vendor.vendor_status,
+            "updated_by": vendor.updated_by,
+            "updated_at": vendor.updated_at.isoformat() if vendor.updated_at else None
+        }
     }
 
 
@@ -425,28 +1025,10 @@ async def list_company_vendors(
 
 # ── PAYMENT GATEWAY DYNAMIC MANAGEMENT ──
 
-def require_admin_guard(
-    payload: dict = Depends(get_current_token_payload),
-    current_user: AdminUserModel = Depends(get_current_user)
-) -> AdminUserModel:
-    token_roles = [str(r).upper() for r in (payload.get("roles") or [])]
-    user_type = str(getattr(current_user, "user_type", "") or "").upper()
-    admin_roles = {"SUPER_ADMIN", "PLATFORM_ADMIN", "OPERATIONS_ADMIN", "ROOT_ADMIN", "ADMIN", "COMPANY_ADMIN"}
-    
-    is_admin = bool(
-        any(r in admin_roles for r in token_roles)
-        or user_type in admin_roles
-    )
-    if not is_admin:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Forbidden: Administrative privileges required to manage payment gateways."
-        )
-    return current_user
-
 
 @router.get("/gateways")
 async def list_payment_gateways(
+    request: Request,
     company_ref_id: Optional[int] = Query(None, description="Optional company ID override for Super Admin"),
     _admin: AdminUserModel = Depends(require_admin_guard),
     ctx: CompanyContext = Depends(get_company_context),
@@ -456,13 +1038,16 @@ async def list_payment_gateways(
     Lists Payment Gateway configurations for Admin management.
     Includes Reference ID, Internal Provider Name, Retailer Display Name,
     Description, Display Order, Status, and Enabled switch state.
-    Strictly enforces company tenant isolation for Company Admins.
+    Strictly enforces company tenant isolation for Company Admins and active tenant domain.
     """
+    domain_comp_ref = resolve_request_company_ref(request)
     effective_company_ref_id = ctx.company_ref_id
-    if ctx.is_super_admin and company_ref_id is not None:
-        effective_company_ref_id = company_ref_id
+    if ctx.is_super_admin:
+        effective_company_ref_id = company_ref_id or domain_comp_ref
+    if not effective_company_ref_id:
+        raise HTTPException(status_code=400, detail="Company reference ID could not be resolved.")
 
-    # Resolve company name
+    # Resolve company name strictly from public.company
     c_stmt = text("SELECT company_name FROM public.company WHERE company_ref_id = :cid")
     c_res = await db.execute(c_stmt, {"cid": effective_company_ref_id})
     c_row = c_res.fetchone()
@@ -484,6 +1069,8 @@ async def list_payment_gateways(
             cv.status,
             cv.is_enabled,
             cv.is_default,
+            COALESCE(cv.min_amount, 10.00) AS min_amount,
+            COALESCE(cv.max_amount, 500000.00) AS max_amount,
             cv.updated_by,
             cv.updated_at
         FROM public.payin_company_vendors cv
@@ -495,10 +1082,12 @@ async def list_payment_gateways(
     res = await db.execute(stmt, {"cid": effective_company_ref_id})
     rows = []
     for r in res.mappings().all():
+        r_cname = r["company_name"]
+
         rows.append({
             "payin_company_vendor_ref_id": r["payin_company_vendor_ref_id"],
             "company_ref_id": r["company_ref_id"],
-            "company_name": r["company_name"],
+            "company_name": r_cname,
             "payin_vendor_ref_id": r["payin_vendor_ref_id"],
             "vendor_code": r["vendor_code"],
             "internal_provider_name": r["vendor_name"] or r["provider_name"],
@@ -509,6 +1098,8 @@ async def list_payment_gateways(
             "status": r["status"],
             "is_enabled": r["is_enabled"],
             "is_default": r["is_default"],
+            "min_amount": float(r["min_amount"]) if r.get("min_amount") is not None else 10.0,
+            "max_amount": float(r["max_amount"]) if r.get("max_amount") is not None else 500000.0,
             "updated_by": r["updated_by"],
             "updated_at": r["updated_at"].isoformat() if r["updated_at"] else None
         })
@@ -582,6 +1173,10 @@ async def update_payment_gateway(
             cv.status = "INACTIVE"
         elif cv.is_enabled and cv.status == "INACTIVE":
             cv.status = "ACTIVE"
+    if req.min_amount is not None:
+        cv.min_amount = req.min_amount
+    if req.max_amount is not None:
+        cv.max_amount = req.max_amount
 
     cv.updated_by = ctx.user_email
     cv.updated_at = datetime.now(timezone.utc)
@@ -622,6 +1217,8 @@ async def update_payment_gateway(
             "display_order": cv.display_order,
             "status": cv.status,
             "is_enabled": cv.is_enabled,
+            "min_amount": float(cv.min_amount) if cv.min_amount is not None else 10.0,
+            "max_amount": float(cv.max_amount) if cv.max_amount is not None else 500000.0,
             "updated_by": cv.updated_by,
             "updated_at": cv.updated_at.isoformat() if cv.updated_at else None
         }
@@ -746,6 +1343,8 @@ async def create_payment_gateway(
         status=req.status.strip().upper() if req.status else "ACTIVE",
         is_enabled=req.is_enabled if req.is_enabled is not None else True,
         is_default=False,
+        min_amount=req.min_amount if req.min_amount is not None else 10.0,
+        max_amount=req.max_amount if req.max_amount is not None else 500000.0,
         vendor_priority=req.display_order or 1,
         updated_by=ctx.user_email
     )
@@ -782,7 +1381,9 @@ async def create_payment_gateway(
             "description": new_cv.description,
             "display_order": new_cv.display_order,
             "status": new_cv.status,
-            "is_enabled": new_cv.is_enabled
+            "is_enabled": new_cv.is_enabled,
+            "min_amount": float(new_cv.min_amount) if new_cv.min_amount is not None else 10.0,
+            "max_amount": float(new_cv.max_amount) if new_cv.max_amount is not None else 500000.0
         }
     }
 
@@ -1086,8 +1687,9 @@ async def get_company_card_mdr(
     v_name = gw_info["vendor_name"] if gw_info else "Provider"
     v_code = gw_info["vendor_code"] if gw_info else "PROVIDER"
 
-    # 5 standard schemes definition
+    # Standard schemes definition (Cards + UPI)
     standard_schemes = [
+        {"id": "upi", "name": "UPI", "category": "Unified Payments Interface", "card_network": "UPI", "brand_color": "#059669", "icon_text": "UPI"},
         {"id": "visa", "name": "Visa", "category": "Consumer Debit / Credit", "card_network": "VISA", "brand_color": "#1A1F71", "icon_text": "VISA"},
         {"id": "mastercard", "name": "MasterCard", "category": "Consumer Debit / Credit", "card_network": "MASTERCARD", "brand_color": "#EB001B", "icon_text": "MC"},
         {"id": "rupay", "name": "RuPay", "category": "Domestic NPCI Network", "card_network": "RUPAY", "brand_color": "#097939", "icon_text": "RUPAY"},
@@ -1204,11 +1806,11 @@ async def update_company_card_mdr(
         )
 
     net = req.card_network.strip().upper()
-    valid_networks = {"VISA", "MASTERCARD", "RUPAY", "AMEX", "CORP"}
+    valid_networks = {"VISA", "MASTERCARD", "RUPAY", "AMEX", "CORP", "UPI"}
     if net not in valid_networks:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid card network '{req.card_network}'. Supported networks: {', '.join(sorted(valid_networks))}."
+            detail=f"Invalid payment method / card network '{req.card_network}'. Supported: {', '.join(sorted(valid_networks))}."
         )
 
     if req.mdr_percent < 0 or req.mdr_percent > 50.0:
@@ -1217,9 +1819,14 @@ async def update_company_card_mdr(
             detail=f"Invalid MDR percentage {req.mdr_percent}. Must be between 0.00% and 50.00%."
         )
 
-    ct_stmt = text("SELECT payin_card_type_ref_id FROM public.payin_card_types WHERE card_network = :net LIMIT 1;")
-    ct_res = await db.execute(ct_stmt, {"net": net})
-    card_type_ref_id = ct_res.scalar()
+    card_type_ref_id = None
+    payment_mode_ref_id = None
+    if net == "UPI":
+        payment_mode_ref_id = 1
+    else:
+        ct_stmt = text("SELECT payin_card_type_ref_id FROM public.payin_card_types WHERE card_network = :net LIMIT 1;")
+        ct_res = await db.execute(ct_stmt, {"net": net})
+        card_type_ref_id = ct_res.scalar()
 
     now_utc = datetime.now(timezone.utc)
     user_email = ctx.user_email or "ADMIN"
@@ -1264,11 +1871,11 @@ async def update_company_card_mdr(
         old_val = None
         ins_stmt = text("""
             INSERT INTO public.payin_mdr_cfg (
-                company_ref_id, payin_vendor_ref_id, payin_card_type_ref_id, card_network,
+                company_ref_id, payin_vendor_ref_id, payin_payment_mode_ref_id, payin_card_type_ref_id, card_network,
                 mdr_pct, mdr_fixed, tax_pct, min_mdr, max_mdr, mdr_treatment,
                 priority, is_enabled, effective_from, created_by, updated_by, created_at, updated_at
             ) VALUES (
-                :cid, :vid, :ctid, :net,
+                :cid, :vid, :pmid, :ctid, :net,
                 :pct, 0.0, 0.18, 0.0, 5000.0, :treat,
                 100, :en, :now, :uby, :uby, :now, :now
             ) RETURNING payin_mdr_cfg_ref_id;
@@ -1276,6 +1883,7 @@ async def update_company_card_mdr(
         ins_res = await db.execute(ins_stmt, {
             "cid": target_comp,
             "vid": vendor_ref_id,
+            "pmid": payment_mode_ref_id,
             "ctid": card_type_ref_id,
             "net": net,
             "pct": new_pct_decimal,
@@ -1395,9 +2003,14 @@ async def batch_update_company_card_mdr(
                 detail=f"Invalid MDR percentage {item.mdr_percent} for {net}."
             )
 
-        ct_stmt = text("SELECT payin_card_type_ref_id FROM public.payin_card_types WHERE card_network = :net LIMIT 1;")
-        ct_res = await db.execute(ct_stmt, {"net": net})
-        card_type_ref_id = ct_res.scalar()
+        card_type_ref_id = None
+        payment_mode_ref_id = None
+        if net == "UPI":
+            payment_mode_ref_id = 1
+        else:
+            ct_stmt = text("SELECT payin_card_type_ref_id FROM public.payin_card_types WHERE card_network = :net LIMIT 1;")
+            ct_res = await db.execute(ct_stmt, {"net": net})
+            card_type_ref_id = ct_res.scalar()
 
         find_stmt = text("""
             SELECT payin_mdr_cfg_ref_id, mdr_pct, is_enabled
@@ -1439,11 +2052,11 @@ async def batch_update_company_card_mdr(
             old_val = None
             ins_stmt = text("""
                 INSERT INTO public.payin_mdr_cfg (
-                    company_ref_id, payin_vendor_ref_id, payin_card_type_ref_id, card_network,
+                    company_ref_id, payin_vendor_ref_id, payin_payment_mode_ref_id, payin_card_type_ref_id, card_network,
                     mdr_pct, mdr_fixed, tax_pct, min_mdr, max_mdr, mdr_treatment,
                     priority, is_enabled, effective_from, created_by, updated_by, created_at, updated_at
                 ) VALUES (
-                    :cid, :vid, :ctid, :net,
+                    :cid, :vid, :pmid, :ctid, :net,
                     :pct, 0.0, 0.18, 0.0, 5000.0, :treat,
                     100, :en, :now, :uby, :uby, :now, :now
                 ) RETURNING payin_mdr_cfg_ref_id;
@@ -1451,6 +2064,7 @@ async def batch_update_company_card_mdr(
             ins_res = await db.execute(ins_stmt, {
                 "cid": target_comp,
                 "vid": vendor_ref_id,
+                "pmid": payment_mode_ref_id,
                 "ctid": card_type_ref_id,
                 "net": net,
                 "pct": new_pct_decimal,
@@ -1546,6 +2160,11 @@ async def list_transactions(
             t.tid,
             t.company_ref_id,
             c.company_name,
+            t.user_type_ref_id,
+            t.user_ref_id,
+            ut.user_type_name,
+            ut.user_type_code,
+            t.retailer_ref_id,
             v.vendor_name,
             t.merchant_ref_id,
             t.provider_ref_id,
@@ -1565,6 +2184,7 @@ async def list_transactions(
             t.created_at
         FROM public.payin_transactions t
         JOIN public.company c ON t.company_ref_id = c.company_ref_id
+        LEFT JOIN public.user_type ut ON t.user_type_ref_id = ut.user_type_ref_id
         JOIN public.payin_vendors v ON t.payin_vendor_ref_id = v.payin_vendor_ref_id
         LEFT JOIN public.payin_service_types s ON t.svc_type_ref_id = s.payin_service_type_ref_id
         LEFT JOIN public.payin_payment_modes p ON t.pay_mode_ref_id = p.payin_payment_mode_ref_id

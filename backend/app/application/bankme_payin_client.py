@@ -77,14 +77,24 @@ async def record_payin_api_audit_log(
     vendor_status: Optional[str] = None,
     error_code: Optional[str] = None,
     error_message: Optional[str] = None,
-    environment: str = "sandbox"
+    environment: str = "sandbox",
+    user_type_ref_id: Optional[int] = None,
+    user_ref_id: Optional[int] = None
 ) -> None:
     """Safely persist vendor API transaction audit log into public.payin_api_logs."""
     try:
+        from app.application.user_type_service import UserTypeService
         async with AsyncSessionLocal() as session:
+            eff_user_ref = user_ref_id if user_ref_id is not None else retailer_ref_id
+            eff_user_type_ref = user_type_ref_id
+            if eff_user_type_ref is None and eff_user_ref is not None:
+                eff_user_type_ref = await UserTypeService.get_user_type_ref_id(session, "RETAILER")
+
             log_entry = PayinApiLogModel(
                 tid=tid,
                 company_ref_id=company_ref_id,
+                user_type_ref_id=eff_user_type_ref,
+                user_ref_id=eff_user_ref,
                 retailer_ref_id=retailer_ref_id,
                 vendor_ref_id=vendor_ref_id or 1,
                 vendor_name=vendor_name,
@@ -114,20 +124,22 @@ class BankMePayInClient:
     """Official BankMe PayIn HTTP Client implementation."""
 
     @classmethod
-    def get_credentials(cls) -> Tuple[str, str, str, str]:
+    def get_credentials(cls, company_ref_id: Optional[int] = 2) -> Tuple[str, str, str, str]:
         """
         Resolves active BankMe API Key ID, Secret, Webhook Secret, and Base URL.
-        Conforms with https://bankme.co.in/developers.html
+        Strictly scoped to SMSPay (company_ref_id == 2).
         """
+        if company_ref_id is not None and int(company_ref_id) != 2:
+            raise ValueError(f"BankMe PayIn API is not authorized for company_ref_id={company_ref_id}")
         key_id = (
             getattr(settings, "SMSPAY_PAYIN_KEY", None)
             or getattr(settings, "BANKME_PAYIN_API_KEY_ID", None)
-            or "pk_8bcb535627250637"
+            or ""
         )
         secret = (
             getattr(settings, "SMSPAY_PAYIN_AUTHKEY", None)
             or getattr(settings, "BANKME_PAYIN_API_SECRET", None)
-            or getattr(settings, "BANKME_PAYIN_API_KEY", "sk_70c79e7ddb7b9f1adda195b0d9f9e6bd3e2343d7c99e9df7")
+            or getattr(settings, "BANKME_PAYIN_API_KEY", "")
         )
         webhook_secret = getattr(settings, "BANKME_PAYIN_WEBHOOK_SECRET", secret)
         base_url = (getattr(settings, "BANKME_PAYIN_BASE_URL", "https://api.bankme.co.in") or "https://api.bankme.co.in").rstrip("/")
@@ -148,7 +160,9 @@ class BankMePayInClient:
         note: Optional[str] = None,
         company_ref_id: int = 2,
         retailer_ref_id: Optional[int] = None,
-        vendor_ref_id: int = 1
+        vendor_ref_id: int = 1,
+        user_ref_id: Optional[int] = None,
+        user_type_ref_id: Optional[int] = None
     ) -> Dict[str, Any]:
         """
         Creates a PayIn order with BankMe API: POST /v1/payin/orders.
@@ -156,20 +170,38 @@ class BankMePayInClient:
         Returns BankMe orderId, hosted paymentUrl, and status.
         Audit logs every outbound request and inbound response to payin_api_logs.
         """
-        key_id, secret, _, base_url = cls.get_credentials()
+        key_id, secret, _, base_url = cls.get_credentials(company_ref_id=company_ref_id)
+        if not key_id or not secret:
+            return {
+                "success": False,
+                "status": "FAILED",
+                "message": "PayIn service is down: API credentials not configured.",
+                "error_code": "SERVICE_DOWN",
+                "raw_response": {"error": "Missing credentials"}
+            }
         endpoint = f"{base_url}/v1/payin/orders"
 
         # Sanitize Indian 10-digit mobile number per BankMe specification
         raw_digits = re.sub(r"\D", "", str(customer_mobile or ""))
         clean_mobile = raw_digits[-10:] if len(raw_digits) >= 10 else "9876543210"
 
-        # Resolve return URL dynamically using verified company domain
-        candidate = return_url or callback_url or getattr(settings, "BANKME_PAYIN_REDIRECT_BASE_URL", "")
-        # Avoid using webhook endpoints as browser return redirect URLs
-        if candidate and (candidate.endswith("/api/v1/payin/callback") or candidate.endswith("/api/v1/payin/webhook/bankme")):
-            candidate = None
-        base_domain = resolve_return_base_url(company_ref_id=company_ref_id, candidate_url=candidate)
-        valid_redirect_url = f"{base_domain}/retailer/payin/status?referenceId={tid}"
+        # Resolve dedicated receipt base domain and Bitly-style short URL so no plain-text parameters are exposed
+        from app.core.security import GlobalReceiptSecurity
+        from app.core.company_resolver import resolve_receipt_base_url
+
+        receipt_base = resolve_receipt_base_url(company_ref_id=company_ref_id)
+        if return_url and str(return_url).strip():
+            valid_redirect_url = str(return_url).strip()
+        else:
+            token_payload = {
+                "tid": tid,
+                "company_ref_id": company_ref_id,
+                "status": "PENDING",
+                "orderId": tid,
+                "ts": int(time.time())
+            }
+            encrypted_token = GlobalReceiptSecurity.encrypt_receipt_token(token_payload)
+            valid_redirect_url = f"{receipt_base}/r/{encrypted_token}"
 
         # Authoritative TID as BankMe referenceId (guarantees idempotency and unified status lookup)
         ref_id = tid
@@ -228,6 +260,8 @@ class BankMePayInClient:
                         tid=tid,
                         company_ref_id=company_ref_id,
                         retailer_ref_id=retailer_ref_id,
+                        user_ref_id=user_ref_id,
+                        user_type_ref_id=user_type_ref_id,
                         vendor_ref_id=vendor_ref_id,
                         vendor_name="BANKME",
                         api_type="CREATE_ORDER",
@@ -267,6 +301,8 @@ class BankMePayInClient:
                         tid=tid,
                         company_ref_id=company_ref_id,
                         retailer_ref_id=retailer_ref_id,
+                        user_ref_id=user_ref_id,
+                        user_type_ref_id=user_type_ref_id,
                         vendor_ref_id=vendor_ref_id,
                         vendor_name="BANKME",
                         api_type="CREATE_ORDER",
@@ -301,6 +337,8 @@ class BankMePayInClient:
                 tid=tid,
                 company_ref_id=company_ref_id,
                 retailer_ref_id=retailer_ref_id,
+                user_ref_id=user_ref_id,
+                user_type_ref_id=user_type_ref_id,
                 vendor_ref_id=vendor_ref_id,
                 vendor_name="BANKME",
                 api_type="CREATE_ORDER",
@@ -333,14 +371,24 @@ class BankMePayInClient:
         reference_id: Optional[str] = None,
         company_ref_id: int = 2,
         retailer_ref_id: Optional[int] = None,
-        vendor_ref_id: int = 1
+        vendor_ref_id: int = 1,
+        user_ref_id: Optional[int] = None,
+        user_type_ref_id: Optional[int] = None
     ) -> Dict[str, Any]:
         """
         Inquires payment status from BankMe API: GET /v1/payin/orders/{referenceId}.
         BankMe official status endpoint fetches by merchant referenceId (our TID).
         Audit logs the status check request/response to payin_api_logs.
         """
-        key_id, secret, _, base_url = cls.get_credentials()
+        key_id, secret, _, base_url = cls.get_credentials(company_ref_id=company_ref_id)
+        if not key_id or not secret:
+            return {
+                "success": False,
+                "status": "FAILED",
+                "message": "PayIn service is down: API credentials not configured.",
+                "error_code": "SERVICE_DOWN",
+                "raw_response": {"error": "Missing credentials"}
+            }
         lookup_ref = tid or reference_id
         endpoint = f"{base_url}/v1/payin/orders/{lookup_ref}"
 
@@ -386,6 +434,8 @@ class BankMePayInClient:
                         tid=tid,
                         company_ref_id=company_ref_id,
                         retailer_ref_id=retailer_ref_id,
+                        user_ref_id=user_ref_id,
+                        user_type_ref_id=user_type_ref_id,
                         vendor_ref_id=vendor_ref_id,
                         vendor_name="BANKME",
                         api_type="CHECK_STATUS",
@@ -425,6 +475,8 @@ class BankMePayInClient:
                         tid=tid,
                         company_ref_id=company_ref_id,
                         retailer_ref_id=retailer_ref_id,
+                        user_ref_id=user_ref_id,
+                        user_type_ref_id=user_type_ref_id,
                         vendor_ref_id=vendor_ref_id,
                         vendor_name="BANKME",
                         api_type="CHECK_STATUS",
@@ -451,6 +503,8 @@ class BankMePayInClient:
                 tid=tid,
                 company_ref_id=company_ref_id,
                 retailer_ref_id=retailer_ref_id,
+                user_ref_id=user_ref_id,
+                user_type_ref_id=user_type_ref_id,
                 vendor_ref_id=vendor_ref_id,
                 vendor_name="BANKME",
                 api_type="CHECK_STATUS",

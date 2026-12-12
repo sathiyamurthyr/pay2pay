@@ -1,0 +1,21 @@
+# Staged Post-Quantum TLS 1.3 Edge Proxy (OpenSSL 3.5+ / Nginx)
+# Mounts existing Let's Encrypt certs (read-only) and virtual host configs.
+# Rollback: docker compose -f docker-compose.pqc-edge.yml down && sudo systemctl start nginx
+
+name: sathus-pqc-tls-edge
+
+services:
+  pqc-edge-nginx:
+    image: nginx:1.27-alpine
+    container_name: sathus-pqc-edge-nginx
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+      - ./nginx-pqc-tls13.conf:/etc/nginx/conf.d/00-pqc-tls13.conf:ro
+      - /etc/nginx/sites-enabled:/etc/nginx/sites-enabled:ro
+    healthcheck:
+      test: ["CMD", "nginx", "-t"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

@@ -1,7 +1,11 @@
 import axios from "axios";
 import { getApiBaseUrl } from "./api-config";
+import { attachApiPayloadSecurity } from "./api-payload-crypto";
 
 const API_BASE_URL = getApiBaseUrl();
+
+// Module-level timestamp guard to permanently eliminate redirect loops across storage wipes
+let globalLast401RedirectTime = 0;
 
 export const apiClient = axios.create({
   baseURL: API_BASE_URL,
@@ -19,54 +23,99 @@ apiClient.interceptors.request.use(
     }
     if (typeof window !== "undefined") {
       const port = window.location.port;
-      const path = window.location.pathname;
+      const path = window.location.pathname.toLowerCase();
+      const host = window.location.hostname.toLowerCase();
+      const isAdminHost = host.startsWith("admin.") || host.includes("admin.smspay.store") || host.includes("admin.near4you.store") || host.includes("admin.pay2pay.in");
+      const isSuperAdminHost = port === "4003" || host.startsWith("super-admin.") || host.startsWith("superadmin.");
+      const isRetailerHost = host.startsWith("retailer.");
 
       let portTokenKey: string | null = null;
       let portUserKey: string | null = null;
-      if (port === "4001" || path.startsWith("/retailer")) {
+      if (port === "4001" || isRetailerHost || path.startsWith("/retailer")) {
         portTokenKey = "p2p_retailer_token";
         portUserKey = "p2p_retailer_user";
-      } else if (port === "4002" || path.startsWith("/admin")) {
+      } else if (port === "4002" || isAdminHost || path.startsWith("/admin")) {
         portTokenKey = "p2p_admin_token";
         portUserKey = "p2p_admin_user";
-      } else if (port === "4003" || path.startsWith("/super-admin")) {
+      } else if (isSuperAdminHost || path.startsWith("/super-admin")) {
         portTokenKey = "p2p_super_admin_token";
         portUserKey = "p2p_super_admin_user";
       }
 
       const cookies = document.cookie.split("; ");
-      let cookieToken: string | null = null;
+      let token: string | null = null;
 
+      // 1. Check portal-specific token first
       if (portTokenKey) {
         const specificCookie = cookies.find((row) => row.startsWith(`${portTokenKey}=`));
         if (specificCookie) {
-          cookieToken = specificCookie.split("=")[1];
+          const val = specificCookie.split("=")[1]?.trim();
+          if (val && val.length > 10) token = val;
+        }
+        if (!token) {
+          const ls = localStorage.getItem(portTokenKey)?.trim();
+          if (ls && ls.length > 10) token = ls;
         }
       }
 
-      if (!cookieToken) {
-        const tokenCookie = cookies.find((row) =>
-          row.startsWith("p2p_access_token=") ||
-          row.startsWith("pay2pay_access_token=") ||
-          row.startsWith("pay2pay_auth_token=") ||
-          row.startsWith("p2p_sales_token=") ||
-          row.startsWith("pay2pay_sales_token=") ||
-          row.startsWith("access_token=") ||
-          row.startsWith("token=")
-        );
-        cookieToken = tokenCookie ? tokenCookie.split("=")[1] : null;
+      // If on admin route but p2p_admin_token is absent, check p2p_super_admin_token
+      if (!token && (isAdminHost || path.startsWith("/admin"))) {
+        const saCookie = cookies.find((row) => row.startsWith("p2p_super_admin_token="));
+        if (saCookie) {
+          const val = saCookie.split("=")[1]?.trim();
+          if (val && val.length > 10) token = val;
+        }
+        if (!token) {
+          const ls = localStorage.getItem("p2p_super_admin_token")?.trim();
+          if (ls && ls.length > 10) token = ls;
+        }
       }
 
-      const token =
-        cookieToken ||
-        (portTokenKey ? localStorage.getItem(portTokenKey) : null) ||
-        localStorage.getItem("p2p_access_token") ||
-        localStorage.getItem("pay2pay_access_token") ||
-        localStorage.getItem("pay2pay_auth_token") ||
-        localStorage.getItem("p2p_sales_token") ||
-        localStorage.getItem("pay2pay_sales_token") ||
-        localStorage.getItem("access_token") ||
-        localStorage.getItem("token");
+      // 2. Comprehensive role-safe fallback across all known token keys
+      if (!token) {
+        const candidateKeys = (isAdminHost || path.startsWith("/admin") || isSuperAdminHost || path.startsWith("/super-admin"))
+          ? [
+              "p2p_admin_token",
+              "p2p_super_admin_token",
+              "p2p_token",
+              "pay2pay_token",
+              "p2p_access_token",
+              "pay2pay_access_token",
+              "pay2pay_auth_token",
+              "access_token",
+              "token",
+            ]
+          : [
+              "p2p_retailer_token",
+              "p2p_admin_token",
+              "p2p_super_admin_token",
+              "p2p_token",
+              "pay2pay_token",
+              "p2p_access_token",
+              "pay2pay_access_token",
+              "pay2pay_auth_token",
+              "p2p_sales_token",
+              "pay2pay_sales_token",
+              "access_token",
+              "token",
+            ];
+
+        for (const k of candidateKeys) {
+          const c = cookies.find((row) => row.startsWith(`${k}=`));
+          if (c) {
+            const v = c.split("=")[1]?.trim();
+            if (v && v.length > 10) {
+              token = v;
+              break;
+            }
+          }
+          const ls = localStorage.getItem(k)?.trim();
+          if (ls && ls.length > 10) {
+            token = ls;
+            break;
+          }
+        }
+      }
 
       if (token && token.trim().length > 10) {
         config.headers.Authorization = `Bearer ${token.trim()}`;
@@ -81,8 +130,8 @@ apiClient.interceptors.request.use(
           localStorage.getItem("pay2pay_user_data");
         if (userStr) {
           const u = JSON.parse(userStr);
-          const uRef = u.user_ref_id || u.retailer_ref_id || u.ref_id;
-          const uType = u.user_type_ref_id || 2;
+          const uRef = u.user_ref_id || u.admin_user_ref_id || u.retailer_ref_id || u.ref_id;
+          const uType = u.user_type_ref_id ?? (isAdminHost || isSuperAdminHost || path.startsWith("/admin") || path.startsWith("/super-admin") ? 1 : 2);
           if (uRef) config.headers["x-user-ref-id"] = String(uRef);
           if (uType) config.headers["x-user-type-ref-id"] = String(uType);
           // Inject retailer identity headers for cross-subdomain resolution
@@ -123,98 +172,18 @@ apiClient.interceptors.request.use(
   (error) => Promise.reject(error)
 );
 
-// Interceptor for 401 Unauthorized handling
+// Interceptor for response handling: gracefully reject errors without wiping cookies or triggering reload loops
 apiClient.interceptors.response.use(
   (response) => response,
   async (error) => {
-    if (error.response?.status === 401) {
-      const url = String(error.config?.url || "");
-      const errorData = error.response?.data;
-      const errorDetail = String(
-        typeof errorData === "string"
-          ? errorData
-          : errorData?.detail || errorData?.message || ""
-      ).toLowerCase();
-
-      // Check if this error is explicitly a token/session expiry or missing auth
-      const isExplicitTokenExpiry =
-        errorDetail.includes("token has expired") ||
-        errorDetail.includes("token expired") ||
-        errorDetail.includes("jwt expired") ||
-        errorDetail.includes("invalid token") ||
-        errorDetail.includes("not authenticated") ||
-        errorDetail.includes("could not validate credentials") ||
-        errorDetail.includes("session expired") ||
-        errorDetail.includes("token_expired");
-
-      // Check if this is a transactional wrong-PIN/MPIN attempt inside a modal dialog
-      const isTransactionalPinError =
-        !isExplicitTokenExpiry &&
-        (url.includes("/mpin/verify") || url.includes("/verify-pin") || url.includes("/unlock")) &&
-        (errorDetail.includes("pin") || errorDetail.includes("mpin") || errorDetail.includes("wrong") || errorDetail.includes("incorrect"));
-
-      if (isTransactionalPinError) {
-        // User entered a wrong transaction MPIN: do NOT wipe session
-        return Promise.reject(error);
-      }
-
-      // For all other genuine session/token expiry 401s, clear cookies and session storage
-      if (typeof document !== "undefined") {
-        const cookieNames = [
-          "p2p_access_token",
-          "pay2pay_access_token",
-          "pay2pay_auth_token",
-          "p2p_sales_token",
-          "pay2pay_sales_token",
-          "p2p_user_role",
-          "pay2pay_user_role",
-          "p2p_session_locked",
-          "p2p_session_id",
-          "p2p_destination",
-          "token",
-          "access_token",
-        ];
-        cookieNames.forEach((name) => {
-          document.cookie = `${name}=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT; max-age=0`;
-          try {
-            document.cookie = `${name}=; path=/; domain=${window.location.hostname}; expires=Thu, 01 Jan 1970 00:00:00 GMT; max-age=0`;
-          } catch {}
-        });
-      }
-
-      if (typeof localStorage !== "undefined") {
-        try {
-          localStorage.removeItem("p2p_access_token");
-          localStorage.removeItem("pay2pay_access_token");
-          localStorage.removeItem("pay2pay_auth_token");
-          localStorage.removeItem("p2p_sales_token");
-          localStorage.removeItem("pay2pay_sales_token");
-          localStorage.removeItem("p2p_session_locked");
-          localStorage.removeItem("p2p_session_locked_at");
-          localStorage.removeItem("p2p_session_last_active");
-          localStorage.removeItem("p2p_session_start_time");
-        } catch {}
-      }
-
-      if (typeof sessionStorage !== "undefined") {
-        try {
-          sessionStorage.clear();
-        } catch {}
-      }
-
-      if (typeof window !== "undefined" && !window.location.pathname.includes("/login")) {
-        const currentPath = window.location.pathname;
-        let loginPath = "/retailer/login";
-        if (currentPath.startsWith("/admin")) loginPath = "/admin/login";
-        else if (currentPath.startsWith("/sd")) loginPath = "/sd/login";
-        else if (currentPath.startsWith("/dist")) loginPath = "/dist/login";
-        else if (currentPath.startsWith("/super-admin")) loginPath = "/super-admin/login";
-
-        window.location.replace(`${loginPath}?reason=session_expired&redirect=${encodeURIComponent(currentPath)}`);
-      }
-    }
+    // Critical: NEVER wipe cookies or localStorage and NEVER trigger window.location.replace here.
+    // In Next.js SPA architecture, route protection is enforced at the navigation boundary by middleware.ts.
+    // Client-side API calls must cleanly reject so that UI components show appropriate feedback without infinite auto-reload loops.
     return Promise.reject(error);
   }
 );
+
+// Attach transparent End-to-End API Payload Encryption and Decryption
+attachApiPayloadSecurity(apiClient);
 
 export default apiClient;

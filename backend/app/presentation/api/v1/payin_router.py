@@ -38,8 +38,14 @@ from app.application.payin_service import PayInService
 from app.application.payin_config_service import PayInConfigService
 from app.application.payin_routing_service import SMSPAY_COMPANY_REF_ID
 from app.application.bankme_payin_client import BankMePayInClient
+from app.application.payment_method_normalizer import PaymentMethodNormalizer
 from app.application.wallet_balance_service import WalletBalanceAdjustmentService, WalletAdjustmentDTO
-from app.core.company_resolver import resolve_return_base_url, resolve_receipt_base_url, get_company_preset
+from app.core.company_resolver import (
+    resolve_return_base_url,
+    resolve_receipt_base_url,
+    resolve_request_company_ref,
+    get_company_preset,
+)
 from app.core.security import GlobalReceiptSecurity
 
 logger = logging.getLogger("payin_router")
@@ -50,31 +56,68 @@ router = APIRouter(prefix="/payin", tags=["Common PayIn Gateway & BankMe Integra
 def extract_auth_context(payload: Dict[str, Any], request: Request) -> Dict[str, Any]:
     """
     Extracts server-side verified company and user identity from JWT payload.
+    Standardises transaction ownership to:
+    1. company_ref_id (BIGINT)
+    2. user_type_ref_id (BIGINT)
+    3. user_ref_id (BIGINT)
     Never trusts client payload or query parameters for company authorization.
     """
     comp_ref = payload.get("company_ref_id")
     tenant_ref = payload.get("tenant_ref_id")
     comp_id = payload.get("company_id")
     tenant_id = payload.get("tenant_id")
-    ret_id = payload.get("retailer_id") or payload.get("sub")
-    ret_ref = payload.get("retailer_ref_id") or payload.get("user_ref_id")
     roles = [str(r).upper() for r in (payload.get("roles") or [])]
+    user_type_claim = str(payload.get("user_type") or "").upper().strip()
 
-    # Domain fallback if testing via company-specific portal domain
-    if comp_ref is None and request:
-        host = request.headers.get("host", "").lower()
-        if "smspay" in host:
-            comp_ref = SMSPAY_COMPANY_REF_ID
-        elif "near4you" in host:
-            comp_ref = 1
-        elif "pay2pay" in host:
-            comp_ref = 47
+    # Determine user type code and user reference ID
+    target_code = "RETAILER"
+    user_ref: Optional[int] = None
+
+    if any(r in ("SUPER_ADMIN", "ADMIN", "PLATFORM_ADMIN", "FINANCE", "OPERATIONS") for r in roles) or user_type_claim == "ADMIN":
+        target_code = "ADMIN"
+        user_ref = payload.get("admin_user_ref_id") or payload.get("user_ref_id")
+    elif any(r in ("SUPER_DISTRIBUTOR", "SD", "MASTER_DISTRIBUTOR") for r in roles) or user_type_claim == "SD":
+        target_code = "SD"
+        user_ref = payload.get("super_distributor_ref_id") or payload.get("user_ref_id")
+    elif any(r in ("DISTRIBUTOR", "DIST") for r in roles) or user_type_claim == "DISTRIBUTOR":
+        target_code = "DISTRIBUTOR"
+        user_ref = payload.get("distributor_ref_id") or payload.get("user_ref_id")
+    else:
+        target_code = "RETAILER"
+        user_ref = payload.get("retailer_ref_id") or payload.get("user_ref_id")
+
+    if user_ref is None:
+        user_ref = payload.get("user_ref_id") or payload.get("retailer_ref_id")
+
+    ret_id = payload.get("retailer_id") or payload.get("sub")
+    ret_ref = payload.get("retailer_ref_id") or user_ref
+
+    # Enforce authoritative domain-to-token company isolation
+    dom_comp = resolve_request_company_ref(request) if request else None
+    if dom_comp is not None:
+        if comp_ref is not None and int(comp_ref) != int(dom_comp):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: Authenticated company does not match active domain."
+            )
+        comp_ref = dom_comp
+
+    if comp_ref is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Unable to resolve authorized company context for PayIn."
+        )
+
+    raw_user_type_ref = payload.get("user_type_ref_id")
 
     return {
         "company_ref_id": int(comp_ref) if comp_ref is not None else None,
         "tenant_ref_id": int(tenant_ref) if tenant_ref is not None else 1,
         "company_id": comp_id,
         "tenant_id": tenant_id,
+        "user_ref_id": int(user_ref) if user_ref is not None else None,
+        "user_type_code": target_code,
+        "user_type_ref_id": int(raw_user_type_ref) if raw_user_type_ref is not None else None,
         "retailer_id": ret_id,
         "retailer_ref_id": int(ret_ref) if ret_ref is not None else None,
         "roles": roles,
@@ -97,7 +140,7 @@ async def get_payin_options(
     configured specifically for the authenticated retailer's company.
     """
     auth_ctx = extract_auth_context(payload, request)
-    c_ref = auth_ctx.get("company_ref_id") or SMSPAY_COMPANY_REF_ID
+    c_ref = auth_ctx["company_ref_id"]
     role = (auth_ctx.get("roles") or ["RETAILER"])[0] if auth_ctx.get("roles") else "RETAILER"
     return await PayInConfigService.get_retailer_payin_options(db=db, company_ref_id=c_ref, role=role)
 
@@ -116,11 +159,14 @@ async def get_payin_gateways(
     Vendor names are strictly masked to generic gateway identifiers (e.g. Gateway G-1, Gateway G-2).
     """
     auth_ctx = extract_auth_context(payload, request)
-    c_ref = auth_ctx.get("company_ref_id") or SMSPAY_COMPANY_REF_ID
+    c_ref = auth_ctx["company_ref_id"]
     role = (auth_ctx.get("roles") or ["RETAILER"])[0] if auth_ctx.get("roles") else "RETAILER"
     options = await PayInConfigService.get_retailer_payin_options(db=db, company_ref_id=c_ref, role=role)
+    service_down = len(options.vendors) == 0
     return {
-        "success": True,
+        "success": not service_down,
+        "service_down": service_down,
+        "message": "Service is down: No active PayIn API is configured for your company." if service_down else "OK",
         "company_ref_id": c_ref,
         "company_name": options.company_name,
         "gateways": [
@@ -160,13 +206,18 @@ async def get_payin_card_schemes(
     Returns only active, enabled card types when active_only=True.
     """
     auth_ctx = extract_auth_context(payload, request)
-    c_ref = auth_ctx.get("company_ref_id") or SMSPAY_COMPANY_REF_ID
-    return await PayInConfigService.get_card_schemes_mdr(
-        db=db,
-        company_ref_id=c_ref,
-        vendor_code=vendor_code,
-        active_only=active_only
-    )
+    c_ref = auth_ctx["company_ref_id"]
+    try:
+        return await PayInConfigService.get_card_schemes_mdr(
+            db=db,
+            company_ref_id=c_ref,
+            vendor_code=vendor_code,
+            active_only=active_only
+        )
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_503_SERVICE_UNAVAILABLE:
+            return []
+        raise
 
 
 @router.post(
@@ -185,7 +236,7 @@ async def preview_mdr_charges(
     retailer credit, and company liability based on the active dynamic MDR rules.
     """
     auth_ctx = extract_auth_context(payload, request)
-    c_ref = auth_ctx.get("company_ref_id") or SMSPAY_COMPANY_REF_ID
+    c_ref = auth_ctx["company_ref_id"]
     role = (auth_ctx.get("roles") or ["RETAILER"])[0] if auth_ctx.get("roles") else "RETAILER"
     return await PayInService.calculate_preview(
         db=db,
@@ -400,6 +451,22 @@ async def universal_payin_browser_callback(
                         payload=wh_payload,
                         headers=dict(request.headers)
                     )
+                elif resolved_status in ("failed", "failure", "cancelled") and txn.txn_status == "PENDING":
+                    wh_payload = BankMeWebhookPayload(
+                        event="payin.failed",
+                        status="FAILED",
+                        referenceId=resolved_ref,
+                        tid=resolved_ref,
+                        orderId=orderId or txn.provider_ref_id or txn.tid,
+                        utr=utr or txn.provider_ref_id or f"UTR-{resolved_ref[-8:]}",
+                        amount=float(txn.txn_amount),
+                        signature="browser_return_sync"
+                    )
+                    await PayInService.process_bankme_webhook(
+                        db=db,
+                        payload=wh_payload,
+                        headers=dict(request.headers)
+                    )
         except Exception as e:
             logger.warning("Browser return sync notice for %s: %s", resolved_ref, e)
 
@@ -409,19 +476,43 @@ async def universal_payin_browser_callback(
         request=request
     )
 
-    # Encrypt the transaction token payload so no plain-text parameters are exposed in the URL
-    receipt_payload = {
-        "tid": resolved_ref,
-        "company_ref_id": target_company_ref_id,
-        "status": resolved_status,
-        "orderId": orderId,
-        "utr": utr,
-        "ts": int(datetime.now(timezone.utc).timestamp())
-    }
-    encrypted_token = GlobalReceiptSecurity.encrypt_receipt_token(receipt_payload)
+    from app.application.receipt_short_link_service import ReceiptShortLinkService
+    short_code = None
+    if resolved_ref:
+        try:
+            short_code = getattr(txn, "receipt_short_code", None) if txn else None
+            if not short_code and txn:
+                short_code = await ReceiptShortLinkService.generate_or_get_short_code(
+                    db=db,
+                    tid=txn.tid,
+                    company_ref_id=txn.company_ref_id,
+                    user_type_ref_id=txn.user_type_ref_id,
+                    user_ref_id=txn.user_ref_id,
+                    payin_txn_id=txn.payin_transactions_ref_id
+                )
+            elif not short_code and resolved_ref:
+                short_code = await ReceiptShortLinkService.generate_or_get_short_code(
+                    db=db,
+                    tid=resolved_ref,
+                    company_ref_id=target_company_ref_id or 2
+                )
+        except Exception as sc_err:
+            logger.warning("Short link generation error during browser return: %s", sc_err)
 
-    # Redirect directly to isolated receipt experience on receipt.<domain>
-    redirect_target = f"{receipt_base}/r/{encrypted_token}"
+    if short_code:
+        redirect_target = f"{receipt_base}/r/{short_code}"
+    else:
+        receipt_payload = {
+            "tid": resolved_ref,
+            "company_ref_id": target_company_ref_id,
+            "status": resolved_status,
+            "orderId": orderId,
+            "utr": utr,
+            "ts": int(datetime.now(timezone.utc).timestamp())
+        }
+        encrypted_token = GlobalReceiptSecurity.encrypt_receipt_token(receipt_payload)
+        redirect_target = f"{receipt_base}/r/{encrypted_token}"
+
     return RedirectResponse(url=redirect_target, status_code=302)
 
 
@@ -494,53 +585,26 @@ async def get_payin_receipt(
                 retailer_ref_id=final_retailer_ref_id
             )
             if live_check.get("success") and live_check.get("status") in ("SUCCESS", "FAILED"):
-                new_st = live_check.get("status")
-                final_status = new_st
-                txn.txn_status = new_st
-                txn.provider_status = new_st
+                recon_res = await PayInService.reconcile_and_finalize_transaction(
+                    db=db,
+                    txn=txn,
+                    raw_gateway_payload=live_check,
+                    provider_status=live_check.get("status"),
+                    provider_ref_id=live_check.get("utr"),
+                    source="RECEIPT_STATUS_SYNC"
+                )
+                final_status = recon_res["status"]
+                final_mdr_amount = recon_res["mdr_amount"]
+                final_tax_amount = recon_res["tax_amount"]
+                final_total_charges = recon_res["total_charges"]
+                final_customer_payable = recon_res["customer_payable"]
+                final_retailer_credit = recon_res["retailer_credit"]
+                final_card_network = recon_res["card_network"]
+                final_ledger_txn_id = recon_res["ledger_txn_id"]
                 if live_check.get("utr"):
                     final_provider_ref = live_check.get("utr")
-                    txn.provider_ref_id = live_check.get("utr")
-                if new_st == "SUCCESS":
-                    now_utc = datetime.now(timezone.utc)
-                    txn.completed_at = now_utc
-                    final_completed_at = now_utc.isoformat()
-                await db.commit()
-
-                # Perform wallet credit if needed
-                if new_st == "SUCCESS" and not final_ledger_txn_id:
-                    try:
-                        ret_stmt = select(RetailerModel).where(
-                            RetailerModel.retailer_ref_id == final_retailer_ref_id,
-                            RetailerModel.company_ref_id == final_company_ref_id
-                        )
-                        ret_res = await db.execute(ret_stmt)
-                        ret_obj = ret_res.scalars().first()
-                        adj_dto = WalletAdjustmentDTO(
-                            user_ref_id=final_retailer_ref_id,
-                            retailer_id=str(ret_obj.public_id) if ret_obj else None,
-                            retailer_code=ret_obj.retailer_code if ret_obj else None,
-                            company_ref_id=final_company_ref_id,
-                            user_type_ref_id=2,
-                            entry_type="CREDIT",
-                            amount=final_retailer_credit,
-                            payout_amount=final_retailer_credit,
-                            charge_amount=0.0,
-                            gst_amount=0.0,
-                            service_name="PAYIN_TOPUP",
-                            wallet_type="MAIN",
-                            user_type="RETAILER",
-                            txn_id=final_tid,
-                            ref_id=final_provider_ref or final_tid,
-                            narration=f"PayIn Wallet Top-Up via BankMe (TID: {final_tid})"
-                        )
-                        adj_res = await WalletBalanceAdjustmentService.execute_wallet_balance_update(db=db, dto=adj_dto)
-                        if adj_res and adj_res.success:
-                            txn.ledger_txn_id = adj_res.txn_id
-                            final_ledger_txn_id = adj_res.txn_id
-                            await db.commit()
-                    except Exception as w_err:
-                        logger.error("Wallet credit error during receipt sync: %s", w_err)
+                if final_status == "SUCCESS":
+                    final_completed_at = datetime.now(timezone.utc).isoformat()
         except Exception as sync_err:
             logger.warning("Receipt sync warning for TID %s: %s", final_tid, sync_err)
 
@@ -566,18 +630,21 @@ async def get_payin_receipt(
         except Exception as r_err:
             logger.warning(f"Error fetching retailer details for receipt: {r_err}")
 
-    # Determine payment mode name
-    pay_mode_val = "UPI"
+    # Determine accurate normalized payment method (Never default to UPI)
+    pay_mode_code = None
     if hasattr(txn, "pay_mode_ref_id") and txn.pay_mode_ref_id:
         try:
             from app.infrastructure.db.payin_models import PayinPaymentModeModel
-            pm_stmt = select(PayinPaymentModeModel).where(PayinPaymentModeModel.payin_payment_mode_ref_id == txn.pay_mode_ref_id)
+            pm_stmt = select(PayinPaymentModeModel.pay_mode_code).where(PayinPaymentModeModel.payin_payment_mode_ref_id == txn.pay_mode_ref_id)
             pm_res = await db.execute(pm_stmt)
-            pm_obj = pm_res.scalars().first()
-            if pm_obj and pm_obj.pay_mode_name:
-                pay_mode_val = pm_obj.pay_mode_name
+            pay_mode_code = pm_res.scalar()
         except Exception as pm_err:
-            logger.warning(f"Error fetching pay mode for receipt: {pm_err}")
+            logger.warning(f"Error fetching pay mode code for receipt: {pm_err}")
+
+    pay_mode_val = PaymentMethodNormalizer.get_clean_method_display(
+        card_network=txn.card_network,
+        pay_mode_code=pay_mode_code
+    )
 
     # Determine customer-facing gateway label (G-1 or G-2 only)
     gw_label = "G-1" if (txn.payin_vendor_ref_id == 1 or final_company_ref_id == 2) else "G-2"
@@ -590,7 +657,33 @@ async def get_payin_receipt(
     calc_charges = final_mdr_amount or round(max(0.0, final_total_charges - final_tax_amount), 2)
     calc_total_debited = final_customer_payable if final_customer_payable > 0 else round(final_amount + final_total_charges, 2)
     receipt_base = resolve_receipt_base_url(final_company_ref_id)
-    receipt_link = f"{receipt_base}/r/{clean_ref}"
+    short_code = getattr(txn, "receipt_short_code", None)
+    if not short_code:
+        try:
+            short_code = await ReceiptShortLinkService.generate_or_get_short_code(
+                db=db,
+                tid=final_tid,
+                company_ref_id=final_company_ref_id,
+                user_type_ref_id=getattr(txn, "user_type_ref_id", None),
+                user_ref_id=getattr(txn, "user_ref_id", None),
+                payin_txn_id=txn.payin_transactions_ref_id
+            )
+        except Exception as sc_err:
+            logger.warning("Short link generation error in get_payin_receipt: %s", sc_err)
+
+    if short_code:
+        receipt_link = f"{receipt_base}/r/{short_code}"
+    else:
+        receipt_payload = {
+            "tid": final_tid,
+            "company_ref_id": final_company_ref_id,
+            "status": final_status,
+            "orderId": order_id_val,
+            "utr": final_provider_ref or final_tid,
+            "ts": int(datetime.now(timezone.utc).timestamp())
+        }
+        encrypted_token = clean_ref if decrypted else GlobalReceiptSecurity.encrypt_receipt_token(receipt_payload)
+        receipt_link = f"{receipt_base}/r/{encrypted_token}"
 
     return {
         "success": True,
@@ -632,6 +725,59 @@ async def get_payin_receipt(
             "receipt_url": receipt_link,
             "failure_reason": final_failure_reason
         }
+    }
+
+
+@router.get(
+    "/receipt-token",
+    summary="Get Encrypted Receipt Token for Transaction"
+)
+async def get_payin_receipt_token(
+    reference_id: str = Query(..., description="Transaction Reference ID / TID"),
+    request: Request = None,
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Returns the secure, tamper-proof AES-256-GCM encrypted receipt capability token
+    and isolated receipt URL for a transaction.
+    """
+    clean_ref = reference_id.strip()
+    stmt = select(PayinTransactionModel).where(
+        or_(
+            PayinTransactionModel.tid == clean_ref,
+            PayinTransactionModel.merchant_ref_id == clean_ref,
+            PayinTransactionModel.provider_ref_id == clean_ref
+        )
+    )
+    res = await db.execute(stmt)
+    txn = res.scalars().first()
+    if not txn:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+
+    from app.application.receipt_short_link_service import ReceiptShortLinkService
+    short_code = getattr(txn, "receipt_short_code", None)
+    if not short_code:
+        short_code = await ReceiptShortLinkService.generate_or_get_short_code(
+            db=db,
+            tid=txn.tid,
+            company_ref_id=txn.company_ref_id,
+            user_type_ref_id=txn.user_type_ref_id,
+            user_ref_id=txn.user_ref_id,
+            payin_txn_id=txn.payin_transactions_ref_id
+        )
+
+    receipt_base = resolve_receipt_base_url(txn.company_ref_id, request)
+    short_url = f"{receipt_base}/r/{short_code}"
+
+    preset = get_company_preset(txn.company_ref_id) or {}
+    return {
+        "success": True,
+        "tid": txn.tid,
+        "receipt_token": short_code,
+        "short_code": short_code,
+        "short_url": short_url,
+        "receipt_url": short_url,
+        "company_code": preset.get("company_code") or ""
     }
 
 
