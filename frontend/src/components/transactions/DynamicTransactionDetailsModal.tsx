@@ -63,7 +63,11 @@ export interface DynamicTransactionDetailsPayload {
   };
   transaction: {
     txn_id: string;
+    original_txn_id?: string;
     reference_id?: string;
+    provider_ref?: string;
+    is_reversal?: boolean;
+    reversal_reference?: string;
     amount?: number;
     mode?: string;
     service: string;
@@ -89,8 +93,10 @@ export interface DynamicTransactionDetailsPayload {
     amount?: number;
     charge?: number;
     gst?: number;
+    gst_credit?: number;
     commission?: number;
     tds?: number;
+    tds_credit?: number;
     total_debit?: number;
     total_credit?: number;
     net_amount?: number;
@@ -294,7 +300,7 @@ export const DynamicTransactionDetailsModal: React.FC<DynamicTransactionDetailsM
   const isPending = statusRaw === "PENDING" || statusRaw === "PROCESSING" || statusRaw === "INITIATED";
   const isReversed = statusRaw === "REVERSED";
 
-  const headerTitle = "Payout Transaction Details";
+  const headerTitle = `${txn?.service || "Transaction"} Details`;
 
   const handlePrint = () => {
     window.print();
@@ -462,14 +468,14 @@ export const DynamicTransactionDetailsModal: React.FC<DynamicTransactionDetailsM
               <Grid container spacing={2}>
                 <Grid item xs={12} sm={6}>
                   <Typography variant="caption" sx={{ color: "#625B60", fontWeight: 700, textTransform: "uppercase" }}>
-                    Txn ID
+                    Original Txn ID
                   </Typography>
                   <Stack direction="row" spacing={1} alignItems="center">
                     <Typography variant="body2" sx={{ fontFamily: "monospace", fontWeight: 800, color: "#292329", fontSize: "14px" }}>
-                      {txn.txn_id}
+                      {txn.original_txn_id || txn.txn_id}
                     </Typography>
                     <Tooltip title="Copy Txn ID" arrow>
-                      <IconButton size="small" onClick={() => copyToClipboard(txn.txn_id, "Txn ID")} sx={{ color: "#625B60", p: 0.5 }}>
+                      <IconButton size="small" onClick={() => copyToClipboard(txn.original_txn_id || txn.txn_id, "Txn ID")} sx={{ color: "#625B60", p: 0.5 }}>
                         <ContentCopyIcon sx={{ fontSize: 14 }} />
                       </IconButton>
                     </Tooltip>
@@ -478,14 +484,14 @@ export const DynamicTransactionDetailsModal: React.FC<DynamicTransactionDetailsM
 
                 <Grid item xs={12} sm={6}>
                   <Typography variant="caption" sx={{ color: "#625B60", fontWeight: 700, textTransform: "uppercase" }}>
-                    Ref ID / Client Ref
+                    Provider Ref / Client Ref
                   </Typography>
                   <Stack direction="row" spacing={1} alignItems="center">
                     <Typography variant="body2" sx={{ fontFamily: "monospace", fontWeight: 700, color: "#292329", fontSize: "14px" }}>
-                      {txn.reference_id || txn.txn_id}
+                      {txn.provider_ref || txn.reference_id || txn.txn_id}
                     </Typography>
                     <Tooltip title="Copy Ref ID" arrow>
-                      <IconButton size="small" onClick={() => copyToClipboard(txn.reference_id || txn.txn_id, "Ref ID")} sx={{ color: "#625B60", p: 0.5 }}>
+                      <IconButton size="small" onClick={() => copyToClipboard(txn.provider_ref || txn.reference_id || txn.txn_id, "Ref ID")} sx={{ color: "#625B60", p: 0.5 }}>
                         <ContentCopyIcon sx={{ fontSize: 14 }} />
                       </IconButton>
                     </Tooltip>
@@ -598,57 +604,59 @@ export const DynamicTransactionDetailsModal: React.FC<DynamicTransactionDetailsM
               </Grid>
             </Paper>
 
-            {/* ── SECTION C: BENEFICIARY DETAILS ──────────────────────────── */}
-            <Paper sx={{ p: 2.5, borderRadius: "16px", bgcolor: "#FAF8F9", border: "1px solid #E8E2E5" }}>
-              <Typography variant="subtitle2" sx={{ color: "#A20A3A", fontWeight: 800, textTransform: "uppercase", letterSpacing: "0.05em", mb: 2, display: "flex", alignItems: "center", gap: 1 }}>
-                <AccountBalanceIcon sx={{ fontSize: 18 }} />
-                C. Beneficiary Details
-              </Typography>
-              <Grid container spacing={2}>
-                <Grid item xs={12} sm={6}>
-                  <Typography variant="caption" sx={{ color: "#625B60", fontWeight: 700, textTransform: "uppercase" }}>Beneficiary Name</Typography>
-                  <Typography variant="body2" sx={{ fontWeight: 700, color: "#292329" }}>
-                    {beneficiary?.name || "Not Available"}
-                  </Typography>
-                </Grid>
-                <Grid item xs={12} sm={6}>
-                  <Typography variant="caption" sx={{ color: "#625B60", fontWeight: 700, textTransform: "uppercase" }}>Account Number</Typography>
-                  <Stack direction="row" spacing={1} alignItems="center">
-                    <Typography variant="body2" sx={{ fontFamily: "monospace", fontWeight: 700, color: "#292329" }}>
-                      {beneficiary?.account || "Not Available"}
+            {/* ── SECTION C: BENEFICIARY / OPERATOR DETAILS ────────────────── */}
+            {beneficiary && (
+              <Paper sx={{ p: 2.5, borderRadius: "16px", bgcolor: "#FAF8F9", border: "1px solid #E8E2E5" }}>
+                <Typography variant="subtitle2" sx={{ color: "#A20A3A", fontWeight: 800, textTransform: "uppercase", letterSpacing: "0.05em", mb: 2, display: "flex", alignItems: "center", gap: 1 }}>
+                  <AccountBalanceIcon sx={{ fontSize: 18 }} />
+                  C. Beneficiary Details
+                </Typography>
+                <Grid container spacing={2}>
+                  <Grid item xs={12} sm={6}>
+                    <Typography variant="caption" sx={{ color: "#625B60", fontWeight: 700, textTransform: "uppercase" }}>Beneficiary Name</Typography>
+                    <Typography variant="body2" sx={{ fontWeight: 700, color: "#292329" }}>
+                      {beneficiary?.name || "Not Available"}
                     </Typography>
-                    {beneficiary?.account && beneficiary.account !== "Not Available" && (
-                      <Tooltip title="Copy Account Number" arrow>
-                        <IconButton size="small" onClick={() => copyToClipboard(beneficiary.account, "Account Number")} sx={{ color: "#625B60", p: 0.5 }}>
-                          <ContentCopyIcon sx={{ fontSize: 14 }} />
-                        </IconButton>
-                      </Tooltip>
-                    )}
-                  </Stack>
-                </Grid>
-                <Grid item xs={12} sm={6}>
-                  <Typography variant="caption" sx={{ color: "#625B60", fontWeight: 700, textTransform: "uppercase" }}>Bank Name</Typography>
-                  <Typography variant="body2" sx={{ fontWeight: 700, color: "#292329" }}>
-                    {beneficiary?.bank || "Not Available"}
-                  </Typography>
-                </Grid>
-                <Grid item xs={12} sm={6}>
-                  <Typography variant="caption" sx={{ color: "#625B60", fontWeight: 700, textTransform: "uppercase" }}>IFSC Code</Typography>
-                  <Stack direction="row" spacing={1} alignItems="center">
-                    <Typography variant="body2" sx={{ fontFamily: "monospace", fontWeight: 700, color: "#A20A3A" }}>
-                      {beneficiary?.ifsc || "Not Available"}
+                  </Grid>
+                  <Grid item xs={12} sm={6}>
+                    <Typography variant="caption" sx={{ color: "#625B60", fontWeight: 700, textTransform: "uppercase" }}>Account Number</Typography>
+                    <Stack direction="row" spacing={1} alignItems="center">
+                      <Typography variant="body2" sx={{ fontFamily: "monospace", fontWeight: 700, color: "#292329" }}>
+                        {beneficiary?.account || "Not Available"}
+                      </Typography>
+                      {beneficiary?.account && beneficiary.account !== "Not Available" && (
+                        <Tooltip title="Copy Account Number" arrow>
+                          <IconButton size="small" onClick={() => copyToClipboard(beneficiary.account, "Account Number")} sx={{ color: "#625B60", p: 0.5 }}>
+                            <ContentCopyIcon sx={{ fontSize: 14 }} />
+                          </IconButton>
+                        </Tooltip>
+                      )}
+                    </Stack>
+                  </Grid>
+                  <Grid item xs={12} sm={6}>
+                    <Typography variant="caption" sx={{ color: "#625B60", fontWeight: 700, textTransform: "uppercase" }}>Bank Name</Typography>
+                    <Typography variant="body2" sx={{ fontWeight: 700, color: "#292329" }}>
+                      {beneficiary?.bank || "Not Available"}
                     </Typography>
-                    {beneficiary?.ifsc && beneficiary.ifsc !== "Not Available" && (
-                      <Tooltip title="Copy IFSC" arrow>
-                        <IconButton size="small" onClick={() => copyToClipboard(beneficiary.ifsc, "IFSC")} sx={{ color: "#625B60", p: 0.5 }}>
-                          <ContentCopyIcon sx={{ fontSize: 14 }} />
-                        </IconButton>
-                      </Tooltip>
-                    )}
-                  </Stack>
+                  </Grid>
+                  <Grid item xs={12} sm={6}>
+                    <Typography variant="caption" sx={{ color: "#625B60", fontWeight: 700, textTransform: "uppercase" }}>IFSC Code</Typography>
+                    <Stack direction="row" spacing={1} alignItems="center">
+                      <Typography variant="body2" sx={{ fontFamily: "monospace", fontWeight: 700, color: "#A20A3A" }}>
+                        {beneficiary?.ifsc || "Not Available"}
+                      </Typography>
+                      {beneficiary?.ifsc && beneficiary.ifsc !== "Not Available" && (
+                        <Tooltip title="Copy IFSC" arrow>
+                          <IconButton size="small" onClick={() => copyToClipboard(beneficiary.ifsc, "IFSC")} sx={{ color: "#625B60", p: 0.5 }}>
+                            <ContentCopyIcon sx={{ fontSize: 14 }} />
+                          </IconButton>
+                        </Tooltip>
+                      )}
+                    </Stack>
+                  </Grid>
                 </Grid>
-              </Grid>
-            </Paper>
+              </Paper>
+            )}
 
             {/* ── SECTION D & E: FINANCIAL & WALLET MOVEMENT ───────────────── */}
             <Grid container spacing={2}>
@@ -690,6 +698,22 @@ export const DynamicTransactionDetailsModal: React.FC<DynamicTransactionDetailsM
                         <Typography variant="body2" sx={{ color: "#625B60" }}>TDS Deduction</Typography>
                         <Typography variant="body2" sx={{ fontFamily: "monospace", fontWeight: 700, color: "#EF4444" }}>
                           -₹{Number(financial?.tds ?? 0).toFixed(2)}
+                        </Typography>
+                      </Stack>
+                    )}
+                    {(financial?.gst_credit ?? 0) > 0 && (
+                      <Stack direction="row" justifyContent="space-between">
+                        <Typography variant="body2" sx={{ color: "#15803D" }}>GST Credit</Typography>
+                        <Typography variant="body2" sx={{ fontFamily: "monospace", fontWeight: 700, color: "#15803D" }}>
+                          +₹{Number(financial?.gst_credit ?? 0).toFixed(2)}
+                        </Typography>
+                      </Stack>
+                    )}
+                    {(financial?.tds_credit ?? 0) > 0 && (
+                      <Stack direction="row" justifyContent="space-between">
+                        <Typography variant="body2" sx={{ color: "#15803D" }}>TDS Credit</Typography>
+                        <Typography variant="body2" sx={{ fontFamily: "monospace", fontWeight: 700, color: "#15803D" }}>
+                          +₹{Number(financial?.tds_credit ?? 0).toFixed(2)}
                         </Typography>
                       </Stack>
                     )}

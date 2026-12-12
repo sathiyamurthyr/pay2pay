@@ -476,7 +476,7 @@ class BeneficiaryService:
                         bank_name=master.bank_name,
                         branch_name="Main Branch",
                         cooling_period_ends_at=None,
-                        is_favourite=False,
+                        is_favourite=bool(master.is_favourite or False),
                     ))
 
         return results

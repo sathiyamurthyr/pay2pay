@@ -90,12 +90,16 @@ def _is_effective(cfg: Any, as_of: datetime) -> bool:
 
 
 INITIAL_EXTRA_CATEGORIES = [
+    ("MOBILE_PREPAID", "Mobile Prepaid", "C01", True),
+    ("MOBILE_POSTPAID", "Mobile Postpaid", "C02", True),
     ("FASTAG", "FASTag", "C10", False),
     ("INSURANCE", "Insurance", "C11", False),
     ("GOOGLE_PLAY", "Google Play Cards", "C20", False),
 ]
 
 INITIAL_EXTRA_SERVICES = [
+    ("MOBILE_PREPAID", "MOBILE_PREPAID_RECHARGE", "Mobile Prepaid Recharge", True),
+    ("MOBILE_POSTPAID", "MOBILE_POSTPAID_BILL", "Mobile Postpaid Bill Payment", True),
     ("FASTAG", "FASTAG_RECHARGE", "FASTag", False),
     ("INSURANCE", "INSURANCE_PREMIUM", "Insurance", False),
     ("GAS", "GAS_PIPELINE", "Gas Pipeline", False),
@@ -109,6 +113,7 @@ INITIAL_VENDOR_RATE_CARD = {
     "FASTAG_RECHARGE": ("FIXED", 0.00, False, 0.0, "Nil"),
     "INSURANCE_PREMIUM": ("FIXED", 2.00, False, 0.0, "₹2 / Tx (GST not specified)"),
     "GAS_PIPELINE": ("FIXED", 0.75, True, 18.0, "₹0.75 / Tx + GST"),
+    "MOBILE_PREPAID_RECHARGE": ("PERCENTAGE", 0.00, True, 18.0, "Prepaid Recharge Commercial (Editable)"),
     "MOBILE_POSTPAID_BILL": ("PERCENTAGE", 0.30, True, 18.0, "0.30% + GST"),
     "GOOGLE_PLAY_CARDS": ("PERCENTAGE", 1.75, True, 18.0, "1.75% + GST"),
     "CC_BILL_PAY": ("FIXED", 5.00, True, 18.0, "₹5 surcharge + GST"),
@@ -171,49 +176,60 @@ class CommercialChargesService:
                     db.add(BbpsServiceModel(category_ref_id=cid, service_code=svc_code, service_name=svc_name, is_active=active))
             await db.flush()
 
-            # Seed initial Vendor Commercial Rate Card if table is empty and a vendor exists
-            existing_vcc = (await db.execute(select(VendorCommercialChargeModel.vendor_commercial_charges_ref_id).limit(1))).first()
-            if not existing_vcc:
-                vendor = (
-                    await db.execute(
-                        select(BbpsVendorModel)
-                        .where(BbpsVendorModel.company_ref_id == NEAR4YOU_COMPANY_REF_ID)
-                        .order_by(BbpsVendorModel.priority.asc())
-                    )
-                ).scalars().first()
-                if vendor:
-                    svcs = (await db.execute(select(BbpsServiceModel))).scalars().all()
-                    for svc in svcs:
-                        spec = INITIAL_VENDOR_RATE_CARD.get(svc.service_code)
-                        if not spec:
-                            continue
-                        ctype, cval, gst_app, gst_r, notes = spec
-                        row = VendorCommercialChargeModel(
-                            cmp_ref_id=NEAR4YOU_COMPANY_REF_ID,
-                            vendor_ref_id=vendor.bbps_vendors_ref_id,
-                            service_ref_id=svc.bbps_services_ref_id,
-                            charge_type=ctype,
-                            charge_value=cval,
-                            gst_applicable=gst_app,
-                            gst_rate=gst_r,
-                            is_enabled=True,
-                            notes=notes,
-                            created_by="system_seed",
-                        )
-                        db.add(row)
-                        await db.flush()
-                        db.add(
-                            CommercialChargeHistoryModel(
-                                charge_scope="VENDOR",
-                                config_ref_id=row.vendor_commercial_charges_ref_id,
-                                cmp_ref_id=row.cmp_ref_id,
-                                vendor_ref_id=row.vendor_ref_id,
-                                service_ref_id=row.service_ref_id,
-                                action="SEED",
-                                actor_email="system_seed",
-                                new_snapshot=cls._serialize_vendor_charge(row),
+            # Idempotently seed missing initial Vendor Commercial Rate Card rows per service
+            vendor = (
+                await db.execute(
+                    select(BbpsVendorModel)
+                    .where(BbpsVendorModel.company_ref_id == NEAR4YOU_COMPANY_REF_ID)
+                    .order_by(BbpsVendorModel.priority.asc())
+                )
+            ).scalars().first()
+            if vendor:
+                existing_svc_ids = {
+                    int(r[0])
+                    for r in (
+                        await db.execute(
+                            select(VendorCommercialChargeModel.service_ref_id).where(
+                                VendorCommercialChargeModel.cmp_ref_id == NEAR4YOU_COMPANY_REF_ID,
+                                VendorCommercialChargeModel.vendor_ref_id == vendor.bbps_vendors_ref_id,
                             )
                         )
+                    ).fetchall()
+                }
+                svcs = (await db.execute(select(BbpsServiceModel))).scalars().all()
+                for svc in svcs:
+                    if svc.bbps_services_ref_id in existing_svc_ids:
+                        continue
+                    spec = INITIAL_VENDOR_RATE_CARD.get(svc.service_code)
+                    if not spec:
+                        continue
+                    ctype, cval, gst_app, gst_r, notes = spec
+                    row = VendorCommercialChargeModel(
+                        cmp_ref_id=NEAR4YOU_COMPANY_REF_ID,
+                        vendor_ref_id=vendor.bbps_vendors_ref_id,
+                        service_ref_id=svc.bbps_services_ref_id,
+                        charge_type=ctype,
+                        charge_value=cval,
+                        gst_applicable=gst_app,
+                        gst_rate=gst_r,
+                        is_enabled=True,
+                        notes=notes,
+                        created_by="system_seed",
+                    )
+                    db.add(row)
+                    await db.flush()
+                    db.add(
+                        CommercialChargeHistoryModel(
+                            charge_scope="VENDOR",
+                            config_ref_id=row.vendor_commercial_charges_ref_id,
+                            cmp_ref_id=row.cmp_ref_id,
+                            vendor_ref_id=row.vendor_ref_id,
+                            service_ref_id=row.service_ref_id,
+                            action="SEED",
+                            actor_email="system_seed",
+                            new_snapshot=cls._serialize_vendor_charge(row),
+                        )
+                    )
             await db.commit()
         except Exception as exc:
             logger.warning("commercial_charges seed warning: %s", exc)
@@ -1070,6 +1086,7 @@ class CommercialChargesService:
         cmp_ref_id: int,
         vendor_ref_id: Optional[int] = None,
         service_ref_id: Optional[int] = None,
+        service_codes: Optional[List[str]] = None,
         search: Optional[str] = None,
         sample_amount: float = 10000.0,
     ) -> List[Dict[str, Any]]:
@@ -1082,6 +1099,9 @@ class CommercialChargesService:
         s_stmt = select(BbpsServiceModel)
         if service_ref_id is not None:
             s_stmt = s_stmt.where(BbpsServiceModel.bbps_services_ref_id == int(service_ref_id))
+        elif service_codes is not None:
+            if len(service_codes) > 0:
+                s_stmt = s_stmt.where(BbpsServiceModel.service_code.in_(service_codes))
         else:
             s_stmt = s_stmt.where(BbpsServiceModel.service_code == "CC_BILL_PAY")
         services = (await db.execute(s_stmt.order_by(BbpsServiceModel.bbps_services_ref_id.asc()))).scalars().all()

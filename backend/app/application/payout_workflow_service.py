@@ -475,6 +475,7 @@ class PayoutWorkflowService:
                     "bank_name": master.bank_name,
                     "verification_status": master.verification_status,
                     "beneficiary_status": "ACTIVE",
+                    "is_favourite": bool(master.is_favourite or False),
                     "penny_drop_status": master.penny_drop_status or "SUCCESS",
                     "utr": master.utr or "621819407998",
                     "verification_reference": master.verification_reference,
@@ -507,6 +508,7 @@ class PayoutWorkflowService:
                 "bank_name": bank_acc.bank_name if bank_acc else "",
                 "verification_status": b.verification_status,
                 "beneficiary_status": b.beneficiary_status,
+                "is_favourite": bool(b.is_favourite or False),
                 "penny_drop_status": bank_acc.penny_drop_status if bank_acc else "VERIFIED"
             })
 

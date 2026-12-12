@@ -956,3 +956,44 @@ html {
 .animate-shimmer {
   animation: shimmer 1.6s infinite ease-in-out;
 }
+
+@keyframes mr-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-4px); }
+  40% { transform: translateX(4px); }
+  60% { transform: translateX(-3px); }
+  80% { transform: translateX(3px); }
+}
+
+.mr-shake {
+  animation: mr-shake 0.3s ease-in-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mr-shake {
+    animation: none;
+  }
+}
+
+.recharge-confirm-modal {
+  width: min(540px, calc(100vw - 24px));
+  max-width: 540px;
+  max-height: calc(100dvh - 24px);
+  height: auto;
+  box-sizing: border-box;
+  overflow: hidden;
+  margin: auto;
+}
+
+@media (min-width: 640px) {
+  .recharge-confirm-modal {
+    width: min(520px, calc(100vw - 32px));
+    max-height: calc(100dvh - 32px);
+  }
+}
+
+.recharge-confirm-modal *,
+.recharge-confirm-modal *::before,
+.recharge-confirm-modal *::after {
+  box-sizing: border-box;
+}

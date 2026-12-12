@@ -969,6 +969,8 @@ class Epic014BeneficiaryService:
                 "verification_status": (master.verification_status or "VERIFIED").upper(),
                 "status": "ACTIVE" if is_active_row else "INACTIVE",
                 "is_active": is_active_row,
+                "is_favourite": bool(master.is_favourite or False),
+                "is_favorite": bool(master.is_favourite or False),
                 "created_date": master.created_date.isoformat() if master.created_date else None,
             })
 

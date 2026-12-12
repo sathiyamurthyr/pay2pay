@@ -1106,75 +1106,177 @@ async def remove_beneficiary_endpoint(
 @router.patch("/{beneficiary_id}/favorite", response_model=APIResponse)
 async def toggle_beneficiary_favorite(
     beneficiary_id: str,
-    db: AsyncSession = Depends(get_db)
+    request: Request,
+    payload: dict = Depends(get_current_token_payload),
+    current_user: Optional[Any] = Depends(get_optional_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
     """
-    Toggles the is_favourite state for a beneficiary in the database.
-    Executes PostgreSQL Stored Procedure `public.sp_toggle_beneficiary_favorite(beneficiary_id)`.
+    Atomically toggles the persisted is_favourite flag for an active beneficiary,
+    enforcing server-side authentication and company/tenant isolation.
     """
+    from datetime import datetime, timezone
+    import logging
+    from sqlalchemy import and_, or_, select, text
+    from app.application.menu_favorite_service import MenuFavoriteService
+    from app.infrastructure.db.beneficiary_models import BeneficiaryModel
+    from app.infrastructure.db.customer_models import CustomerModel
+    from app.infrastructure.db.epic014_models import BeneficiaryCustomerMappingModel, BeneficiaryMasterModel
+
+    identity = await MenuFavoriteService.resolve_authenticated_identity(
+        db=db,
+        request=request,
+        token_payload=payload,
+        current_user=current_user,
+    )
+    auth_company_id = getattr(identity, "company_id", None)
+    now_utc = datetime.now(timezone.utc)
+
+    raw_id = (beneficiary_id or "").strip()
+    if not raw_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Beneficiary identifier is required.")
+
     target_uuid = None
     try:
-        target_uuid = uuid.UUID(beneficiary_id)
+        target_uuid = uuid.UUID(raw_id)
     except Exception:
-        pass
+        target_uuid = None
+
+    b_obj = None
+    bm_obj = None
 
     if target_uuid:
+        b_obj = (
+            await db.execute(
+                select(BeneficiaryModel).where(
+                    and_(
+                        BeneficiaryModel.public_id == target_uuid,
+                        BeneficiaryModel.is_active == True,
+                        BeneficiaryModel.is_deleted == False,
+                        BeneficiaryModel.beneficiary_status.notin_(["INACTIVE", "SOFT_DELETED", "DELETED", "MERGED"]),
+                    )
+                )
+            )
+        ).scalars().first()
+        bm_obj = (
+            await db.execute(
+                select(BeneficiaryMasterModel).where(
+                    and_(
+                        BeneficiaryMasterModel.public_id == target_uuid,
+                        BeneficiaryMasterModel.is_active == True,
+                        BeneficiaryMasterModel.is_deleted == False,
+                        or_(
+                            BeneficiaryMasterModel.status.is_(None),
+                            BeneficiaryMasterModel.status.notin_(["INACTIVE", "SOFT_DELETED", "DELETED", "MERGED"]),
+                        ),
+                    )
+                )
+            )
+        ).scalars().first()
+    else:
+        b_obj = (
+            await db.execute(
+                select(BeneficiaryModel).where(
+                    and_(
+                        BeneficiaryModel.beneficiary_number == raw_id,
+                        BeneficiaryModel.is_active == True,
+                        BeneficiaryModel.is_deleted == False,
+                        BeneficiaryModel.beneficiary_status.notin_(["INACTIVE", "SOFT_DELETED", "DELETED", "MERGED"]),
+                    )
+                )
+            )
+        ).scalars().first()
+
+    if not b_obj and not bm_obj:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Active beneficiary record not found.",
+        )
+
+    # Resolve authoritative company/tenant scope from DB record or linked customer (never trust client params)
+    target_company_id = getattr(b_obj, "company_id", None) or getattr(bm_obj, "company_id", None)
+    if target_company_id is None:
+        cust_uuid = getattr(b_obj, "customer_id", None)
+        if cust_uuid is None and bm_obj is not None:
+            mapping_row = (
+                await db.execute(
+                    select(BeneficiaryCustomerMappingModel).where(
+                        and_(
+                            BeneficiaryCustomerMappingModel.beneficiary_id == bm_obj.public_id,
+                            BeneficiaryCustomerMappingModel.is_active == True,
+                            BeneficiaryCustomerMappingModel.is_deleted == False,
+                        )
+                    )
+                )
+            ).scalars().first()
+            if mapping_row:
+                cust_uuid = mapping_row.customer_id
+                target_company_id = getattr(mapping_row, "company_id", None)
+        if target_company_id is None and cust_uuid is not None:
+            cust_row = (
+                await db.execute(select(CustomerModel).where(CustomerModel.public_id == cust_uuid))
+            ).scalars().first()
+            if cust_row:
+                target_company_id = getattr(cust_row, "company_id", None)
+
+    if auth_company_id and target_company_id and str(auth_company_id) != str(target_company_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cross-company beneficiary favourite modification is prohibited.",
+        )
+
+    canonical_uuid = (b_obj.public_id if b_obj else None) or (bm_obj.public_id if bm_obj else None) or target_uuid
+
+    # Try existing stored procedure first; always rollback on error so asyncpg session stays valid
+    if canonical_uuid:
         try:
             sp_res = await db.execute(
                 text("SELECT public_id, is_favourite, status FROM public.sp_toggle_beneficiary_favorite(:pid);"),
-                {"pid": target_uuid}
+                {"pid": canonical_uuid},
             )
             row = sp_res.first()
-            if row and row.status == "SUCCESS":
+            if row and getattr(row, "status", None) == "SUCCESS":
                 await db.commit()
                 return APIResponse(
                     message="Beneficiary favorite state toggled successfully via Stored Procedure",
                     data={
                         "beneficiary_id": str(row.public_id),
-                        "is_favorite": row.is_favourite,
-                        "is_favourite": row.is_favourite,
-                        "source": "STORED_PROCEDURE"
-                    }
+                        "is_favorite": bool(row.is_favourite),
+                        "is_favourite": bool(row.is_favourite),
+                        "source": "STORED_PROCEDURE",
+                    },
                 )
         except Exception as sp_err:
-            print(f"[BENEFICIARY FAVORITE SP NOTICE] {sp_err}. Falling back to atomic SQL.")
+            await db.rollback()
+            logging.getLogger(__name__).warning("[BENEFICIARY FAVORITE SP NOTICE] %s. Using ORM atomic toggle.", sp_err)
 
-    # Fallback atomic update
-    is_fav = False
-    if target_uuid:
-        b_stmt = select(BeneficiaryModel).where(BeneficiaryModel.public_id == target_uuid)
-        b_obj = (await db.execute(b_stmt)).scalars().first()
-        if b_obj:
-            b_obj.is_favourite = not (b_obj.is_favourite or False)
-            b_obj.updated_date = _now()
-            is_fav = b_obj.is_favourite
-        
-        bm_stmt = select(BeneficiaryMasterModel).where(BeneficiaryMasterModel.public_id == target_uuid)
-        bm_obj = (await db.execute(bm_stmt)).scalars().first()
-        if bm_obj:
-            bm_obj.is_favourite = is_fav
-            bm_obj.updated_at = _now()
-    else:
-        # String/code match
-        await db.execute(
-            text("UPDATE beneficiary SET is_favourite = NOT COALESCE(is_favourite, false), updated_date = NOW() WHERE beneficiary_code = :code OR id::text = :code"),
-            {"code": beneficiary_id}
-        )
-        await db.execute(
-            text("UPDATE beneficiary_master SET is_favourite = NOT COALESCE(is_favourite, false), updated_at = NOW() WHERE beneficiary_code = :code OR id::text = :code"),
-            {"code": beneficiary_id}
-        )
+    # Authoritative ORM toggle across both legacy BeneficiaryModel and EPIC-014 BeneficiaryMasterModel
+    current_fav = False
+    if b_obj is not None and b_obj.is_favourite is not None:
+        current_fav = bool(b_obj.is_favourite)
+    elif bm_obj is not None and bm_obj.is_favourite is not None:
+        current_fav = bool(bm_obj.is_favourite)
+
+    is_fav = not current_fav
+
+    if b_obj is not None:
+        b_obj.is_favourite = is_fav
+        b_obj.updated_date = now_utc
+
+    if bm_obj is not None:
+        bm_obj.is_favourite = is_fav
+        bm_obj.updated_date = now_utc
 
     await db.commit()
 
     return APIResponse(
         message="Beneficiary favorite state updated successfully",
         data={
-            "beneficiary_id": str(beneficiary_id),
+            "beneficiary_id": str(canonical_uuid or raw_id),
             "is_favorite": is_fav,
             "is_favourite": is_fav,
-            "source": "DATABASE"
-        }
+            "source": "DATABASE",
+        },
     )
 
 

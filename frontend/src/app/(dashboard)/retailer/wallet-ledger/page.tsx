@@ -1,8 +1,8 @@
 "use client";
 
 import React from "react";
-import WalletStatementPage from "@/app/(dashboard)/retailer/wallet-statement/page";
+import { RetailerTransactionReport } from "@/modules/reports/RetailerTransactionReport";
 
 export default function RetailerWalletLedgerPage() {
-  return <WalletStatementPage />;
+  return <RetailerTransactionReport />;
 }

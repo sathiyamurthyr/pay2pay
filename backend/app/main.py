@@ -650,6 +650,14 @@ app.include_router(bank_deposit_router.router, prefix="/v1")
 app.include_router(bank_deposit_router.router, prefix=f"{settings.API_V1_STR}/api/v1")
 app.include_router(bank_deposit_router.router, prefix="/api")
 app.include_router(bank_deposit_router.router, prefix="")
+
+import app.infrastructure.db.mobile_recharge_models as _mobile_recharge_models
+from app.presentation.api.v1 import mobile_recharge_router
+app.include_router(mobile_recharge_router.router, prefix=settings.API_V1_STR)
+app.include_router(mobile_recharge_router.router, prefix="/v1")
+app.include_router(mobile_recharge_router.router, prefix=f"{settings.API_V1_STR}/api/v1")
+app.include_router(mobile_recharge_router.router, prefix="/api")
+app.include_router(mobile_recharge_router.router, prefix="")
 app.include_router(observability_router)
 
 @app.get("/health", tags=["Health"])

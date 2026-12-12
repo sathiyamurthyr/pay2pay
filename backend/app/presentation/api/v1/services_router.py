@@ -64,6 +64,8 @@ SERVICE_SUBMENU_MAPPINGS: Dict[str, List[str]] = {
 DEFAULT_SERVICES = [
     {"code": "DMT", "name": "Domestic Money Transfer (DMT)", "default_enabled": True},
     {"code": "RECHARGE", "name": "Mobile & DTH Recharge", "default_enabled": True},
+    {"code": "MOBILE_PREPAID", "name": "Mobile Prepaid Recharge", "default_enabled": True},
+    {"code": "MOBILE_POSTPAID", "name": "Mobile Postpaid Bill Payment", "default_enabled": True},
     {"code": "AEPS", "name": "Aadhaar Enabled Payment System (AePS)", "default_enabled": True},
     {"code": "BBPS", "name": "Bharat Bill Payment System (BBPS)", "default_enabled": True},
     {"code": "POS_TOPUP", "name": "POS Card Settlement Top-Up", "default_enabled": True},

@@ -10,7 +10,7 @@ import {
   Sliders, UploadCloud, Cpu, BookOpen, Wallet, Scale, Send, BarChart3, Activity,
   Ticket, Landmark, GitMerge, CheckSquare, Bell, Zap, Fingerprint, Volume2, Music,
   Globe, Sparkles, Search, X, PanelLeftClose, PanelLeftOpen, AlertTriangle, Layers,
-  Megaphone, Terminal, Star, Pin, MessageSquare, Briefcase
+  Megaphone, Terminal, Star, Pin, MessageSquare, Briefcase, Smartphone, Clock
 } from "lucide-react";
 
 import { useAuth } from "@/lib/auth";
@@ -60,83 +60,114 @@ const ADMIN_ICON_MAP: Record<string, React.ElementType> = {
   Sliders, UploadCloud, Cpu, BookOpen, Wallet, Scale, Send, BarChart3, Activity,
   Ticket, Landmark, GitMerge, CheckSquare, Bell, Zap, Fingerprint, Volume2, Music,
   Globe, Sparkles, Search, AlertTriangle, Layers, Megaphone, Terminal, Star, Pin,
-  MessageSquare, Briefcase,
+  MessageSquare, Briefcase, Smartphone, Clock,
 };
 
-// ─── ADMIN PORTAL MENU STRUCTURE (Strict Governance & Administration) ───
+// ─── ADMIN PORTAL MENU STRUCTURE (Standardized: 1 Functionality = 1 Menu = 1 Dedicated Page) ───
 const ADMIN_NAV: NavCategory[] = [
   {
-    category: "Main",
+    category: "Overview",
     items: [
       { label: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
+      { label: "Operations Live Status", href: "/ops-dashboard", icon: Activity },
     ],
   },
   {
-    category: "Administration",
+    category: "Company & Organization",
     items: [
-      { label: "Company", href: "/companies", icon: Building2 },
+      { label: "Companies", href: "/companies", icon: Building2 },
       { label: "Company Profile", href: "/admin/company-profile", icon: Briefcase, badge: "Live" },
-      { label: "Organization", href: "/organization", icon: Network },
-      { label: "RM", href: "/organization/transfers", icon: UserCircle },
-      { label: "Super Distributor", href: "/retailers", icon: Store },
-      { label: "Distributor", href: "/retailers", icon: Store },
-      { label: "Retailer", href: "/retailers", icon: Store },
+      { label: "Organization Hierarchy", href: "/organization", icon: Network },
+      { label: "Relationship Managers", href: "/organization/rms", icon: UserCircle },
+      { label: "Hierarchy Transfers", href: "/organization/transfers", icon: ArrowLeftRight },
+      { label: "Super Distributors", href: "/admin/super-distributors", icon: Building2 },
+      { label: "Distributors", href: "/admin/distributors", icon: Users },
+      { label: "Retailers", href: "/retailers", icon: Store },
       { label: "Account Migration", href: "/admin/migration", icon: ArrowLeftRight, badge: "Admin" },
-      { label: "Entity User", href: "/wallet-ledger/wallets", icon: Wallet },
-      { label: "Manual Top-up", href: "/wallet-ledger/manual-topup", icon: ArrowLeftRight },
-      { label: "Topup Requests", href: "/operations/topup-requests", icon: ArrowLeftRight, badge: "Live" },
-      { label: "Deposit Bank Accounts", href: "/admin/bank-deposits/banks", icon: Landmark, badge: "New" },
-      { label: "POS Machine", href: "/machines", icon: CreditCard },
+      { label: "POS Machines", href: "/machines", icon: CreditCard },
+    ],
+  },
+  {
+    category: "Users & Security",
+    items: [
       { label: "Users", href: "/users", icon: Users },
       { label: "User Creation", href: "/users/create", icon: UserPlus, badge: "New" },
-      { label: "Roles", href: "/roles", icon: ShieldCheck },
+      { label: "Roles & Permissions", href: "/roles", icon: ShieldCheck },
+      { label: "API Keys", href: "/developer/api-keys", icon: Key },
+      { label: "Webhook Endpoints", href: "/developer/webhooks", icon: Webhook },
+      { label: "Security Secrets", href: "/settings/secrets", icon: ShieldCheck },
+      { label: "Secret Audit Logs", href: "/settings/secret-audit", icon: ScrollText },
     ],
   },
   {
-    category: "Configuration",
+    category: "Approvals & Operations",
+    items: [
+      { label: "Retailer KYC Approvals", href: "/approvals/retailers", icon: CheckSquare },
+      { label: "Distributor KYC Approvals", href: "/approvals/distributors", icon: CheckSquare },
+      { label: "Super Distributor KYC Approvals", href: "/approvals/super-distributors", icon: CheckSquare },
+      { label: "Topup Requests", href: "/operations/topup-requests", icon: ArrowLeftRight, badge: "Live" },
+      { label: "Deposit Approvals", href: "/admin/bank-deposits/approvals", icon: CheckSquare, badge: "New" },
+      { label: "Wallet Adjustments", href: "/wallet-ledger/wallets", icon: Wallet },
+      { label: "Financial Approvals", href: "/financial-config/approvals", icon: Scale },
+      { label: "BPM Config Approvals", href: "/bpm/approvals", icon: CheckSquare },
+      { label: "High-Value Tasks", href: "/bpm/tasks", icon: AlertTriangle },
+      { label: "Manual Status Sync", href: "/admin/operations/transaction-status-update", icon: ArrowLeftRight },
+    ],
+  },
+  {
+    category: "Wallet, Banking & Settlements",
+    items: [
+      { label: "Entity Wallets", href: "/wallet-ledger/entity-wallets", icon: Wallet },
+      { label: "Manual Top-up", href: "/wallet-ledger/manual-topup", icon: ArrowLeftRight },
+      { label: "Chart of Accounts", href: "/wallet-ledger/chart-of-accounts", icon: BookOpen },
+      { label: "Deposit Bank Accounts", href: "/admin/bank-deposits/banks", icon: Landmark, badge: "New" },
+      { label: "Deposit Charges", href: "/admin/bank-deposits/charges", icon: Scale, badge: "New" },
+      { label: "Payout Switch", href: "/payouts/gateways", icon: ArrowLeftRight, badge: "Live" },
+      { label: "Payout Slabs", href: "/configuration/payout-slabs", icon: Layers, badge: "New" },
+      { label: "Settlement Batches", href: "/settlements/batches", icon: Receipt },
+      { label: "Settlement Transactions", href: "/settlements/transactions", icon: TrendingUp },
+      { label: "Wallet Reconciliation", href: "/wallet-ledger/reconciliation", icon: Wallet },
+    ],
+  },
+  {
+    category: "Platform Configuration & Policies",
     items: [
       { label: "Service Availability", href: "/configuration/services", icon: Sliders, badge: "Live" },
-      { label: "Payout Slabs", href: "/configuration/payout-slabs", icon: Layers, badge: "New" },
-      { label: "WhatsApp Alerts", href: "/configuration/whatsapp-alerts", icon: MessageSquare, badge: "Live" },
-      { label: "Payout Switch", href: "/payouts/gateways", icon: ArrowLeftRight, badge: "Live" },
-      { label: "Wallet", href: "/wallet-ledger/entity-wallets", icon: Wallet },
-      { label: "Chart of Accounts", href: "/wallet-ledger/chart-of-accounts", icon: BookOpen },
-      { label: "Transactions", href: "/settlements/transactions", icon: TrendingUp },
-      { label: "Commission", href: "/financial-config/rules", icon: BookOpen },
-      { label: "Charges", href: "/financial-config/approvals", icon: Scale },
-      { label: "Deposit Charges", href: "/admin/bank-deposits/charges", icon: Scale, badge: "New" },
+      { label: "POS Settlement Modes", href: "/configuration/pos-modes", icon: Layers },
+      { label: "POS MDR Config", href: "/machines/mdr", icon: Scale },
+      { label: "POS Services Config", href: "/machines/services", icon: Sliders },
+      { label: "Customer KYC Config", href: "/configuration/identity-verification", icon: ShieldCheck },
+      { label: "Bank Verification Config", href: "/configuration/bank-verification", icon: Landmark },
       { label: "Customer Policy", href: "/policies", icon: Sliders },
       { label: "Beneficiary Policy", href: "/policies/evaluator", icon: Sliders },
-      { label: "Risk", href: "/fraud/rules", icon: ShieldAlert },
-      { label: "AML", href: "/compliance/reports", icon: ShieldCheck },
-      { label: "Announcements", href: "/announcements", icon: Megaphone, badge: "Live" },
-      { label: "Notifications", href: "/notifications", icon: Bell },
-      { label: "API", href: "/developer/api-keys", icon: Webhook },
-      { label: "Security", href: "/settings/secrets", icon: Key },
+      { label: "Monthly Limits", href: "/policies/monthly-limits", icon: Scale },
+      { label: "Fraud & Risk Rules", href: "/fraud/rules", icon: ShieldAlert },
+      { label: "Financial MDR Rules", href: "/financial-config/mdr", icon: Scale },
+      { label: "Financial GST Rules", href: "/financial-config/gst", icon: Receipt },
+      { label: "Financial TDS Rules", href: "/financial-config/tds", icon: FileText },
+      { label: "Financial Commission Rules", href: "/financial-config/commission", icon: BookOpen },
+      { label: "Financial Settlement Rules", href: "/financial-config/settlement", icon: Clock },
     ],
   },
   {
-    category: "Approvals",
+    category: "Mobile Recharge",
     items: [
-      { label: "Topup Requests", href: "/operations/topup-requests", icon: ArrowLeftRight, badge: "P0" },
-      { label: "Deposit Approvals", href: "/admin/bank-deposits/approvals", icon: CheckSquare, badge: "New" },
-      { label: "KYC & Onboarding", href: "/approvals", icon: CheckSquare },
-      { label: "Settlement", href: "/settlements/batches", icon: Receipt },
-      { label: "Wallet Adjustments", href: "/wallet-ledger/wallets", icon: Wallet },
-      { label: "Configuration", href: "/bpm/approvals", icon: CheckSquare },
-      { label: "High Value", href: "/bpm/tasks", icon: AlertTriangle },
+      { label: "Recharge Provider & Balance", href: "/admin/mobile-recharge/provider", icon: Key, badge: "Live" },
+      { label: "Recharge Operators", href: "/admin/mobile-recharge/operators", icon: Smartphone, badge: "Live" },
+      { label: "Recharge Commissions", href: "/admin/mobile-recharge/commissions", icon: Sliders },
+      { label: "Recharge Transactions", href: "/admin/mobile-recharge/transactions", icon: Receipt },
     ],
   },
   {
-    category: "Monitoring",
+    category: "BBPS & QR Collections",
     items: [
-      { label: "Services", href: "/ops-dashboard", icon: Activity },
-      { label: "API Logs", href: "/operations/api-logs", icon: Terminal },
-      { label: "Queues", href: "/bpm/queues", icon: GitMerge },
-      { label: "API", href: "/developer-dashboard", icon: Code },
-      { label: "Wallet", href: "/wallet-ledger/reconciliation", icon: Wallet },
-      { label: "Settlement", href: "/settlement-dashboard", icon: TrendingUp },
-      { label: "Database", href: "/compliance-dashboard", icon: Landmark },
+      { label: "CC BBPS Transactions", href: "/admin/cc-bill-pay/transactions", icon: CreditCard },
+      { label: "CC BBPS MDR Config", href: "/admin/cc-bill-pay/mdr", icon: Scale },
+      { label: "CC BBPS Vendors", href: "/admin/cc-bill-pay/vendors", icon: Layers },
+      { label: "QR PayIn Transactions", href: "/admin/qr-payin/transactions", icon: Zap },
+      { label: "QR PayIn MDR Config", href: "/admin/qr-payin/mdr", icon: Scale },
+      { label: "QR Partner Terminals", href: "/admin/qr-payin/terminals", icon: Wallet },
+      { label: "QR Receipt OCR Reviews", href: "/admin/qr-payin/ocr-reviews", icon: FileText },
     ],
   },
   {
@@ -180,20 +211,39 @@ const ADMIN_NAV: NavCategory[] = [
     ],
   },
   {
-    category: "Reports",
+    category: "Communications & Alerts",
     items: [
-      { label: "Transaction Report", href: "/admin/reports/transactions", icon: FileText, badge: "Master" },
+      { label: "Admin WhatsApp Alerts", href: "/configuration/whatsapp-alerts/admin", icon: MessageSquare, badge: "Live" },
+      { label: "Retailer WhatsApp Alerts", href: "/configuration/whatsapp-alerts/retailer", icon: MessageSquare },
+      { label: "Announcements", href: "/announcements", icon: Megaphone, badge: "Live" },
+      { label: "System Notifications", href: "/notifications", icon: Bell },
+      { label: "Notification Templates", href: "/notifications/templates", icon: FileText },
+    ],
+  },
+  {
+    category: "Reports, Monitoring & Error Audit",
+    items: [
+      { label: "Master Transaction Report", href: "/admin/reports/transactions", icon: FileText, badge: "Master" },
       { label: "Transaction Ledger", href: "/admin/reports/transaction-ledger", icon: ScrollText },
       { label: "PayIn Report", href: "/admin/reports/payin-transactions", icon: TrendingUp, badge: "Live" },
       { label: "Payout Report", href: "/admin/reports/payout-transactions", icon: FileText },
       { label: "GST Report", href: "/admin/reports/gst", icon: Receipt, badge: "P0" },
-      { label: "Report Center", href: "/retailer/reports", icon: FileText },
-      { label: "Settlement", href: "/settlement-processing/batches", icon: FileText },
-      { label: "Wallet", href: "/settlement-processing/journals", icon: FileText },
-      { label: "Retailers", href: "/retailer-dashboard", icon: BarChart3 },
-      { label: "Machines", href: "/machine-dashboard", icon: CreditCard },
-      { label: "Audit", href: "/compliance/audit-explorer", icon: ScrollText },
-      { label: "Reconciliation", href: "/mis-dashboard", icon: Scale },
+      { label: "Daily Open/Close Report", href: "/admin/reports/daily-open-close", icon: BarChart3 },
+      { label: "Settlement Processing Batches", href: "/settlement-processing/batches", icon: FileText },
+      { label: "Settlement Journals", href: "/settlement-processing/journals", icon: FileText },
+      { label: "Compliance & AML Reports", href: "/compliance/reports", icon: ShieldCheck },
+      { label: "Audit Explorer", href: "/compliance/audit-explorer", icon: ScrollText },
+      { label: "MIS Reconciliation", href: "/mis-dashboard", icon: Scale },
+      { label: "Vendor API Error Logs", href: "/admin/error-management/api-logs", icon: ShieldAlert },
+      { label: "Error Code Rules", href: "/admin/error-management/rules", icon: Sliders },
+      { label: "Error Reversal Audit", href: "/admin/error-management/reversals", icon: ArrowLeftRight },
+      { label: "Operations Alerts", href: "/operations/alerts", icon: Bell },
+      { label: "BPM Queues", href: "/bpm/queues", icon: GitMerge },
+      { label: "Developer API Monitor", href: "/developer-dashboard", icon: Code },
+      { label: "Settlement Monitor", href: "/settlement-dashboard", icon: TrendingUp },
+      { label: "Compliance Monitor", href: "/compliance-dashboard", icon: Landmark },
+      { label: "Retailer Analytics", href: "/retailer-dashboard", icon: BarChart3 },
+      { label: "POS Machine Analytics", href: "/machine-dashboard", icon: CreditCard },
     ],
   },
 ];
@@ -372,11 +422,12 @@ export const Sidebar: React.FC<SidebarProps> = ({ alwaysExpanded = true }) => {
 
       if (isCrm) {
         const allowedLabels: Record<string, string[]> = {
-          "Main": ["Dashboard"],
-          "Administration": ["Super Distributor", "Distributor", "Retailer", "POS Machine"],
-          "Configuration": ["Customer Policy", "Notifications", "Announcements"],
-          "Approvals": ["KYC & Onboarding"],
-          "Reports": ["Transaction Report", "Transaction Ledger", "PayIn Report", "Payout Report", "GST Report", "Settlement", "Wallet", "Retailers", "Machines", "Audit", "Reconciliation"],
+          "Overview": ["Dashboard"],
+          "Company & Organization": ["Super Distributors", "Distributors", "Retailers", "POS Machines"],
+          "Platform Configuration & Policies": ["Customer Policy"],
+          "Communications & Alerts": ["System Notifications", "Announcements"],
+          "Approvals & Operations": ["Retailer KYC Approvals", "Distributor KYC Approvals", "Super Distributor KYC Approvals"],
+          "Reports, Monitoring & Error Audit": ["Master Transaction Report", "Transaction Ledger", "PayIn Report", "Payout Report", "GST Report", "Settlement Processing Batches", "Settlement Journals", "Retailer Analytics", "POS Machine Analytics", "Audit Explorer", "MIS Reconciliation"],
         };
         baseNav = ADMIN_NAV.map((cat) => {
           const allowed = allowedLabels[cat.category];
@@ -386,10 +437,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ alwaysExpanded = true }) => {
         }).filter(Boolean) as NavCategory[];
       } else if (isRm) {
         const allowedLabels: Record<string, string[]> = {
-          "Main": ["Dashboard"],
-          "Administration": ["Organization", "RM", "Super Distributor", "Distributor", "Retailer", "POS Machine"],
-          "Approvals": ["KYC & Onboarding"],
-          "Reports": ["Transaction Report", "Transaction Ledger", "PayIn Report", "Payout Report", "GST Report", "Retailers", "Machines"],
+          "Overview": ["Dashboard"],
+          "Company & Organization": ["Organization Hierarchy", "Relationship Managers", "Hierarchy Transfers", "Super Distributors", "Distributors", "Retailers", "POS Machines"],
+          "Approvals & Operations": ["Retailer KYC Approvals", "Distributor KYC Approvals", "Super Distributor KYC Approvals"],
+          "Reports, Monitoring & Error Audit": ["Master Transaction Report", "Transaction Ledger", "PayIn Report", "Payout Report", "GST Report", "Retailer Analytics", "POS Machine Analytics"],
         };
         baseNav = ADMIN_NAV.map((cat) => {
           const allowed = allowedLabels[cat.category];
@@ -399,11 +450,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ alwaysExpanded = true }) => {
         }).filter(Boolean) as NavCategory[];
       } else if (isFinance) {
         const allowedLabels: Record<string, string[]> = {
-          "Main": ["Dashboard"],
-          "Administration": ["Entity User", "Manual Top-up", "Topup Requests"],
-          "Configuration": ["Payout Switch", "Wallet", "Chart of Accounts", "Transactions", "Commission", "Charges"],
-          "Approvals": ["Topup Requests", "Settlement", "Wallet Adjustments"],
-          "Reports": ["Transaction Report", "Transaction Ledger", "PayIn Report", "Payout Report", "GST Report", "Settlement", "Wallet", "Reconciliation"],
+          "Overview": ["Dashboard"],
+          "Approvals & Operations": ["Topup Requests", "Financial Approvals", "Wallet Adjustments"],
+          "Wallet, Banking & Settlements": ["Manual Top-up", "Payout Switch", "Entity Wallets", "Chart of Accounts", "Settlement Transactions", "Settlement Batches"],
+          "Platform Configuration & Policies": ["Financial MDR Rules", "Financial GST Rules", "Financial TDS Rules", "Financial Commission Rules", "Financial Settlement Rules"],
+          "Reports, Monitoring & Error Audit": ["Master Transaction Report", "Transaction Ledger", "PayIn Report", "Payout Report", "GST Report", "Daily Open/Close Report", "Settlement Processing Batches", "Settlement Journals", "MIS Reconciliation"],
         };
         baseNav = ADMIN_NAV.map((cat) => {
           const allowed = allowedLabels[cat.category];
@@ -413,10 +464,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ alwaysExpanded = true }) => {
         }).filter(Boolean) as NavCategory[];
       } else if (isCompliance) {
         const allowedLabels: Record<string, string[]> = {
-          "Main": ["Dashboard"],
-          "Configuration": ["Customer Policy", "Beneficiary Policy", "Risk", "AML", "Security"],
-          "Approvals": ["KYC & Onboarding", "High Value"],
-          "Reports": ["Transaction Report", "Audit", "GST Report"],
+          "Overview": ["Dashboard"],
+          "Users & Security": ["Security Secrets", "Secret Audit Logs"],
+          "Platform Configuration & Policies": ["Customer Policy", "Beneficiary Policy", "Monthly Limits", "Fraud & Risk Rules"],
+          "Approvals & Operations": ["Retailer KYC Approvals", "Distributor KYC Approvals", "Super Distributor KYC Approvals", "High-Value Tasks"],
+          "Reports, Monitoring & Error Audit": ["Master Transaction Report", "Compliance & AML Reports", "Audit Explorer", "GST Report", "Compliance Monitor"],
         };
         baseNav = ADMIN_NAV.map((cat) => {
           const allowed = allowedLabels[cat.category];
@@ -427,42 +479,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ alwaysExpanded = true }) => {
       }
     }
 
-    if (isNear4You) {
-      const hasAdminQr = baseNav.some((c) => c.items.some((it) => it.href === "/admin/qr-payin"));
-      if (!hasAdminQr) {
-        baseNav = baseNav.map((c) => ({ ...c, items: [...c.items] }));
-        const payinCat =
-          baseNav.find((c) => c.category.toLowerCase().includes("payin")) ||
-          baseNav.find((c) => c.category.toLowerCase().includes("report")) ||
-          baseNav[0];
-        if (payinCat) {
-          payinCat.items.unshift({
-            label: "QR Payment Management",
-            href: "/admin/qr-payin",
-            icon: Zap,
-          });
-        }
-      }
-      const hasAdminCc = baseNav.some((c) => c.items.some((it) => it.href === "/admin/cc-bill-pay"));
-      if (!hasAdminCc) {
-        baseNav = baseNav.map((c) => ({ ...c, items: [...c.items] }));
-        const payinCat =
-          baseNav.find((c) => c.category.toLowerCase().includes("payin")) ||
-          baseNav.find((c) => c.category.toLowerCase().includes("report")) ||
-          baseNav[0];
-        if (payinCat) {
-          payinCat.items.unshift({
-            label: "CC BBPS Management",
-            href: "/admin/cc-bill-pay",
-            icon: CreditCard,
-          });
-        }
-      }
-    } else {
+    if (!isNear4You) {
       baseNav = baseNav
         .map((c) => ({
           ...c,
-          items: c.items.filter((it) => it.href !== "/admin/qr-payin" && it.href !== "/admin/cc-bill-pay"),
+          items: c.items.filter(
+            (it) => !it.href.startsWith("/admin/qr-payin") && !it.href.startsWith("/admin/cc-bill-pay")
+          ),
         }))
         .filter((c) => c.items.length > 0);
     }

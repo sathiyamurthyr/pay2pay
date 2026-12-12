@@ -1430,7 +1430,7 @@ class BbpsUnifiedService:
             txn.bbps_status = "FAILED"
             return
 
-        rev_txn_id = f"REV-{txn.order_id}"
+        rev_ref_id = f"REV-{txn.order_id}"
         rev_dto = WalletAdjustmentDTO(
             user_ref_id=txn.user_ref_id,
             user_type_ref_id=txn.user_type_ref_id,
@@ -1441,21 +1441,21 @@ class BbpsUnifiedService:
             payout_amount=float(_d2(txn.bill_amount)),
             charge_amount=float(_d2(txn.service_charge)),
             gst_amount=float(_d2(txn.gst_amount)),
-            service_name="REFUND",
+            service_name="BBPS",
             wallet_type="MAIN",
             user_type="RETAILER",
-            txn_id=rev_txn_id,
-            ref_id=txn.order_id,
+            txn_id=txn.order_id,
+            ref_id=rev_ref_id,
             table_ref_id=str(txn.public_id),
             company_ref_id=txn.company_ref_id,
-            narration=f"Reversal for failed BBPS {txn.service_name} {txn.order_id}",
+            narration=f"Reversal for BBPS {txn.service_name} – Original TID: {txn.order_id}",
             actor_id=str(txn.user_uuid),
             actor_name=actor_email,
         )
         rev_res = await WalletBalanceAdjustmentService.execute_wallet_balance_update(db, rev_dto)
         txn.bbps_status = "FAILED"
         if rev_res.success:
-            txn.reversal_txn_id = rev_res.txn_id
+            txn.reversal_txn_id = rev_ref_id
             txn.reversal_status = "REVERSED"
             txn.reversal_amount = float(_d2(txn.total_debit))
         else:
@@ -1472,13 +1472,13 @@ class BbpsUnifiedService:
                 service_ref_id=txn.service_ref_id,
                 biller_ref_id=txn.biller_ref_id,
                 order_id=txn.order_id,
-                reversal_txn_id=rev_txn_id,
+                reversal_txn_id=rev_ref_id,
                 reversal_amount=float(_d2(txn.total_debit)),
                 reversal_status=txn.reversal_status,
                 reason=reason,
             )
         )
-        await cls._audit(db, txn, "REVERSAL_EXECUTED", actor_email, {"reversal_txn_id": rev_txn_id, "reversal_status": txn.reversal_status})
+        await cls._audit(db, txn, "REVERSAL_EXECUTED", actor_email, {"reversal_txn_id": rev_ref_id, "reversal_status": txn.reversal_status})
 
     @staticmethod
     def serialize_transaction(t: BbpsTransactionModel) -> Dict[str, Any]:

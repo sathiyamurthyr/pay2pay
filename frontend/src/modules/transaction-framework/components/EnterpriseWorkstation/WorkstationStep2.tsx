@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { useRetailerStore } from "@/stores/use-retailer-store";
 import { useTransactionMemoryStore } from "@/stores/use-transaction-memory-store";
@@ -32,6 +32,7 @@ import {
   LinearProgress,
 } from "@mui/material";
 import { retailerApi } from "@/services/retailer-api";
+import { notificationUI } from "@/services/notification-ui-service";
 
 import SearchIcon from "@mui/icons-material/Search";
 import StarIcon from "@mui/icons-material/Star";
@@ -90,6 +91,7 @@ export interface WorkstationStep2Props {
   beneficiaries: BeneficiaryData[];
   selectedBeneficiary: BeneficiaryData | null;
   onSelectBeneficiary: (b: BeneficiaryData) => void;
+  onToggleBeneficiaryFavorite?: (beneficiaryId: string) => Promise<any>;
   amount: number;
   onAmountChange: (val: number) => void;
   pricingResult: PricingEvaluationResult;
@@ -374,6 +376,7 @@ export const WorkstationStep2: React.FC<WorkstationStep2Props> = ({
   beneficiaries,
   selectedBeneficiary,
   onSelectBeneficiary,
+  onToggleBeneficiaryFavorite,
   amount,
   onAmountChange,
   pricingResult: initialPricingResult,
@@ -553,6 +556,7 @@ export const WorkstationStep2: React.FC<WorkstationStep2Props> = ({
   const hasInsufficientWallet = amount > 0 && totalDebit > (pricingResult?.walletBalance ?? 0);
 
   const [localBeneficiaries, setLocalBeneficiaries] = useState<BeneficiaryData[]>(beneficiaries);
+  const togglingFavIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     setLocalBeneficiaries(beneficiaries);
   }, [beneficiaries]);
@@ -562,16 +566,42 @@ export const WorkstationStep2: React.FC<WorkstationStep2Props> = ({
       e.stopPropagation();
       e.preventDefault();
     }
+    if (!bId || togglingFavIdsRef.current.has(bId)) return;
+
+    const currentItem = localBeneficiaries.find((b) => b.id === bId || b.beneficiaryCode === bId);
+    const previousFav = Boolean(currentItem?.isFavorite);
+    togglingFavIdsRef.current.add(bId);
+
     setLocalBeneficiaries((prev) =>
-      prev.map((b) => (b.id === bId ? { ...b, isFavorite: !b.isFavorite } : b))
+      prev.map((b) => (b.id === bId || b.beneficiaryCode === bId ? { ...b, isFavorite: !previousFav } : b))
     );
     try {
-      await retailerApi.toggleBeneficiaryFavorite(bId);
-    } catch (err) {
+      const res = onToggleBeneficiaryFavorite
+        ? await onToggleBeneficiaryFavorite(bId)
+        : await retailerApi.toggleBeneficiaryFavorite(bId);
+
+      if (res?.status === "ERROR" || res?.success === false) {
+        throw new Error(res?.message || "Failed to update beneficiary favorite state");
+      }
+
+      const rawFav = res?.data?.is_favourite ?? res?.data?.is_favorite;
+      const finalFav = typeof rawFav === "boolean" ? rawFav : !previousFav;
+      setLocalBeneficiaries((prev) =>
+        prev.map((b) => (b.id === bId || b.beneficiaryCode === bId ? { ...b, isFavorite: finalFav } : b))
+      );
+    } catch (err: any) {
       console.error("Failed to toggle beneficiary favorite in DB:", err);
       setLocalBeneficiaries((prev) =>
-        prev.map((b) => (b.id === bId ? { ...b, isFavorite: !b.isFavorite } : b))
+        prev.map((b) => (b.id === bId || b.beneficiaryCode === bId ? { ...b, isFavorite: previousFav } : b))
       );
+      notificationUI.failure({
+        title: "Favourite Update Failed",
+        description: err?.response?.data?.detail || err?.message || "Unable to update favourite status. Please try again.",
+        mode: "toast",
+        dedupeKey: `fav-err-${bId}`,
+      });
+    } finally {
+      togglingFavIdsRef.current.delete(bId);
     }
   };
 
@@ -1174,13 +1204,14 @@ export const WorkstationStep2: React.FC<WorkstationStep2Props> = ({
                               <TooltipIconButton
                                 tooltip={b.isFavorite ? "Remove from Favorites" : "Mark as Favorite"}
                                 ariaLabel={b.isFavorite ? "Remove from Favorites" : "Mark as Favorite"}
+                                testId={`mobile-fav-bene-${b.id}`}
                                 onClick={(e) => handleToggleBeneficiaryFavorite(b.id, e)}
-                                sx={{ p: 0.25 }}
+                                sx={{ p: 0.25, "&:hover": { transform: "scale(1.12)" } }}
                               >
                                 {b.isFavorite ? (
                                   <StarIcon sx={{ color: "#F59E0B", fontSize: 16 }} />
                                 ) : (
-                                  <StarBorderIcon sx={{ color: "#94A3B8", fontSize: 16 }} />
+                                  <StarBorderIcon sx={{ color: "#94A3B8", fontSize: 16, "&:hover": { color: "#A20A3A" } }} />
                                 )}
                               </TooltipIconButton>
                             </Box>
@@ -1414,8 +1445,9 @@ export const WorkstationStep2: React.FC<WorkstationStep2Props> = ({
                                     <TooltipIconButton
                                       tooltip={b.isFavorite ? "Remove from Favorites" : "Mark as Favorite"}
                                       ariaLabel={b.isFavorite ? "Remove from Favorites" : "Mark as Favorite"}
+                                      testId={`desktop-fav-bene-${b.id}`}
                                       onClick={(e) => handleToggleBeneficiaryFavorite(b.id, e)}
-                                      sx={{ p: 0.25, flexShrink: 0 }}
+                                      sx={{ p: 0.25, flexShrink: 0, "&:hover": { transform: "scale(1.12)" } }}
                                     >
                                       {b.isFavorite ? (
                                         <StarIcon sx={{ color: "#F59E0B", fontSize: 15 }} />

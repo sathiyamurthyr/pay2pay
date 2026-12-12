@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import Link from "next/link";
 import {
   Box,
   Button,
@@ -21,14 +20,12 @@ import {
   Paper,
   Stack,
   Switch,
-  Tab,
   Table,
   TableBody,
   TableCell,
   TableContainer,
   TableHead,
   TableRow,
-  Tabs,
   TextField,
   Typography,
 } from "@mui/material";
@@ -40,6 +37,7 @@ import RefreshRoundedIcon from "@mui/icons-material/RefreshRounded";
 import CalculateRoundedIcon from "@mui/icons-material/CalculateRounded";
 import apiClient from "@/lib/api";
 import { AlertBanner, type AlertBannerSeverity } from "@/components/common/AlertBanner";
+import { AdminPageHeader } from "@/components/admin/AdminPageHeader";
 
 export type CommercialTab = "config" | "vendor" | "n4y" | "gst" | "audit" | "profitability";
 
@@ -396,49 +394,41 @@ export function CommercialManagementWorkspace({ activeTab }: { activeTab: Commer
     </TableContainer>
   );
 
+  const currentMeta = TAB_ROUTES.find((t) => t.key === activeTab) ?? TAB_ROUTES[0];
+
   return (
     <Box sx={{ maxWidth: 1360, mx: "auto", p: { xs: 1.5, md: 2.5 } }}>
-      {/* Header */}
-      <Stack direction={{ xs: "column", sm: "row" }} justifyContent="space-between" alignItems={{ sm: "center" }} spacing={1.5} sx={{ mb: 2 }}>
-        <Box>
-          <Typography variant="h5" fontWeight={800} sx={{ color: "#0F172A" }}>
-            MDR &amp; Commercial Charges Management
-          </Typography>
-          <Typography variant="body2" color="text.secondary">
-            Strictly separates internal Vendor Commercial Cost from retailer-facing Near4You Commercial Charges &amp; GST.
-          </Typography>
-        </Box>
-        <Stack direction="row" spacing={1}>
-          <Button variant="outlined" size="small" startIcon={<RefreshRoundedIcon />} onClick={loadData}>
-            Refresh
-          </Button>
-          {(activeTab === "config" || activeTab === "vendor") && (
-            <Button variant="outlined" size="small" startIcon={<AddRoundedIcon />} onClick={() => openCreateDialog("VENDOR")}>
-              Add Vendor Charge
+      <AdminPageHeader
+        title={currentMeta.label}
+        subtitle="Strictly separates internal Vendor Commercial Cost from retailer-facing Near4You Commercial Charges & GST."
+        breadcrumbs={[
+          { label: "MDR & Commercial", href: "/admin/commercial" },
+          { label: currentMeta.label },
+        ]}
+        actions={
+          <Stack direction="row" spacing={1}>
+            <Button variant="outlined" size="small" startIcon={<RefreshRoundedIcon />} onClick={loadData}>
+              Refresh
             </Button>
-          )}
-          {(activeTab === "config" || activeTab === "n4y" || activeTab === "gst") && (
-            <Button
-              variant="contained"
-              size="small"
-              startIcon={<AddRoundedIcon />}
-              onClick={() => openCreateDialog("N4Y")}
-              sx={{ bgcolor: "#A20A3A", "&:hover": { bgcolor: "#880831" } }}
-            >
-              Add Near4You Charge
-            </Button>
-          )}
-        </Stack>
-      </Stack>
-
-      {/* Navigation Tabs */}
-      <Paper variant="outlined" sx={{ mb: 2, borderRadius: 2 }}>
-        <Tabs value={activeTab} variant="scrollable" scrollButtons="auto" sx={{ px: 1 }}>
-          {TAB_ROUTES.map((t) => (
-            <Tab key={t.key} value={t.key} label={t.label} component={Link} href={t.href} sx={{ textTransform: "none", fontWeight: 700 }} />
-          ))}
-        </Tabs>
-      </Paper>
+            {(activeTab === "config" || activeTab === "vendor") && (
+              <Button variant="outlined" size="small" startIcon={<AddRoundedIcon />} onClick={() => openCreateDialog("VENDOR")}>
+                Add Vendor Charge
+              </Button>
+            )}
+            {(activeTab === "config" || activeTab === "n4y" || activeTab === "gst") && (
+              <Button
+                variant="contained"
+                size="small"
+                startIcon={<AddRoundedIcon />}
+                onClick={() => openCreateDialog("N4Y")}
+                sx={{ bgcolor: "#A20A3A", "&:hover": { bgcolor: "#880831" } }}
+              >
+                Add Near4You Charge
+              </Button>
+            )}
+          </Stack>
+        }
+      />
 
       {feedback && (
         <Box sx={{ mb: 2 }}>

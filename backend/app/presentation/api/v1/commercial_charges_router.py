@@ -456,17 +456,26 @@ async def get_mdr_matrix(
     cmp_ref_id: Optional[int] = Query(None),
     vendor_ref_id: Optional[int] = Query(None),
     service_ref_id: Optional[int] = Query(None),
+    service_scope: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
     sample_amount: float = Query(10000.0, gt=0),
     admin: Dict[str, Any] = Depends(require_commercial_admin),
     db: AsyncSession = Depends(get_db),
 ):
     scoped_cmp = _resolve_company_scope(admin, cmp_ref_id) or admin["company_ref_id"]
+    service_codes = None
+    if service_scope:
+        sc = service_scope.strip().upper()
+        if sc == "RECHARGE":
+            service_codes = ["MOBILE_PREPAID_RECHARGE", "MOBILE_POSTPAID_BILL"]
+        elif sc == "ALL":
+            service_codes = []
     items = await CommercialChargesService.get_mdr_matrix(
         db,
         cmp_ref_id=scoped_cmp,
         vendor_ref_id=vendor_ref_id,
         service_ref_id=service_ref_id,
+        service_codes=service_codes,
         search=search,
         sample_amount=sample_amount,
     )

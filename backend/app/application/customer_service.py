@@ -334,7 +334,8 @@ class CustomerService:
                     "accountNumber": (acc_obj.account_number_masked or acc_obj.account_number) if acc_obj else "••••4589",
                     "ifsc": acc_obj.ifsc_code if acc_obj else "IBKL0000630",
                     "bankName": acc_obj.bank_name if acc_obj else "IDBI Bank",
-                    "isVerified": b_item.verification_status == "VERIFIED"
+                    "isVerified": b_item.verification_status == "VERIFIED",
+                    "is_favourite": bool(b_item.is_favourite or False),
                 })
 
             res_k = await db.execute(select(CustomerKycModel).where(

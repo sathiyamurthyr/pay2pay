@@ -18,6 +18,7 @@ export interface EnterpriseWorkstationProps {
   selectedBeneficiary: BeneficiaryData | null;
   onSelectCustomer: (cust: CustomerData) => void;
   onSelectBeneficiary: (b: BeneficiaryData) => void;
+  onToggleBeneficiaryFavorite?: (beneficiaryId: string) => Promise<any>;
   onSearchCustomer: (q: string) => void;
   onResetCustomer?: () => void;
   isSearching?: boolean;
@@ -36,6 +37,7 @@ export const EnterpriseWorkstationModule: React.FC<EnterpriseWorkstationProps> =
   selectedBeneficiary,
   onSelectCustomer,
   onSelectBeneficiary,
+  onToggleBeneficiaryFavorite,
   onSearchCustomer,
   onResetCustomer,
   isSearching = false,
@@ -127,6 +129,7 @@ export const EnterpriseWorkstationModule: React.FC<EnterpriseWorkstationProps> =
             beneficiaries={beneficiaries}
             selectedBeneficiary={selectedBeneficiary}
             onSelectBeneficiary={onSelectBeneficiary}
+            onToggleBeneficiaryFavorite={onToggleBeneficiaryFavorite}
             amount={amount}
             onAmountChange={onAmountChange}
             pricingResult={pricingResult}

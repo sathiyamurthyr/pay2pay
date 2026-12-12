@@ -49,95 +49,142 @@ logger = logging.getLogger("menu_favorite_service")
 # ─── Authoritative Seed Catalog (loaded into public.menu & role_menu_permission) ───
 
 ADMIN_MENU_SEED: List[Dict[str, Any]] = [
-    # Main
-    {"menu_code": "ADMIN_DASHBOARD", "menu_label": "Dashboard", "menu_href": "/dashboard", "menu_category": "Main", "icon_name": "LayoutDashboard", "display_order": 1},
-    # Administration
-    {"menu_code": "ADMIN_COMPANY", "menu_label": "Company", "menu_href": "/companies", "menu_category": "Administration", "icon_name": "Building2", "required_permission_code": "read:company", "display_order": 10},
-    {"menu_code": "ADMIN_COMPANY_PROFILE", "menu_label": "Company Profile", "menu_href": "/admin/company-profile", "menu_category": "Administration", "icon_name": "Briefcase", "badge_text": "Live", "required_permission_code": "read:company", "display_order": 11},
-    {"menu_code": "ADMIN_ORGANIZATION", "menu_label": "Organization", "menu_href": "/organization", "menu_category": "Administration", "icon_name": "Network", "display_order": 12},
-    {"menu_code": "ADMIN_RM", "menu_label": "RM", "menu_href": "/organization/transfers", "menu_category": "Administration", "icon_name": "UserCircle", "display_order": 13},
-    {"menu_code": "ADMIN_SUPER_DISTRIBUTOR", "menu_label": "Super Distributor", "menu_href": "/retailers", "menu_category": "Administration", "icon_name": "Store", "display_order": 14},
-    {"menu_code": "ADMIN_DISTRIBUTOR", "menu_label": "Distributor", "menu_href": "/retailers", "menu_category": "Administration", "icon_name": "Store", "display_order": 15},
-    {"menu_code": "ADMIN_RETAILER", "menu_label": "Retailer", "menu_href": "/retailers", "menu_category": "Administration", "icon_name": "Store", "display_order": 16},
-    {"menu_code": "ADMIN_ACCOUNT_MIGRATION", "menu_label": "Account Migration", "menu_href": "/admin/migration", "menu_category": "Administration", "icon_name": "ArrowLeftRight", "badge_text": "Admin", "display_order": 17},
-    {"menu_code": "ADMIN_ENTITY_USER", "menu_label": "Entity User", "menu_href": "/wallet-ledger/wallets", "menu_category": "Administration", "icon_name": "Wallet", "display_order": 18},
-    {"menu_code": "ADMIN_MANUAL_TOPUP", "menu_label": "Manual Top-up", "menu_href": "/wallet-ledger/manual-topup", "menu_category": "Administration", "icon_name": "ArrowLeftRight", "display_order": 19},
-    {"menu_code": "ADMIN_TOPUP_REQUESTS", "menu_label": "Topup Requests", "menu_href": "/operations/topup-requests", "menu_category": "Administration", "icon_name": "ArrowLeftRight", "badge_text": "Live", "display_order": 20},
-    {"menu_code": "ADMIN_DEPOSIT_BANKS", "menu_label": "Deposit Bank Accounts", "menu_href": "/admin/bank-deposits/banks", "menu_category": "Administration", "icon_name": "Landmark", "badge_text": "New", "display_order": 20},
-    {"menu_code": "ADMIN_DEPOSIT_CHARGES", "menu_label": "Deposit Charges", "menu_href": "/admin/bank-deposits/charges", "menu_category": "Configuration", "icon_name": "Scale", "badge_text": "New", "display_order": 38},
-    {"menu_code": "ADMIN_DEPOSIT_APPROVALS", "menu_label": "Deposit Approvals", "menu_href": "/admin/bank-deposits/approvals", "menu_category": "Approvals", "icon_name": "CheckSquare", "badge_text": "New", "display_order": 51},
-    {"menu_code": "ADMIN_POS_MACHINE", "menu_label": "POS Machine", "menu_href": "/machines", "menu_category": "Administration", "icon_name": "CreditCard", "display_order": 21},
-    {"menu_code": "ADMIN_USERS", "menu_label": "Users", "menu_href": "/users", "menu_category": "Administration", "icon_name": "Users", "required_permission_code": "read:user", "display_order": 22},
-    {"menu_code": "ADMIN_USER_CREATION", "menu_label": "User Creation", "menu_href": "/users/create", "menu_category": "Administration", "icon_name": "UserPlus", "badge_text": "New", "required_permission_code": "create:user", "display_order": 23},
-    {"menu_code": "ADMIN_ROLES", "menu_label": "Roles", "menu_href": "/roles", "menu_category": "Administration", "icon_name": "ShieldCheck", "required_permission_code": "read:role", "display_order": 24},
-    # Configuration
-    {"menu_code": "ADMIN_SERVICE_AVAILABILITY", "menu_label": "Service Availability", "menu_href": "/configuration/services", "menu_category": "Configuration", "icon_name": "Sliders", "badge_text": "Live", "display_order": 30},
-    {"menu_code": "ADMIN_PAYOUT_SLABS", "menu_label": "Payout Slabs", "menu_href": "/configuration/payout-slabs", "menu_category": "Configuration", "icon_name": "Layers", "badge_text": "New", "display_order": 31},
-    {"menu_code": "ADMIN_WHATSAPP_ALERTS", "menu_label": "WhatsApp Alerts", "menu_href": "/configuration/whatsapp-alerts", "menu_category": "Configuration", "icon_name": "MessageSquare", "badge_text": "Live", "display_order": 32},
-    {"menu_code": "ADMIN_PAYOUT_SWITCH", "menu_label": "Payout Switch", "menu_href": "/payouts/gateways", "menu_category": "Configuration", "icon_name": "ArrowLeftRight", "badge_text": "Live", "display_order": 33},
-    {"menu_code": "ADMIN_CFG_WALLET", "menu_label": "Wallet", "menu_href": "/wallet-ledger/entity-wallets", "menu_category": "Configuration", "icon_name": "Wallet", "display_order": 34},
-    {"menu_code": "ADMIN_COA", "menu_label": "Chart of Accounts", "menu_href": "/wallet-ledger/chart-of-accounts", "menu_category": "Configuration", "icon_name": "BookOpen", "display_order": 35},
-    {"menu_code": "ADMIN_CFG_TRANSACTIONS", "menu_label": "Transactions", "menu_href": "/settlements/transactions", "menu_category": "Configuration", "icon_name": "TrendingUp", "display_order": 36},
-    {"menu_code": "ADMIN_COMMISSION", "menu_label": "Commission", "menu_href": "/financial-config/rules", "menu_category": "Configuration", "icon_name": "BookOpen", "display_order": 37},
-    {"menu_code": "ADMIN_CHARGES", "menu_label": "Charges", "menu_href": "/financial-config/approvals", "menu_category": "Configuration", "icon_name": "Scale", "display_order": 38},
-    {"menu_code": "ADMIN_CUSTOMER_POLICY", "menu_label": "Customer Policy", "menu_href": "/policies", "menu_category": "Configuration", "icon_name": "Sliders", "display_order": 39},
-    {"menu_code": "ADMIN_BENEFICIARY_POLICY", "menu_label": "Beneficiary Policy", "menu_href": "/policies/evaluator", "menu_category": "Configuration", "icon_name": "Sliders", "display_order": 40},
-    {"menu_code": "ADMIN_RISK", "menu_label": "Risk", "menu_href": "/fraud/rules", "menu_category": "Configuration", "icon_name": "ShieldAlert", "display_order": 41},
-    {"menu_code": "ADMIN_AML", "menu_label": "AML", "menu_href": "/compliance/reports", "menu_category": "Configuration", "icon_name": "ShieldCheck", "display_order": 42},
-    {"menu_code": "ADMIN_ANNOUNCEMENTS", "menu_label": "Announcements", "menu_href": "/announcements", "menu_category": "Configuration", "icon_name": "Megaphone", "badge_text": "Live", "display_order": 43},
-    {"menu_code": "ADMIN_NOTIFICATIONS", "menu_label": "Notifications", "menu_href": "/notifications", "menu_category": "Configuration", "icon_name": "Bell", "display_order": 44},
-    {"menu_code": "ADMIN_CFG_API", "menu_label": "API", "menu_href": "/developer/api-keys", "menu_category": "Configuration", "icon_name": "Webhook", "display_order": 45},
-    {"menu_code": "ADMIN_SECURITY", "menu_label": "Security", "menu_href": "/settings/secrets", "menu_category": "Configuration", "icon_name": "Key", "display_order": 46},
-    # Approvals
-    {"menu_code": "ADMIN_APP_TOPUP_REQUESTS", "menu_label": "Topup Requests", "menu_href": "/operations/topup-requests", "menu_category": "Approvals", "icon_name": "ArrowLeftRight", "badge_text": "P0", "display_order": 50},
-    {"menu_code": "ADMIN_KYC_ONBOARDING", "menu_label": "KYC & Onboarding", "menu_href": "/approvals", "menu_category": "Approvals", "icon_name": "CheckSquare", "display_order": 51},
-    {"menu_code": "ADMIN_APP_SETTLEMENT", "menu_label": "Settlement", "menu_href": "/settlements/batches", "menu_category": "Approvals", "icon_name": "Receipt", "display_order": 52},
-    {"menu_code": "ADMIN_WALLET_ADJUSTMENTS", "menu_label": "Wallet Adjustments", "menu_href": "/wallet-ledger/wallets", "menu_category": "Approvals", "icon_name": "Wallet", "display_order": 53},
-    {"menu_code": "ADMIN_APP_CONFIG", "menu_label": "Configuration", "menu_href": "/bpm/approvals", "menu_category": "Approvals", "icon_name": "CheckSquare", "display_order": 54},
-    {"menu_code": "ADMIN_HIGH_VALUE", "menu_label": "High Value", "menu_href": "/bpm/tasks", "menu_category": "Approvals", "icon_name": "AlertTriangle", "display_order": 55},
-    # Monitoring
-    {"menu_code": "ADMIN_MON_SERVICES", "menu_label": "Services", "menu_href": "/ops-dashboard", "menu_category": "Monitoring", "icon_name": "Activity", "display_order": 60},
-    {"menu_code": "ADMIN_MON_API_LOGS", "menu_label": "API Logs", "menu_href": "/operations/api-logs", "menu_category": "Monitoring", "icon_name": "Terminal", "display_order": 61},
-    {"menu_code": "ADMIN_MON_QUEUES", "menu_label": "Queues", "menu_href": "/bpm/queues", "menu_category": "Monitoring", "icon_name": "GitMerge", "display_order": 62},
-    {"menu_code": "ADMIN_MON_API", "menu_label": "API", "menu_href": "/developer-dashboard", "menu_category": "Monitoring", "icon_name": "Code", "display_order": 63},
-    {"menu_code": "ADMIN_MON_WALLET", "menu_label": "Wallet", "menu_href": "/wallet-ledger/reconciliation", "menu_category": "Monitoring", "icon_name": "Wallet", "display_order": 64},
-    {"menu_code": "ADMIN_MON_SETTLEMENT", "menu_label": "Settlement", "menu_href": "/settlement-dashboard", "menu_category": "Monitoring", "icon_name": "TrendingUp", "display_order": 65},
-    {"menu_code": "ADMIN_MON_DATABASE", "menu_label": "Database", "menu_href": "/compliance-dashboard", "menu_category": "Monitoring", "icon_name": "Landmark", "display_order": 66},
+    # Overview
+    {"menu_code": "ADMIN_DASHBOARD", "menu_label": "Dashboard", "menu_href": "/dashboard", "menu_category": "Overview", "icon_name": "LayoutDashboard", "display_order": 1},
+    {"menu_code": "ADMIN_MON_SERVICES", "menu_label": "Operations Live Status", "menu_href": "/ops-dashboard", "menu_category": "Overview", "icon_name": "Activity", "display_order": 2},
+    # Company & Organization
+    {"menu_code": "ADMIN_COMPANY", "menu_label": "Companies", "menu_href": "/companies", "menu_category": "Company & Organization", "icon_name": "Building2", "required_permission_code": "read:company", "display_order": 10},
+    {"menu_code": "ADMIN_COMPANY_PROFILE", "menu_label": "Company Profile", "menu_href": "/admin/company-profile", "menu_category": "Company & Organization", "icon_name": "Briefcase", "badge_text": "Live", "required_permission_code": "read:company", "display_order": 11},
+    {"menu_code": "ADMIN_ORGANIZATION", "menu_label": "Organization Hierarchy", "menu_href": "/organization", "menu_category": "Company & Organization", "icon_name": "Network", "display_order": 12},
+    {"menu_code": "ADMIN_RMS", "menu_label": "Relationship Managers", "menu_href": "/organization/rms", "menu_category": "Company & Organization", "icon_name": "UserCircle", "display_order": 13},
+    {"menu_code": "ADMIN_RM", "menu_label": "Hierarchy Transfers", "menu_href": "/organization/transfers", "menu_category": "Company & Organization", "icon_name": "ArrowLeftRight", "display_order": 14},
+    {"menu_code": "ADMIN_SUPER_DISTRIBUTOR", "menu_label": "Super Distributors", "menu_href": "/admin/super-distributors", "menu_category": "Company & Organization", "icon_name": "Building2", "display_order": 15},
+    {"menu_code": "ADMIN_DISTRIBUTOR", "menu_label": "Distributors", "menu_href": "/admin/distributors", "menu_category": "Company & Organization", "icon_name": "Users", "display_order": 16},
+    {"menu_code": "ADMIN_RETAILER", "menu_label": "Retailers", "menu_href": "/retailers", "menu_category": "Company & Organization", "icon_name": "Store", "display_order": 17},
+    {"menu_code": "ADMIN_ACCOUNT_MIGRATION", "menu_label": "Account Migration", "menu_href": "/admin/migration", "menu_category": "Company & Organization", "icon_name": "ArrowLeftRight", "badge_text": "Admin", "display_order": 18},
+    {"menu_code": "ADMIN_POS_MACHINE", "menu_label": "POS Machines", "menu_href": "/machines", "menu_category": "Company & Organization", "icon_name": "CreditCard", "display_order": 19},
+    # Users & Security
+    {"menu_code": "ADMIN_USERS", "menu_label": "Users", "menu_href": "/users", "menu_category": "Users & Security", "icon_name": "Users", "required_permission_code": "read:user", "display_order": 20},
+    {"menu_code": "ADMIN_USER_CREATION", "menu_label": "User Creation", "menu_href": "/users/create", "menu_category": "Users & Security", "icon_name": "UserPlus", "badge_text": "New", "required_permission_code": "create:user", "display_order": 21},
+    {"menu_code": "ADMIN_ROLES", "menu_label": "Roles & Permissions", "menu_href": "/roles", "menu_category": "Users & Security", "icon_name": "ShieldCheck", "required_permission_code": "read:role", "display_order": 22},
+    {"menu_code": "ADMIN_CFG_API", "menu_label": "API Keys", "menu_href": "/developer/api-keys", "menu_category": "Users & Security", "icon_name": "Key", "display_order": 23},
+    {"menu_code": "ADMIN_DEV_WEBHOOKS", "menu_label": "Webhook Endpoints", "menu_href": "/developer/webhooks", "menu_category": "Users & Security", "icon_name": "Webhook", "display_order": 24},
+    {"menu_code": "ADMIN_SECURITY", "menu_label": "Security Secrets", "menu_href": "/settings/secrets", "menu_category": "Users & Security", "icon_name": "ShieldCheck", "display_order": 25},
+    {"menu_code": "ADMIN_SECRET_AUDIT", "menu_label": "Secret Audit Logs", "menu_href": "/settings/secret-audit", "menu_category": "Users & Security", "icon_name": "ScrollText", "display_order": 26},
+    # Approvals & Operations
+    {"menu_code": "ADMIN_KYC_ONBOARDING", "menu_label": "Retailer KYC Approvals", "menu_href": "/approvals/retailers", "menu_category": "Approvals & Operations", "icon_name": "CheckSquare", "display_order": 30},
+    {"menu_code": "ADMIN_KYC_DISTRIBUTOR", "menu_label": "Distributor KYC Approvals", "menu_href": "/approvals/distributors", "menu_category": "Approvals & Operations", "icon_name": "CheckSquare", "display_order": 31},
+    {"menu_code": "ADMIN_KYC_SD", "menu_label": "Super Distributor KYC Approvals", "menu_href": "/approvals/super-distributors", "menu_category": "Approvals & Operations", "icon_name": "CheckSquare", "display_order": 32},
+    {"menu_code": "ADMIN_TOPUP_REQUESTS", "menu_label": "Topup Requests", "menu_href": "/operations/topup-requests", "menu_category": "Approvals & Operations", "icon_name": "ArrowLeftRight", "badge_text": "Live", "display_order": 33},
+    {"menu_code": "ADMIN_DEPOSIT_APPROVALS", "menu_label": "Deposit Approvals", "menu_href": "/admin/bank-deposits/approvals", "menu_category": "Approvals & Operations", "icon_name": "CheckSquare", "badge_text": "New", "display_order": 34},
+    {"menu_code": "ADMIN_WALLET_ADJUSTMENTS", "menu_label": "Wallet Adjustments", "menu_href": "/wallet-ledger/wallets", "menu_category": "Approvals & Operations", "icon_name": "Wallet", "display_order": 35},
+    {"menu_code": "ADMIN_CHARGES", "menu_label": "Financial Approvals", "menu_href": "/financial-config/approvals", "menu_category": "Approvals & Operations", "icon_name": "Scale", "display_order": 36},
+    {"menu_code": "ADMIN_APP_CONFIG", "menu_label": "BPM Config Approvals", "menu_href": "/bpm/approvals", "menu_category": "Approvals & Operations", "icon_name": "CheckSquare", "display_order": 37},
+    {"menu_code": "ADMIN_HIGH_VALUE", "menu_label": "High-Value Tasks", "menu_href": "/bpm/tasks", "menu_category": "Approvals & Operations", "icon_name": "AlertTriangle", "display_order": 38},
+    {"menu_code": "ADMIN_TXN_STATUS_SYNC", "menu_label": "Manual Status Sync", "menu_href": "/admin/operations/transaction-status-update", "menu_category": "Approvals & Operations", "icon_name": "ArrowLeftRight", "display_order": 39},
+    # Wallet, Banking & Settlements
+    {"menu_code": "ADMIN_CFG_WALLET", "menu_label": "Entity Wallets", "menu_href": "/wallet-ledger/entity-wallets", "menu_category": "Wallet, Banking & Settlements", "icon_name": "Wallet", "display_order": 40},
+    {"menu_code": "ADMIN_MANUAL_TOPUP", "menu_label": "Manual Top-up", "menu_href": "/wallet-ledger/manual-topup", "menu_category": "Wallet, Banking & Settlements", "icon_name": "ArrowLeftRight", "display_order": 41},
+    {"menu_code": "ADMIN_COA", "menu_label": "Chart of Accounts", "menu_href": "/wallet-ledger/chart-of-accounts", "menu_category": "Wallet, Banking & Settlements", "icon_name": "BookOpen", "display_order": 42},
+    {"menu_code": "ADMIN_DEPOSIT_BANKS", "menu_label": "Deposit Bank Accounts", "menu_href": "/admin/bank-deposits/banks", "menu_category": "Wallet, Banking & Settlements", "icon_name": "Landmark", "badge_text": "New", "display_order": 43},
+    {"menu_code": "ADMIN_DEPOSIT_CHARGES", "menu_label": "Deposit Charges", "menu_href": "/admin/bank-deposits/charges", "menu_category": "Wallet, Banking & Settlements", "icon_name": "Scale", "badge_text": "New", "display_order": 44},
+    {"menu_code": "ADMIN_PAYOUT_SWITCH", "menu_label": "Payout Switch", "menu_href": "/payouts/gateways", "menu_category": "Wallet, Banking & Settlements", "icon_name": "ArrowLeftRight", "badge_text": "Live", "display_order": 45},
+    {"menu_code": "ADMIN_PAYOUT_SLABS", "menu_label": "Payout Slabs", "menu_href": "/configuration/payout-slabs", "menu_category": "Wallet, Banking & Settlements", "icon_name": "Layers", "badge_text": "New", "display_order": 46},
+    {"menu_code": "ADMIN_APP_SETTLEMENT", "menu_label": "Settlement Batches", "menu_href": "/settlements/batches", "menu_category": "Wallet, Banking & Settlements", "icon_name": "Receipt", "display_order": 47},
+    {"menu_code": "ADMIN_CFG_TRANSACTIONS", "menu_label": "Settlement Transactions", "menu_href": "/settlements/transactions", "menu_category": "Wallet, Banking & Settlements", "icon_name": "TrendingUp", "display_order": 48},
+    {"menu_code": "ADMIN_MON_WALLET", "menu_label": "Wallet Reconciliation", "menu_href": "/wallet-ledger/reconciliation", "menu_category": "Wallet, Banking & Settlements", "icon_name": "Wallet", "display_order": 49},
+    # Platform Configuration & Policies
+    {"menu_code": "ADMIN_SERVICE_AVAILABILITY", "menu_label": "Service Availability", "menu_href": "/configuration/services", "menu_category": "Platform Configuration & Policies", "icon_name": "Sliders", "badge_text": "Live", "display_order": 50},
+    {"menu_code": "ADMIN_POS_MODES", "menu_label": "POS Settlement Modes", "menu_href": "/configuration/pos-modes", "menu_category": "Platform Configuration & Policies", "icon_name": "Layers", "display_order": 51},
+    {"menu_code": "ADMIN_POS_MDR", "menu_label": "POS MDR Config", "menu_href": "/machines/mdr", "menu_category": "Platform Configuration & Policies", "icon_name": "Scale", "display_order": 52},
+    {"menu_code": "ADMIN_POS_SERVICES", "menu_label": "POS Services Config", "menu_href": "/machines/services", "menu_category": "Platform Configuration & Policies", "icon_name": "Sliders", "display_order": 53},
+    {"menu_code": "ADMIN_CUST_KYC_CFG", "menu_label": "Customer KYC Config", "menu_href": "/configuration/identity-verification", "menu_category": "Platform Configuration & Policies", "icon_name": "ShieldCheck", "display_order": 54},
+    {"menu_code": "ADMIN_BANK_VERIF_CFG", "menu_label": "Bank Verification Config", "menu_href": "/configuration/bank-verification", "menu_category": "Platform Configuration & Policies", "icon_name": "Landmark", "display_order": 55},
+    {"menu_code": "ADMIN_CUSTOMER_POLICY", "menu_label": "Customer Policy", "menu_href": "/policies", "menu_category": "Platform Configuration & Policies", "icon_name": "Sliders", "display_order": 56},
+    {"menu_code": "ADMIN_BENEFICIARY_POLICY", "menu_label": "Beneficiary Policy", "menu_href": "/policies/evaluator", "menu_category": "Platform Configuration & Policies", "icon_name": "Sliders", "display_order": 57},
+    {"menu_code": "ADMIN_MONTHLY_LIMITS", "menu_label": "Monthly Limits", "menu_href": "/policies/monthly-limits", "menu_category": "Platform Configuration & Policies", "icon_name": "Scale", "display_order": 58},
+    {"menu_code": "ADMIN_RISK", "menu_label": "Fraud & Risk Rules", "menu_href": "/fraud/rules", "menu_category": "Platform Configuration & Policies", "icon_name": "ShieldAlert", "display_order": 59},
+    {"menu_code": "ADMIN_COMMISSION", "menu_label": "Financial MDR Rules", "menu_href": "/financial-config/mdr", "menu_category": "Platform Configuration & Policies", "icon_name": "Scale", "display_order": 60},
+    {"menu_code": "ADMIN_FIN_GST", "menu_label": "Financial GST Rules", "menu_href": "/financial-config/gst", "menu_category": "Platform Configuration & Policies", "icon_name": "Receipt", "display_order": 61},
+    {"menu_code": "ADMIN_FIN_TDS", "menu_label": "Financial TDS Rules", "menu_href": "/financial-config/tds", "menu_category": "Platform Configuration & Policies", "icon_name": "FileText", "display_order": 62},
+    {"menu_code": "ADMIN_FIN_COMMISSION", "menu_label": "Financial Commission Rules", "menu_href": "/financial-config/commission", "menu_category": "Platform Configuration & Policies", "icon_name": "BookOpen", "display_order": 63},
+    {"menu_code": "ADMIN_FIN_SETTLEMENT", "menu_label": "Financial Settlement Rules", "menu_href": "/financial-config/settlement", "menu_category": "Platform Configuration & Policies", "icon_name": "Clock", "display_order": 64},
+    # Mobile Recharge
+    {"menu_code": "ADMIN_RECHARGE_PROVIDER", "menu_label": "Recharge Provider & Balance", "menu_href": "/admin/mobile-recharge/provider", "menu_category": "Mobile Recharge", "icon_name": "Key", "badge_text": "Live", "display_order": 65},
+    {"menu_code": "ADMIN_MOBILE_RECHARGE", "menu_label": "Recharge Operators", "menu_href": "/admin/mobile-recharge/operators", "menu_category": "Mobile Recharge", "icon_name": "Smartphone", "badge_text": "Live", "display_order": 66},
+    {"menu_code": "ADMIN_RECHARGE_COMMISSIONS", "menu_label": "Recharge Commissions", "menu_href": "/admin/mobile-recharge/commissions", "menu_category": "Mobile Recharge", "icon_name": "Sliders", "display_order": 67},
+    {"menu_code": "ADMIN_RECHARGE_TXNS", "menu_label": "Recharge Transactions", "menu_href": "/admin/mobile-recharge/transactions", "menu_category": "Mobile Recharge", "icon_name": "Receipt", "display_order": 68},
+    # BBPS & QR Collections (Company-scoped: Near4You)
+    {"menu_code": "ADMIN_CC_BBPS_TXNS", "menu_label": "CC BBPS Transactions", "menu_href": "/admin/cc-bill-pay/transactions", "menu_category": "BBPS & QR Collections", "icon_name": "CreditCard", "display_order": 69},
+    {"menu_code": "ADMIN_CC_BBPS_MDR", "menu_label": "CC BBPS MDR Config", "menu_href": "/admin/cc-bill-pay/mdr", "menu_category": "BBPS & QR Collections", "icon_name": "Scale", "display_order": 70},
+    {"menu_code": "ADMIN_CC_BBPS_VENDORS", "menu_label": "CC BBPS Vendors", "menu_href": "/admin/cc-bill-pay/vendors", "menu_category": "BBPS & QR Collections", "icon_name": "Layers", "display_order": 71},
+    {"menu_code": "ADMIN_QR_TXNS", "menu_label": "QR PayIn Transactions", "menu_href": "/admin/qr-payin/transactions", "menu_category": "BBPS & QR Collections", "icon_name": "Zap", "display_order": 72},
+    {"menu_code": "ADMIN_QR_MDR", "menu_label": "QR PayIn MDR Config", "menu_href": "/admin/qr-payin/mdr", "menu_category": "BBPS & QR Collections", "icon_name": "Scale", "display_order": 73},
+    {"menu_code": "ADMIN_QR_TERMINALS", "menu_label": "QR Partner Terminals", "menu_href": "/admin/qr-payin/terminals", "menu_category": "BBPS & QR Collections", "icon_name": "Wallet", "display_order": 74},
+    {"menu_code": "ADMIN_QR_OCR", "menu_label": "QR Receipt OCR Reviews", "menu_href": "/admin/qr-payin/ocr-reviews", "menu_category": "BBPS & QR Collections", "icon_name": "FileText", "display_order": 75},
     # PayIn Management
-    {"menu_code": "ADMIN_PAYIN_DASHBOARD", "menu_label": "PayIn Dashboard", "menu_href": "/admin/payin/dashboard", "menu_category": "PayIn Management", "icon_name": "LayoutDashboard", "badge_text": "Live", "display_order": 70},
-    {"menu_code": "ADMIN_PAYIN_GATEWAYS", "menu_label": "Payment Gateways", "menu_href": "/admin/payin/gateways", "menu_category": "PayIn Management", "icon_name": "ArrowLeftRight", "badge_text": "Dynamic", "display_order": 71},
-    {"menu_code": "ADMIN_PAYIN_POLICY", "menu_label": "Pricing Policy", "menu_href": "/admin/payin/policy", "menu_category": "PayIn Management", "icon_name": "ShieldCheck", "badge_text": "Policy", "display_order": 72},
-    {"menu_code": "ADMIN_PAYIN_COMPANIES", "menu_label": "Company Config", "menu_href": "/admin/payin/companies", "menu_category": "PayIn Management", "icon_name": "Building2", "display_order": 73},
-    {"menu_code": "ADMIN_PAYIN_VENDORS", "menu_label": "Vendor Management", "menu_href": "/admin/payin/vendors", "menu_category": "PayIn Management", "icon_name": "Layers", "display_order": 74},
-    {"menu_code": "ADMIN_PAYIN_COMPANY_VENDORS", "menu_label": "Company Vendors", "menu_href": "/admin/payin/company-vendors", "menu_category": "PayIn Management", "icon_name": "Network", "display_order": 75},
-    {"menu_code": "ADMIN_PAYIN_SERVICE_TYPES", "menu_label": "Service Types", "menu_href": "/admin/payin/service-types", "menu_category": "PayIn Management", "icon_name": "Sliders", "display_order": 76},
-    {"menu_code": "ADMIN_PAYIN_PAYMENT_MODES", "menu_label": "Payment Modes", "menu_href": "/admin/payin/payment-modes", "menu_category": "PayIn Management", "icon_name": "CreditCard", "display_order": 77},
-    {"menu_code": "ADMIN_PAYIN_CARD_TYPES", "menu_label": "Card Types", "menu_href": "/admin/payin/card-types", "menu_category": "PayIn Management", "icon_name": "CreditCard", "display_order": 78},
-    {"menu_code": "ADMIN_PAYIN_MDR", "menu_label": "MDR Matrix", "menu_href": "/admin/payin/mdr", "menu_category": "PayIn Management", "icon_name": "Scale", "badge_text": "Dynamic", "display_order": 79},
-    {"menu_code": "ADMIN_PAYIN_TXNS", "menu_label": "PayIn Transactions", "menu_href": "/admin/payin/transactions", "menu_category": "PayIn Management", "icon_name": "TrendingUp", "display_order": 80},
-    {"menu_code": "ADMIN_PAYIN_CALLBACKS", "menu_label": "Callback Logs", "menu_href": "/admin/payin/callbacks", "menu_category": "PayIn Management", "icon_name": "Terminal", "display_order": 81},
-    {"menu_code": "ADMIN_PAYIN_RECON", "menu_label": "Reconciliation", "menu_href": "/admin/payin/reconciliation", "menu_category": "PayIn Management", "icon_name": "Scale", "display_order": 82},
-    {"menu_code": "ADMIN_PAYIN_AUDIT", "menu_label": "Audit Logs", "menu_href": "/admin/payin/audit-logs", "menu_category": "PayIn Management", "icon_name": "ScrollText", "display_order": 83},
+    {"menu_code": "ADMIN_PAYIN_DASHBOARD", "menu_label": "PayIn Dashboard", "menu_href": "/admin/payin/dashboard", "menu_category": "PayIn Management", "icon_name": "LayoutDashboard", "badge_text": "Live", "display_order": 80},
+    {"menu_code": "ADMIN_PAYIN_GATEWAYS", "menu_label": "Payment Gateways", "menu_href": "/admin/payin/gateways", "menu_category": "PayIn Management", "icon_name": "ArrowLeftRight", "badge_text": "Dynamic", "display_order": 81},
+    {"menu_code": "ADMIN_PAYIN_POLICY", "menu_label": "Pricing Policy", "menu_href": "/admin/payin/policy", "menu_category": "PayIn Management", "icon_name": "ShieldCheck", "badge_text": "Policy", "display_order": 82},
+    {"menu_code": "ADMIN_PAYIN_COMPANIES", "menu_label": "Company Config", "menu_href": "/admin/payin/companies", "menu_category": "PayIn Management", "icon_name": "Building2", "display_order": 83},
+    {"menu_code": "ADMIN_PAYIN_VENDORS", "menu_label": "Vendor Management", "menu_href": "/admin/payin/vendors", "menu_category": "PayIn Management", "icon_name": "Layers", "display_order": 84},
+    {"menu_code": "ADMIN_PAYIN_COMPANY_VENDORS", "menu_label": "Company Vendors", "menu_href": "/admin/payin/company-vendors", "menu_category": "PayIn Management", "icon_name": "Network", "display_order": 85},
+    {"menu_code": "ADMIN_PAYIN_SERVICE_TYPES", "menu_label": "Service Types", "menu_href": "/admin/payin/service-types", "menu_category": "PayIn Management", "icon_name": "Sliders", "display_order": 86},
+    {"menu_code": "ADMIN_PAYIN_PAYMENT_MODES", "menu_label": "Payment Modes", "menu_href": "/admin/payin/payment-modes", "menu_category": "PayIn Management", "icon_name": "CreditCard", "display_order": 87},
+    {"menu_code": "ADMIN_PAYIN_CARD_TYPES", "menu_label": "Card Types", "menu_href": "/admin/payin/card-types", "menu_category": "PayIn Management", "icon_name": "CreditCard", "display_order": 88},
+    {"menu_code": "ADMIN_PAYIN_MDR", "menu_label": "MDR Matrix", "menu_href": "/admin/payin/mdr", "menu_category": "PayIn Management", "icon_name": "Scale", "badge_text": "Dynamic", "display_order": 89},
+    {"menu_code": "ADMIN_PAYIN_TXNS", "menu_label": "PayIn Transactions", "menu_href": "/admin/payin/transactions", "menu_category": "PayIn Management", "icon_name": "TrendingUp", "display_order": 90},
+    {"menu_code": "ADMIN_PAYIN_CALLBACKS", "menu_label": "Callback Logs", "menu_href": "/admin/payin/callbacks", "menu_category": "PayIn Management", "icon_name": "Terminal", "display_order": 91},
+    {"menu_code": "ADMIN_PAYIN_RECON", "menu_label": "Reconciliation", "menu_href": "/admin/payin/reconciliation", "menu_category": "PayIn Management", "icon_name": "Scale", "display_order": 92},
+    {"menu_code": "ADMIN_PAYIN_AUDIT", "menu_label": "Audit Logs", "menu_href": "/admin/payin/audit-logs", "menu_category": "PayIn Management", "icon_name": "ScrollText", "display_order": 93},
+    # MDR & Commercial Management
+    {"menu_code": "ADMIN_COM_CONFIG", "menu_label": "Commercial Configuration", "menu_href": "/admin/commercial", "menu_category": "MDR & Commercial Management", "icon_name": "Sliders", "badge_text": "Live", "display_order": 95},
+    {"menu_code": "ADMIN_COM_VENDOR", "menu_label": "Vendor Commercial Charges", "menu_href": "/admin/commercial/vendor-charges", "menu_category": "MDR & Commercial Management", "icon_name": "Layers", "display_order": 96},
+    {"menu_code": "ADMIN_COM_N4Y", "menu_label": "Near4You Commercial Charges", "menu_href": "/admin/commercial/n4y-charges", "menu_category": "MDR & Commercial Management", "icon_name": "Scale", "badge_text": "Retailer", "display_order": 97},
+    {"menu_code": "ADMIN_COM_GST", "menu_label": "GST Configuration", "menu_href": "/admin/commercial/gst", "menu_category": "MDR & Commercial Management", "icon_name": "Receipt", "display_order": 98},
+    {"menu_code": "ADMIN_COM_AUDIT", "menu_label": "Commercial Audit", "menu_href": "/admin/commercial/audit", "menu_category": "MDR & Commercial Management", "icon_name": "ScrollText", "display_order": 99},
+    {"menu_code": "ADMIN_COM_PROFIT", "menu_label": "Profitability Report", "menu_href": "/admin/commercial/profitability", "menu_category": "MDR & Commercial Management", "icon_name": "TrendingUp", "display_order": 100},
     # Agreement Management
-    {"menu_code": "ADMIN_AGR_TEMPLATE", "menu_label": "Agreement Template", "menu_href": "/admin/agreements/template", "menu_category": "Agreement Management", "icon_name": "FileText", "display_order": 85},
-    {"menu_code": "ADMIN_AGR_LOGO", "menu_label": "Company Logo", "menu_href": "/admin/agreements/logo", "menu_category": "Agreement Management", "icon_name": "Globe", "display_order": 86},
-    {"menu_code": "ADMIN_AGR_DIR_SIG", "menu_label": "Director Signature", "menu_href": "/admin/agreements/director-signature", "menu_category": "Agreement Management", "icon_name": "ShieldCheck", "display_order": 87},
-    {"menu_code": "ADMIN_AGR_VERSIONS", "menu_label": "Agreement Versions", "menu_href": "/admin/agreements/versions", "menu_category": "Agreement Management", "icon_name": "Layers", "display_order": 88},
-    {"menu_code": "ADMIN_AGR_SIGNED", "menu_label": "Signed Agreements", "menu_href": "/admin/agreements", "menu_category": "Agreement Management", "icon_name": "ScrollText", "display_order": 89},
-    # Reports
-    {"menu_code": "ADMIN_RPT_TXNS", "menu_label": "Transaction Report", "menu_href": "/admin/reports/transactions", "menu_category": "Reports", "icon_name": "FileText", "badge_text": "Master", "display_order": 90},
-    {"menu_code": "ADMIN_RPT_LEDGER", "menu_label": "Transaction Ledger", "menu_href": "/admin/reports/transaction-ledger", "menu_category": "Reports", "icon_name": "ScrollText", "display_order": 91},
-    {"menu_code": "ADMIN_RPT_PAYIN", "menu_label": "PayIn Report", "menu_href": "/admin/reports/payin-transactions", "menu_category": "Reports", "icon_name": "TrendingUp", "badge_text": "Live", "display_order": 92},
-    {"menu_code": "ADMIN_RPT_PAYOUT", "menu_label": "Payout Report", "menu_href": "/admin/reports/payout-transactions", "menu_category": "Reports", "icon_name": "FileText", "display_order": 93},
-    {"menu_code": "ADMIN_RPT_GST", "menu_label": "GST Report", "menu_href": "/admin/reports/gst", "menu_category": "Reports", "icon_name": "Receipt", "badge_text": "P0", "display_order": 94},
-    {"menu_code": "ADMIN_RPT_CENTER", "menu_label": "Report Center", "menu_href": "/retailer/reports", "menu_category": "Reports", "icon_name": "FileText", "display_order": 95},
-    {"menu_code": "ADMIN_RPT_SETTLEMENT", "menu_label": "Settlement", "menu_href": "/settlement-processing/batches", "menu_category": "Reports", "icon_name": "FileText", "display_order": 96},
-    {"menu_code": "ADMIN_RPT_WALLET", "menu_label": "Wallet", "menu_href": "/settlement-processing/journals", "menu_category": "Reports", "icon_name": "FileText", "display_order": 97},
-    {"menu_code": "ADMIN_RPT_RETAILERS", "menu_label": "Retailers", "menu_href": "/retailer-dashboard", "menu_category": "Reports", "icon_name": "BarChart3", "display_order": 98},
-    {"menu_code": "ADMIN_RPT_MACHINES", "menu_label": "Machines", "menu_href": "/machine-dashboard", "menu_category": "Reports", "icon_name": "CreditCard", "display_order": 99},
-    {"menu_code": "ADMIN_RPT_AUDIT", "menu_label": "Audit", "menu_href": "/compliance/audit-explorer", "menu_category": "Reports", "icon_name": "ScrollText", "display_order": 100},
-    {"menu_code": "ADMIN_RPT_RECON", "menu_label": "Reconciliation", "menu_href": "/mis-dashboard", "menu_category": "Reports", "icon_name": "Scale", "display_order": 101},
+    {"menu_code": "ADMIN_AGR_TEMPLATE", "menu_label": "Agreement Template", "menu_href": "/admin/agreements/template", "menu_category": "Agreement Management", "icon_name": "FileText", "display_order": 105},
+    {"menu_code": "ADMIN_AGR_LOGO", "menu_label": "Company Logo", "menu_href": "/admin/agreements/logo", "menu_category": "Agreement Management", "icon_name": "Globe", "display_order": 106},
+    {"menu_code": "ADMIN_AGR_DIR_SIG", "menu_label": "Director Signature", "menu_href": "/admin/agreements/director-signature", "menu_category": "Agreement Management", "icon_name": "ShieldCheck", "display_order": 107},
+    {"menu_code": "ADMIN_AGR_VERSIONS", "menu_label": "Agreement Versions", "menu_href": "/admin/agreements/versions", "menu_category": "Agreement Management", "icon_name": "Layers", "display_order": 108},
+    {"menu_code": "ADMIN_AGR_SIGNED", "menu_label": "Signed Agreements", "menu_href": "/admin/agreements", "menu_category": "Agreement Management", "icon_name": "ScrollText", "display_order": 109},
+    # Communications & Alerts
+    {"menu_code": "ADMIN_WHATSAPP_ALERTS", "menu_label": "Admin WhatsApp Alerts", "menu_href": "/configuration/whatsapp-alerts/admin", "menu_category": "Communications & Alerts", "icon_name": "MessageSquare", "badge_text": "Live", "display_order": 110},
+    {"menu_code": "ADMIN_WA_RETAILER_ALERTS", "menu_label": "Retailer WhatsApp Alerts", "menu_href": "/configuration/whatsapp-alerts/retailer", "menu_category": "Communications & Alerts", "icon_name": "MessageSquare", "display_order": 111},
+    {"menu_code": "ADMIN_ANNOUNCEMENTS", "menu_label": "Announcements", "menu_href": "/announcements", "menu_category": "Communications & Alerts", "icon_name": "Megaphone", "badge_text": "Live", "display_order": 112},
+    {"menu_code": "ADMIN_NOTIFICATIONS", "menu_label": "System Notifications", "menu_href": "/notifications", "menu_category": "Communications & Alerts", "icon_name": "Bell", "display_order": 113},
+    {"menu_code": "ADMIN_NOTIF_TEMPLATES", "menu_label": "Notification Templates", "menu_href": "/notifications/templates", "menu_category": "Communications & Alerts", "icon_name": "FileText", "display_order": 114},
+    # Reports, Monitoring & Error Audit
+    {"menu_code": "ADMIN_RPT_TXNS", "menu_label": "Master Transaction Report", "menu_href": "/admin/reports/transactions", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "FileText", "badge_text": "Master", "display_order": 120},
+    {"menu_code": "ADMIN_RPT_LEDGER", "menu_label": "Transaction Ledger", "menu_href": "/admin/reports/transaction-ledger", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "ScrollText", "display_order": 121},
+    {"menu_code": "ADMIN_RPT_PAYIN", "menu_label": "PayIn Report", "menu_href": "/admin/reports/payin-transactions", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "TrendingUp", "badge_text": "Live", "display_order": 122},
+    {"menu_code": "ADMIN_RPT_PAYOUT", "menu_label": "Payout Report", "menu_href": "/admin/reports/payout-transactions", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "FileText", "display_order": 123},
+    {"menu_code": "ADMIN_RPT_GST", "menu_label": "GST Report", "menu_href": "/admin/reports/gst", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "Receipt", "badge_text": "P0", "display_order": 124},
+    {"menu_code": "ADMIN_RPT_DAILY_OC", "menu_label": "Daily Open/Close Report", "menu_href": "/admin/reports/daily-open-close", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "BarChart3", "display_order": 125},
+    {"menu_code": "ADMIN_RPT_SETTLEMENT", "menu_label": "Settlement Processing Batches", "menu_href": "/settlement-processing/batches", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "FileText", "display_order": 126},
+    {"menu_code": "ADMIN_RPT_WALLET", "menu_label": "Settlement Journals", "menu_href": "/settlement-processing/journals", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "FileText", "display_order": 127},
+    {"menu_code": "ADMIN_AML", "menu_label": "Compliance & AML Reports", "menu_href": "/compliance/reports", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "ShieldCheck", "display_order": 128},
+    {"menu_code": "ADMIN_RPT_AUDIT", "menu_label": "Audit Explorer", "menu_href": "/compliance/audit-explorer", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "ScrollText", "display_order": 129},
+    {"menu_code": "ADMIN_RPT_RECON", "menu_label": "MIS Reconciliation", "menu_href": "/mis-dashboard", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "Scale", "display_order": 130},
+    {"menu_code": "ADMIN_ERR_API_LOGS", "menu_label": "Vendor API Error Logs", "menu_href": "/admin/error-management/api-logs", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "ShieldAlert", "display_order": 131},
+    {"menu_code": "ADMIN_ERR_RULES", "menu_label": "Error Code Rules", "menu_href": "/admin/error-management/rules", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "Sliders", "display_order": 132},
+    {"menu_code": "ADMIN_ERR_REVERSALS", "menu_label": "Error Reversal Audit", "menu_href": "/admin/error-management/reversals", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "ArrowLeftRight", "display_order": 133},
+    {"menu_code": "ADMIN_MON_API_LOGS", "menu_label": "Operations Alerts", "menu_href": "/operations/alerts", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "Bell", "display_order": 134},
+    {"menu_code": "ADMIN_MON_QUEUES", "menu_label": "BPM Queues", "menu_href": "/bpm/queues", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "GitMerge", "display_order": 135},
+    {"menu_code": "ADMIN_MON_API", "menu_label": "Developer API Monitor", "menu_href": "/developer-dashboard", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "Code", "display_order": 136},
+    {"menu_code": "ADMIN_MON_SETTLEMENT", "menu_label": "Settlement Monitor", "menu_href": "/settlement-dashboard", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "TrendingUp", "display_order": 137},
+    {"menu_code": "ADMIN_MON_DATABASE", "menu_label": "Compliance Monitor", "menu_href": "/compliance-dashboard", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "Landmark", "display_order": 138},
+    {"menu_code": "ADMIN_RPT_RETAILERS", "menu_label": "Retailer Analytics", "menu_href": "/retailer-dashboard", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "BarChart3", "display_order": 139},
+    {"menu_code": "ADMIN_RPT_MACHINES", "menu_label": "POS Machine Analytics", "menu_href": "/machine-dashboard", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "CreditCard", "display_order": 140},
 ]
+
+RETIRED_ADMIN_MENU_CODES: Set[str] = {
+    "ADMIN_APP_TOPUP_REQUESTS",
+    "ADMIN_ENTITY_USER",
+    "ADMIN_RPT_CENTER",
+}
 
 RETAILER_MENU_SEED: List[Dict[str, Any]] = [
     # MAIN
@@ -174,39 +221,46 @@ RETAILER_MENU_SEED: List[Dict[str, Any]] = [
 # Restricted Admin role filters matching existing RBAC matrix
 ROLE_RESTRICTED_ADMIN_CODES: Dict[str, Set[str]] = {
     "REGIONAL_MANAGER": {
-        "ADMIN_DASHBOARD", "ADMIN_ORGANIZATION", "ADMIN_RM", "ADMIN_SUPER_DISTRIBUTOR",
-        "ADMIN_DISTRIBUTOR", "ADMIN_RETAILER", "ADMIN_POS_MACHINE", "ADMIN_KYC_ONBOARDING",
+        "ADMIN_DASHBOARD", "ADMIN_ORGANIZATION", "ADMIN_RMS", "ADMIN_RM", "ADMIN_SUPER_DISTRIBUTOR",
+        "ADMIN_DISTRIBUTOR", "ADMIN_RETAILER", "ADMIN_POS_MACHINE",
+        "ADMIN_KYC_ONBOARDING", "ADMIN_KYC_DISTRIBUTOR", "ADMIN_KYC_SD",
         "ADMIN_RPT_TXNS", "ADMIN_RPT_LEDGER", "ADMIN_RPT_PAYIN", "ADMIN_RPT_PAYOUT",
         "ADMIN_RPT_GST", "ADMIN_RPT_RETAILERS", "ADMIN_RPT_MACHINES",
     },
     "FINANCE": {
-        "ADMIN_DASHBOARD", "ADMIN_ENTITY_USER", "ADMIN_MANUAL_TOPUP", "ADMIN_TOPUP_REQUESTS",
+        "ADMIN_DASHBOARD", "ADMIN_MANUAL_TOPUP", "ADMIN_TOPUP_REQUESTS",
         "ADMIN_PAYOUT_SWITCH", "ADMIN_CFG_WALLET", "ADMIN_COA", "ADMIN_CFG_TRANSACTIONS",
-        "ADMIN_COMMISSION", "ADMIN_CHARGES", "ADMIN_APP_TOPUP_REQUESTS", "ADMIN_APP_SETTLEMENT",
-        "ADMIN_WALLET_ADJUSTMENTS", "ADMIN_RPT_TXNS", "ADMIN_RPT_LEDGER", "ADMIN_RPT_PAYIN",
-        "ADMIN_RPT_PAYOUT", "ADMIN_RPT_GST", "ADMIN_RPT_SETTLEMENT", "ADMIN_RPT_WALLET",
-        "ADMIN_RPT_RECON",
+        "ADMIN_COMMISSION", "ADMIN_FIN_GST", "ADMIN_FIN_TDS", "ADMIN_FIN_COMMISSION", "ADMIN_FIN_SETTLEMENT",
+        "ADMIN_CHARGES", "ADMIN_APP_SETTLEMENT", "ADMIN_WALLET_ADJUSTMENTS",
+        "ADMIN_RPT_TXNS", "ADMIN_RPT_LEDGER", "ADMIN_RPT_PAYIN",
+        "ADMIN_RPT_PAYOUT", "ADMIN_RPT_GST", "ADMIN_RPT_DAILY_OC",
+        "ADMIN_RPT_SETTLEMENT", "ADMIN_RPT_WALLET", "ADMIN_RPT_RECON",
     },
     "SETTLEMENT_MGR": {
         "ADMIN_DASHBOARD", "ADMIN_TOPUP_REQUESTS", "ADMIN_CFG_WALLET", "ADMIN_CFG_TRANSACTIONS",
         "ADMIN_APP_SETTLEMENT", "ADMIN_WALLET_ADJUSTMENTS", "ADMIN_RPT_SETTLEMENT",
-        "ADMIN_RPT_WALLET", "ADMIN_RPT_RECON",
+        "ADMIN_RPT_WALLET", "ADMIN_RPT_RECON", "ADMIN_MON_SETTLEMENT",
     },
     "COMPLIANCE": {
-        "ADMIN_DASHBOARD", "ADMIN_CUSTOMER_POLICY", "ADMIN_BENEFICIARY_POLICY",
-        "ADMIN_RISK", "ADMIN_AML", "ADMIN_SECURITY", "ADMIN_KYC_ONBOARDING",
-        "ADMIN_HIGH_VALUE", "ADMIN_RPT_TXNS", "ADMIN_RPT_AUDIT", "ADMIN_RPT_GST",
+        "ADMIN_DASHBOARD", "ADMIN_CUSTOMER_POLICY", "ADMIN_BENEFICIARY_POLICY", "ADMIN_MONTHLY_LIMITS",
+        "ADMIN_RISK", "ADMIN_AML", "ADMIN_SECURITY", "ADMIN_SECRET_AUDIT",
+        "ADMIN_KYC_ONBOARDING", "ADMIN_KYC_DISTRIBUTOR", "ADMIN_KYC_SD",
+        "ADMIN_HIGH_VALUE", "ADMIN_RPT_TXNS", "ADMIN_RPT_AUDIT", "ADMIN_RPT_GST", "ADMIN_MON_DATABASE",
     },
     "AUDIT_VIEWER": {
         "ADMIN_DASHBOARD", "ADMIN_RPT_TXNS", "ADMIN_RPT_LEDGER", "ADMIN_RPT_PAYIN",
-        "ADMIN_RPT_PAYOUT", "ADMIN_RPT_GST", "ADMIN_RPT_AUDIT", "ADMIN_RPT_RECON",
-        "ADMIN_PAYIN_AUDIT",
+        "ADMIN_RPT_PAYOUT", "ADMIN_RPT_GST", "ADMIN_RPT_DAILY_OC",
+        "ADMIN_RPT_AUDIT", "ADMIN_RPT_RECON", "ADMIN_PAYIN_AUDIT",
+        "ADMIN_SECRET_AUDIT", "ADMIN_ERR_REVERSALS",
     },
     "OPERATIONS": {
         "ADMIN_DASHBOARD", "ADMIN_SUPER_DISTRIBUTOR", "ADMIN_DISTRIBUTOR", "ADMIN_RETAILER",
-        "ADMIN_POS_MACHINE", "ADMIN_TOPUP_REQUESTS", "ADMIN_SERVICE_AVAILABILITY",
-        "ADMIN_ANNOUNCEMENTS", "ADMIN_NOTIFICATIONS", "ADMIN_KYC_ONBOARDING",
+        "ADMIN_POS_MACHINE", "ADMIN_TOPUP_REQUESTS", "ADMIN_TXN_STATUS_SYNC",
+        "ADMIN_SERVICE_AVAILABILITY", "ADMIN_POS_MODES", "ADMIN_POS_SERVICES",
+        "ADMIN_ANNOUNCEMENTS", "ADMIN_NOTIFICATIONS", "ADMIN_NOTIF_TEMPLATES",
+        "ADMIN_KYC_ONBOARDING", "ADMIN_KYC_DISTRIBUTOR", "ADMIN_KYC_SD",
         "ADMIN_MON_SERVICES", "ADMIN_MON_API_LOGS", "ADMIN_MON_QUEUES",
+        "ADMIN_ERR_API_LOGS", "ADMIN_ERR_REVERSALS",
         "ADMIN_RPT_TXNS", "ADMIN_RPT_PAYIN", "ADMIN_RPT_PAYOUT",
     },
 }
@@ -325,6 +379,22 @@ class MenuFavoriteService:
                 )
                 db.add(m)
                 by_code[entry["menu_code"]] = m
+                changed = True
+            else:
+                existing_m = by_code[entry["menu_code"]]
+                for field in ("menu_label", "menu_href", "menu_category", "icon_name", "badge_text", "required_permission_code", "display_order"):
+                    new_val = entry.get(field)
+                    if getattr(existing_m, field) != new_val:
+                        setattr(existing_m, field, new_val)
+                        changed = True
+                if not existing_m.is_active:
+                    existing_m.is_active = True
+                    changed = True
+
+        for retired_code in RETIRED_ADMIN_MENU_CODES:
+            retired_m = by_code.get(retired_code)
+            if retired_m is not None and retired_m.is_active:
+                retired_m.is_active = False
                 changed = True
 
         for entry in RETAILER_MENU_SEED:
@@ -743,6 +813,14 @@ class MenuFavoriteService:
         menus = (await db.execute(stmt)).scalars().all()
 
         if identity.is_admin:
+            if identity.company_ref_id != 1:
+                menus = [
+                    m for m in menus
+                    if not (
+                        (m.menu_code or "").startswith("ADMIN_CC_BBPS_")
+                        or (m.menu_code or "").startswith("ADMIN_QR_")
+                    )
+                ]
             upper_roles = {r.upper() for r in identity.role_codes}
             restricted_hit = upper_roles.intersection(set(ROLE_RESTRICTED_ADMIN_CODES.keys()))
             unrestricted = bool(

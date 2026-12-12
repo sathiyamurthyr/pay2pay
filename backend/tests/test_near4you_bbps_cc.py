@@ -117,7 +117,8 @@ async def bbps_unified_db(monkeypatch):
     seen_txns = set()
 
     async def mock_wallet_update(cls, db: AsyncSession, dto, actor_user=None):
-        if dto.txn_id in seen_txns:
+        dedupe_key = (dto.txn_id, dto.entry_type, dto.ref_id or dto.txn_id)
+        if dedupe_key in seen_txns:
             return WalletAdjustmentResult(
                 success=False, txn_id=dto.txn_id, entry_type=dto.entry_type, amount=dto.amount,
                 payout_amount=dto.payout_amount or dto.amount, charge_amount=dto.charge_amount or 0.0,
@@ -141,7 +142,7 @@ async def bbps_unified_db(monkeypatch):
             w.wallet_balance = round(before - float(dto.amount), 2)
         else:
             w.wallet_balance = round(before + float(dto.amount), 2)
-        seen_txns.add(dto.txn_id)
+        seen_txns.add(dedupe_key)
         await db.commit()
         return WalletAdjustmentResult(
             success=True, txn_id=dto.txn_id, entry_type=dto.entry_type, amount=dto.amount,
