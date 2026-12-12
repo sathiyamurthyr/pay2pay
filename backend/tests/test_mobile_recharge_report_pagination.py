@@ -21,6 +21,7 @@ def _compile_bigint_sqlite(type_, compiler, **kw):
 
 
 from app.application.commercial_charges_service import CommercialChargesService
+from app.application.menu_favorite_service import MenuFavoriteService, ResolvedFavoriteIdentity
 from app.application.mobile_recharge_service import MobileRechargeService
 from app.core.database import Base, get_db
 from app.core.security import create_access_token
@@ -32,6 +33,11 @@ from app.infrastructure.db.commercial_charges_models import (
     VendorCommercialChargeModel,
 )
 from app.infrastructure.db.customer_models import CustomerServiceConfigurationModel
+from app.infrastructure.db.menu_favorite_models import (
+    FavoriteMenuModel,
+    MenuModel,
+    RoleMenuPermissionModel,
+)
 from app.infrastructure.db.mobile_recharge_models import (
     MobileRechargeAuditLogModel,
     MobileRechargeBillFetchModel,
@@ -77,6 +83,9 @@ async def report_db(monkeypatch):
         RetailerWalletModel.__table__,
         CustomerPinModel.__table__,
         CustomerServiceConfigurationModel.__table__,
+        MenuModel.__table__,
+        RoleMenuPermissionModel.__table__,
+        FavoriteMenuModel.__table__,
         BbpsVendorModel.__table__,
         BbpsCategoryModel.__table__,
         BbpsServiceModel.__table__,
@@ -559,4 +568,50 @@ async def test_admin_recharge_report_company_retailer_filters_and_isolation(repo
         det_res = await client.get("/api/v1/mobile-recharge/transactions/ADM-C2-201", headers=super_admin_hdr)
         assert det_res.status_code == 200
         assert det_res.json()["transaction"]["cmp_ref_id"] == 2
+
+
+@pytest.mark.asyncio
+async def test_admin_menu_seed_includes_recharge_report_under_reports(report_db):
+    Session, _ = report_db
+    MenuFavoriteService._seeded_flag = False
+    tid = uuid.UUID("93538c98-0b19-493c-a247-4cdb02a46c68")
+    async with Session() as s:
+        s.add(RoleModel(id=2, tenant_id=tid, code="SUPER_ADMIN", name="Super Admin", is_deleted=False))
+        s.add(RoleModel(id=9, tenant_id=tid, code="FINANCE", name="Finance Manager", is_deleted=False))
+        await s.commit()
+
+        sa_identity = ResolvedFavoriteIdentity(
+            company_ref_id=1,
+            user_ref_id=1,
+            retailer_ref_id=None,
+            user_type_ref_id=1,
+            role_ref_id=2,
+            role_codes=["SUPER_ADMIN"],
+            is_admin=True,
+            is_super_admin=True,
+            actor_email="admin@near4you.store",
+        )
+        sa_menus = await MenuFavoriteService.get_permitted_menus(s, sa_identity)
+        rpt_codes = {m.menu_code: m for m in sa_menus}
+        assert "ADMIN_RPT_RECHARGE" in rpt_codes
+        assert rpt_codes["ADMIN_RPT_RECHARGE"].menu_href == "/admin/reports/recharge-transactions"
+        assert rpt_codes["ADMIN_RPT_RECHARGE"].menu_category == "Reports, Monitoring & Error Audit"
+
+        fin_identity = ResolvedFavoriteIdentity(
+            company_ref_id=1,
+            user_ref_id=2,
+            retailer_ref_id=None,
+            user_type_ref_id=1,
+            role_ref_id=9,
+            role_codes=["FINANCE"],
+            is_admin=True,
+            is_super_admin=False,
+            actor_email="finance@near4you.store",
+        )
+        fin_menus = await MenuFavoriteService.get_permitted_menus(s, fin_identity)
+        fin_codes = {m.menu_code for m in fin_menus}
+        assert "ADMIN_RPT_PAYIN" in fin_codes
+        assert "ADMIN_RPT_RECHARGE" in fin_codes
+    MenuFavoriteService._seeded_flag = False
+
 
