@@ -22,7 +22,7 @@ import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from sqlalchemy import and_, asc, case, desc, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -2767,6 +2767,127 @@ class MobileRechargeService:
 
         return _parse_day(date_from, end_of_day=False), _parse_day(date_to, end_of_day=True)
 
+    @staticmethod
+    async def _build_company_lookup(
+        db: AsyncSession, cmp_ids: Set[int]
+    ) -> Dict[int, Dict[str, str]]:
+        lookup: Dict[int, Dict[str, str]] = {}
+        clean_ids = {int(c) for c in cmp_ids if c is not None}
+        if not clean_ids:
+            return lookup
+        comp_rows = (
+            await db.execute(
+                select(
+                    CompanyModel.company_ref_id,
+                    CompanyModel.company_code,
+                    CompanyModel.display_name,
+                    CompanyModel.company_name,
+                    CompanyModel.legal_name,
+                    CompanyModel.short_name,
+                ).where(CompanyModel.company_ref_id.in_(clean_ids))
+            )
+        ).all()
+        for cr in comp_rows:
+            if cr.company_ref_id is None:
+                continue
+            lookup[int(cr.company_ref_id)] = {
+                "company_code": cr.company_code or "",
+                "company_name": cr.display_name or cr.company_name or cr.company_code or "",
+                "raw_company_name": cr.company_name or "",
+                "display_name": cr.display_name or "",
+                "legal_name": cr.legal_name or "",
+                "short_name": cr.short_name or "",
+            }
+        return lookup
+
+    @staticmethod
+    async def _build_retailer_lookup(
+        db: AsyncSession, rows: Sequence[Any]
+    ) -> Tuple[Dict[Tuple[int, str], Any], Dict[Tuple[int, int], Any]]:
+        by_cmp_uuid: Dict[Tuple[int, str], Any] = {}
+        by_cmp_ref: Dict[Tuple[int, int], Any] = {}
+        if not rows:
+            return by_cmp_uuid, by_cmp_ref
+
+        ret_uuids = {getattr(r, "retailer_uuid", None) for r in rows if getattr(r, "retailer_uuid", None) is not None}
+        ret_refs = {int(r.user_ref_id) for r in rows if getattr(r, "user_ref_id", None) is not None}
+        cmp_ids = {int(r.cmp_ref_id) for r in rows if getattr(r, "cmp_ref_id", None) is not None}
+
+        conds = []
+        if ret_uuids:
+            conds.append(RetailerModel.public_id.in_(ret_uuids))
+        if ret_refs:
+            conds.append(RetailerModel.retailer_ref_id.in_(ret_refs))
+        if not conds:
+            return by_cmp_uuid, by_cmp_ref
+
+        stmt = select(RetailerModel).where(
+            RetailerModel.is_deleted == False,
+            or_(*conds),
+        )
+        if cmp_ids:
+            stmt = stmt.where(RetailerModel.company_ref_id.in_(cmp_ids))
+        ret_rows = (await db.execute(stmt)).scalars().all()
+        for ret in ret_rows:
+            if ret.company_ref_id is None:
+                continue
+            c_id = int(ret.company_ref_id)
+            if getattr(ret, "public_id", None) is not None:
+                by_cmp_uuid[(c_id, str(ret.public_id))] = ret
+            if getattr(ret, "retailer_ref_id", None) is not None:
+                by_cmp_ref[(c_id, int(ret.retailer_ref_id))] = ret
+        return by_cmp_uuid, by_cmp_ref
+
+    @staticmethod
+    def _resolve_row_retailer_info(
+        row: Any,
+        *,
+        ret_by_cmp_uuid: Dict[Tuple[int, str], Any],
+        ret_by_cmp_ref: Dict[Tuple[int, int], Any],
+        company_meta: Optional[Dict[str, str]] = None,
+    ) -> Tuple[str, Optional[str]]:
+        cmp_val = getattr(row, "cmp_ref_id", None)
+        cmp_id = int(cmp_val) if cmp_val is not None else None
+        ret_rec = None
+        if cmp_id is not None:
+            r_uuid = getattr(row, "retailer_uuid", None)
+            if r_uuid is not None:
+                ret_rec = ret_by_cmp_uuid.get((cmp_id, str(r_uuid)))
+            u_ref = getattr(row, "user_ref_id", None)
+            if ret_rec is None and u_ref is not None:
+                ret_rec = ret_by_cmp_ref.get((cmp_id, int(u_ref)))
+
+        raw_code = (
+            (str(getattr(ret_rec, "retailer_code", None) or "").strip() if ret_rec else "")
+            or str(getattr(row, "retailer_code", None) or "").strip()
+        )
+        resolved_code = raw_code or None
+
+        forbidden = {"", "--", "RETAILER", "RETAILER PARTNER", "RETAILER NAME UNAVAILABLE"}
+        if resolved_code:
+            forbidden.add(resolved_code.upper())
+        if company_meta:
+            for ck in ("company_code", "company_name", "raw_company_name", "display_name", "legal_name", "short_name"):
+                cv = str(company_meta.get(ck) or "").strip()
+                if cv:
+                    forbidden.add(cv.upper())
+
+        candidates: List[Optional[str]] = []
+        if ret_rec is not None:
+            candidates.extend([
+                getattr(ret_rec, "owner_name", None),
+                getattr(ret_rec, "store_name", None),
+            ])
+        stored_name = getattr(row, "retailer_name", None)
+        if stored_name and "@" not in str(stored_name):
+            candidates.append(stored_name)
+
+        for cand in candidates:
+            val = str(cand or "").strip()
+            if val and val.upper() not in forbidden:
+                return val, resolved_code
+        return "Retailer Name Unavailable", resolved_code
+
     @classmethod
     def _build_report_filters(
         cls,
@@ -3010,6 +3131,7 @@ class MobileRechargeService:
                 M.cmp_ref_id,
                 M.user_type_ref_id,
                 M.user_ref_id,
+                M.retailer_uuid,
                 M.retailer_code,
                 M.retailer_name,
                 M.service_mode,
@@ -3051,24 +3173,10 @@ class MobileRechargeService:
         )
         raw_rows = (await db.execute(data_stmt)).all()
 
-        company_lookup: Dict[int, Dict[str, str]] = {}
-        row_cmp_ids = {int(r.cmp_ref_id) for r in raw_rows if r.cmp_ref_id is not None}
-        if is_admin and row_cmp_ids:
-            comp_rows = (
-                await db.execute(
-                    select(
-                        CompanyModel.company_ref_id,
-                        CompanyModel.company_code,
-                        CompanyModel.display_name,
-                        CompanyModel.company_name,
-                    ).where(CompanyModel.company_ref_id.in_(row_cmp_ids))
-                )
-            ).all()
-            for cr in comp_rows:
-                company_lookup[int(cr.company_ref_id)] = {
-                    "company_code": cr.company_code or "",
-                    "company_name": cr.display_name or cr.company_name or cr.company_code or "",
-                }
+        company_lookup = await cls._build_company_lookup(
+            db, {int(r.cmp_ref_id) for r in raw_rows if r.cmp_ref_id is not None}
+        )
+        ret_by_cmp_uuid, ret_by_cmp_ref = await cls._build_retailer_lookup(db, raw_rows)
 
         items: List[Dict[str, Any]] = []
         for idx, r in enumerate(raw_rows):
@@ -3094,7 +3202,13 @@ class MobileRechargeService:
                 date_str = "--"
                 time_str = "--"
 
-            comp_meta = company_lookup.get(int(r.cmp_ref_id), {}) if is_admin else {}
+            comp_meta = company_lookup.get(int(r.cmp_ref_id), {}) if r.cmp_ref_id is not None else {}
+            resolved_ret_name, resolved_ret_code = cls._resolve_row_retailer_info(
+                r,
+                ret_by_cmp_uuid=ret_by_cmp_uuid,
+                ret_by_cmp_ref=ret_by_cmp_ref,
+                company_meta=comp_meta,
+            )
             item_dict: Dict[str, Any] = {
                 "s_no": offset + idx + 1,
                 "transaction_ref_id": r.mobile_recharge_transactions_ref_id,
@@ -3104,8 +3218,8 @@ class MobileRechargeService:
                 "cmp_ref_id": r.cmp_ref_id,
                 "user_type_ref_id": r.user_type_ref_id,
                 "user_ref_id": r.user_ref_id,
-                "retailer_code": r.retailer_code,
-                "retailer_name": r.retailer_name,
+                "retailer_code": resolved_ret_code,
+                "retailer_name": resolved_ret_name,
                 "service_mode": r.service_mode,
                 "operator_code": r.operator_code,
                 "operator_name": r.operator_name,
@@ -3203,24 +3317,40 @@ class MobileRechargeService:
             ]
 
             ret_stmt = select(
+                M.cmp_ref_id,
                 M.user_ref_id,
                 func.max(M.retailer_name).label("retailer_name"),
                 func.max(M.retailer_code).label("retailer_code"),
-            ).group_by(M.user_ref_id)
+            ).group_by(M.cmp_ref_id, M.user_ref_id)
             if cmp_ref_id is not None:
                 ret_stmt = ret_stmt.where(M.cmp_ref_id == cmp_ref_id)
-            ret_rows = (await db.execute(ret_stmt.order_by(asc(func.max(M.retailer_name))))).all()
+            ret_rows = (await db.execute(ret_stmt.order_by(asc(M.user_ref_id)))).all()
+            ret_opt_cmp = await cls._build_company_lookup(
+                db, {int(rr.cmp_ref_id) for rr in ret_rows if rr.cmp_ref_id is not None}
+            )
+            _, ret_opt_by_ref = await cls._build_retailer_lookup(db, ret_rows)
+            seen_ret_vals: set[str] = set()
             for rr in ret_rows:
-                rname = rr.retailer_name or f"Retailer #{rr.user_ref_id}"
-                rcode = rr.retailer_code or str(rr.user_ref_id)
+                val_str = str(rr.user_ref_id)
+                if val_str in seen_ret_vals:
+                    continue
+                seen_ret_vals.add(val_str)
+                cm_opt = ret_opt_cmp.get(int(rr.cmp_ref_id), {}) if rr.cmp_ref_id is not None else {}
+                rname, rcode = cls._resolve_row_retailer_info(
+                    rr,
+                    ret_by_cmp_uuid={},
+                    ret_by_cmp_ref=ret_opt_by_ref,
+                    company_meta=cm_opt,
+                )
                 retailers_options.append(
                     {
-                        "value": str(rr.user_ref_id),
-                        "label": f"{rname} ({rcode})" if rcode and rcode not in rname else rname,
+                        "value": val_str,
+                        "label": f"{rname} ({rcode})" if rcode else rname,
                         "retailer_name": rname,
                         "retailer_code": rcode,
                     }
                 )
+            retailers_options.sort(key=lambda x: str(x["retailer_name"]).lower())
 
         total_pages = max(1, (total_records + safe_limit - 1) // safe_limit)
         filter_opts: Dict[str, Any] = {
@@ -3311,30 +3441,23 @@ class MobileRechargeService:
                 .limit(safe_limit)
             )
         ).scalars().all()
-        comp_lookup: Dict[int, Dict[str, str]] = {}
-        if is_admin and rows:
-            c_ids = {int(r.cmp_ref_id) for r in rows if r.cmp_ref_id is not None}
-            if c_ids:
-                c_rows = (
-                    await db.execute(
-                        select(
-                            CompanyModel.company_ref_id,
-                            CompanyModel.company_code,
-                            CompanyModel.display_name,
-                            CompanyModel.company_name,
-                        ).where(CompanyModel.company_ref_id.in_(c_ids))
-                    )
-                ).all()
-                for cr in c_rows:
-                    comp_lookup[int(cr.company_ref_id)] = {
-                        "company_code": cr.company_code or "",
-                        "company_name": cr.display_name or cr.company_name or cr.company_code or "",
-                    }
+        comp_lookup = await cls._build_company_lookup(
+            db, {int(r.cmp_ref_id) for r in rows if r.cmp_ref_id is not None}
+        )
+        exp_ret_uuid, exp_ret_ref = await cls._build_retailer_lookup(db, rows)
         serialized: List[Dict[str, Any]] = []
         for r in rows:
             item = cls.serialize_transaction(r, include_vendor_details=is_admin)
+            cm = comp_lookup.get(int(r.cmp_ref_id), {}) if r.cmp_ref_id is not None else {}
+            rname, rcode = cls._resolve_row_retailer_info(
+                r,
+                ret_by_cmp_uuid=exp_ret_uuid,
+                ret_by_cmp_ref=exp_ret_ref,
+                company_meta=cm,
+            )
+            item["retailer_name"] = rname
+            item["retailer_code"] = rcode
             if is_admin:
-                cm = comp_lookup.get(int(r.cmp_ref_id), {})
                 item["company_name"] = cm.get("company_name") or ""
                 item["company_code"] = cm.get("company_code") or ""
             serialized.append(item)
@@ -3400,7 +3523,24 @@ class MobileRechargeService:
         rows = (
             await db.execute(stmt.order_by(desc(MobileRechargeTransactionModel.created_at)).limit(limit))
         ).scalars().all()
-        return [cls.serialize_transaction(r, include_vendor_details=is_admin) for r in rows]
+        comp_lookup = await cls._build_company_lookup(
+            db, {int(r.cmp_ref_id) for r in rows if r.cmp_ref_id is not None}
+        )
+        lst_ret_uuid, lst_ret_ref = await cls._build_retailer_lookup(db, rows)
+        out_list: List[Dict[str, Any]] = []
+        for r in rows:
+            item = cls.serialize_transaction(r, include_vendor_details=is_admin)
+            cm = comp_lookup.get(int(r.cmp_ref_id), {}) if r.cmp_ref_id is not None else {}
+            rname, rcode = cls._resolve_row_retailer_info(
+                r,
+                ret_by_cmp_uuid=lst_ret_uuid,
+                ret_by_cmp_ref=lst_ret_ref,
+                company_meta=cm,
+            )
+            item["retailer_name"] = rname
+            item["retailer_code"] = rcode
+            out_list.append(item)
+        return out_list
 
     @classmethod
     async def get_transaction(
@@ -3426,7 +3566,21 @@ class MobileRechargeService:
         txn = (await db.execute(stmt)).scalars().first()
         if not txn:
             raise LookupError("Transaction not found.")
-        return cls.serialize_transaction(txn, include_vendor_details=is_admin)
+        comp_lookup = await cls._build_company_lookup(
+            db, {int(txn.cmp_ref_id)} if txn.cmp_ref_id is not None else set()
+        )
+        ret_by_uuid, ret_by_ref = await cls._build_retailer_lookup(db, [txn])
+        cm = comp_lookup.get(int(txn.cmp_ref_id), {}) if txn.cmp_ref_id is not None else {}
+        rname, rcode = cls._resolve_row_retailer_info(
+            txn,
+            ret_by_cmp_uuid=ret_by_uuid,
+            ret_by_cmp_ref=ret_by_ref,
+            company_meta=cm,
+        )
+        out = cls.serialize_transaction(txn, include_vendor_details=is_admin)
+        out["retailer_name"] = rname
+        out["retailer_code"] = rcode
+        return out
 
     # ------------------------------------------------------------------
     # Admin Configuration & Monitoring Helpers

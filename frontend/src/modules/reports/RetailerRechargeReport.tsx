@@ -114,6 +114,26 @@ export interface RechargeReportRow extends MobileRechargeTransaction {
   date_time?: string;
 }
 
+function getDisplayRetailerName(
+  row: Pick<RechargeReportRow, "retailer_name" | "retailer_code" | "company_name" | "company_code">
+): string {
+  const raw = String(row.retailer_name || "").trim();
+  if (!raw || raw === "--") return "Retailer Name Unavailable";
+  const upper = raw.toUpperCase();
+  const forbidden = [
+    row.retailer_code,
+    row.company_code,
+    row.company_name,
+    "RETAILER",
+    "RETAILER PARTNER",
+    "RETAILER NAME UNAVAILABLE",
+  ]
+    .map((v) => String(v || "").trim().toUpperCase())
+    .filter(Boolean);
+  if (forbidden.includes(upper)) return "Retailer Name Unavailable";
+  return raw;
+}
+
 export interface RechargeReportProps {
   portalType?: "retailer" | "admin" | "sd" | "dist";
   title?: string;
@@ -2233,11 +2253,10 @@ export const RetailerRechargeReport: React.FC<RechargeReportProps> = ({
                         {isAdmin && !hiddenColumns.has("retailer") && (
                           <TableCell sx={{ fontSize: "12px", whiteSpace: "nowrap" }}>
                             <Typography sx={{ fontSize: "12px", color: "#111827", fontWeight: 700 }}>
-                              {row.retailer_name || "--"}
+                              {getDisplayRetailerName(row)}
                             </Typography>
                             <Typography sx={{ fontSize: "10.5px", color: "#6B7280", fontFamily: "monospace" }}>
-                              {row.retailer_code ? `${row.retailer_code} · ` : ""}ID: {row.user_ref_id}
-                              {row.company_code ? ` · ${row.company_code}` : ""}
+                              Retailer ID: {row.retailer_code || "--"}
                             </Typography>
                           </TableCell>
                         )}
@@ -2528,8 +2547,7 @@ export const RetailerRechargeReport: React.FC<RechargeReportProps> = ({
                       </Typography>
                       {isAdmin && (
                         <Typography sx={{ fontSize: "10.5px", color: "#4B5563", mt: 0.2 }}>
-                          {row.retailer_name || "--"}
-                          {row.company_code ? ` · ${row.company_code}` : ""}
+                          {getDisplayRetailerName(row)} · Retailer ID: {row.retailer_code || "--"}
                         </Typography>
                       )}
                     </Box>
@@ -3091,10 +3109,10 @@ export const RetailerRechargeReport: React.FC<RechargeReportProps> = ({
                     <Box>
                       <Typography sx={{ fontSize: "11px", color: "#6B7280" }}>Retailer Name &amp; ID</Typography>
                       <Typography sx={{ fontSize: "12.5px", fontWeight: 800, color: "#111827" }}>
-                        {selectedTxn.retailer_name || "--"}
+                        {getDisplayRetailerName(selectedTxn)}
                       </Typography>
                       <Typography sx={{ fontSize: "11px", fontFamily: "monospace", color: "#6B7280" }}>
-                        {selectedTxn.retailer_code ? `${selectedTxn.retailer_code} · ` : ""}ID: {selectedTxn.user_ref_id}
+                        Retailer ID: {selectedTxn.retailer_code || "--"}
                       </Typography>
                     </Box>
                   </Box>

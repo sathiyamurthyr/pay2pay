@@ -77,13 +77,18 @@ async def resolve_recharge_identity(
         or any(r in authorized_test_roles for r in roles_upper)
     )
 
+    raw_ret_name = str(getattr(identity, "retailer_name", None) or "").strip()
+    ret_code_str = str(identity.retailer_code or "").strip()
+    if not raw_ret_name or (ret_code_str and raw_ret_name.upper() == ret_code_str.upper()):
+        raw_ret_name = ""
+
     return {
         "cmp_ref_id": cmp_ref_id,
         "user_type_ref_id": user_type_ref_id,
         "user_ref_id": user_ref_id,
         "retailer_uuid": sub_uuid,
         "retailer_code": identity.retailer_code,
-        "retailer_name": getattr(identity, "retailer_name", None) or identity.actor_email or identity.retailer_code,
+        "retailer_name": raw_ret_name or None,
         "actor_email": identity.actor_email or identity.retailer_code or "user",
         "is_admin": bool(identity.is_admin),
         "is_super_admin": is_super_admin,
@@ -639,8 +644,8 @@ async def export_recharge_report_csv(
         if is_admin_portal:
             row_vals.extend([
                 r.get("company_name") or r.get("company_code") or f"CMP-{r.get('cmp_ref_id')}",
-                r.get("retailer_name") or "--",
-                r.get("retailer_code") or r.get("user_ref_id") or "--",
+                r.get("retailer_name") or "Retailer Name Unavailable",
+                r.get("retailer_code") or "--",
                 r.get("vendor_txn_id") or "--",
             ])
         row_vals.extend([
@@ -978,7 +983,7 @@ async def admin_export_recharge_csv(
             r["cmp_ref_id"],
             r["user_type_ref_id"],
             r["user_ref_id"],
-            r.get("retailer_name") or r.get("retailer_code") or "",
+            r.get("retailer_name") or "Retailer Name Unavailable",
             r["service_mode"],
             r["operator_name"],
             r.get("circle_name") or "",

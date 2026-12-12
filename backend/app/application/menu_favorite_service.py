@@ -309,6 +309,7 @@ class ResolvedFavoriteIdentity:
     is_super_admin: bool
     actor_email: str
     retailer_code: Optional[str] = None
+    retailer_name: Optional[str] = None
 
 
 SERVICE_REF_ID_MAP: Dict[str, int] = {
@@ -718,6 +719,7 @@ class MenuFavoriteService:
         # Resolve authoritative numeric user_ref_id and retailer_ref_id
         retailer_ref_id: Optional[int] = None
         retailer_code: Optional[str] = None
+        retailer_name: Optional[str] = None
         if is_admin:
             if admin_rec:
                 user_ref_id = int(getattr(admin_rec, "admin_user_ref_id", None) or admin_rec.id)
@@ -732,6 +734,15 @@ class MenuFavoriteService:
                 retailer_code = retailer_rec.retailer_code
                 user_ref_id = retailer_ref_id
                 actor_email = str(token_payload.get("email") or retailer_rec.retailer_code or sub_str)
+                cand_ret_name = (
+                    getattr(retailer_rec, "owner_name", None)
+                    or getattr(retailer_rec, "store_name", None)
+                    or ""
+                ).strip()
+                if cand_ret_name and (
+                    not retailer_code or cand_ret_name.upper() != str(retailer_code).strip().upper()
+                ):
+                    retailer_name = cand_ret_name
             else:
                 tok_ret_ref = token_payload.get("retailer_ref_id") or token_payload.get("user_ref_id")
                 if tok_ret_ref and str(tok_ret_ref).isdigit():
@@ -755,6 +766,7 @@ class MenuFavoriteService:
             is_super_admin=is_super_admin,
             actor_email=actor_email,
             retailer_code=retailer_code,
+            retailer_name=retailer_name,
         )
 
     @classmethod

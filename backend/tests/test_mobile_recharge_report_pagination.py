@@ -616,3 +616,72 @@ async def test_admin_menu_seed_includes_recharge_report_under_reports(report_db)
     MenuFavoriteService._seeded_flag = False
 
 
+@pytest.mark.asyncio
+async def test_admin_recharge_report_resolves_actual_retailer_name_and_never_uses_company_fallback(report_db):
+    from sqlalchemy import select
+
+    Session, ids = report_db
+    comp_admin_hdr = _admin_hdr(1, ["ADMIN"])
+    super_admin_hdr = _admin_hdr(1, ["SUPER_ADMIN"])
+
+    base_ts = datetime(2026, 12, 12, 9, 0, 0, tzinfo=timezone.utc)
+    async with Session() as s:
+        r101 = (await s.execute(select(RetailerModel).where(RetailerModel.retailer_ref_id == 101))).scalar_one()
+        r101.retailer_code = "N4U-R669426"
+        r101.owner_name = "Ramesh Kumar"
+        r101.store_name = "Ramesh Telecom"
+        r101.legal_name = "Ramesh Telecom"
+
+        r102 = (await s.execute(select(RetailerModel).where(RetailerModel.retailer_ref_id == 102))).scalar_one()
+        r102.retailer_code = "N4U-R999999"
+        r102.owner_name = "Near4You"
+        r102.store_name = "NEAR4YOU"
+        r102.legal_name = "Near4You"
+
+        # Stored retailer_name was corrupted with retailer_code ("N4U-R669426")
+        t_good = _seed_txn(1, 101, ids["r1"], "RET-RES-001", base_ts)
+        t_good.retailer_code = "N4U-R669426"
+        t_good.retailer_name = "N4U-R669426"
+
+        # Retailer record only contains company name/code and transaction stores company name
+        t_missing = _seed_txn(1, 102, ids["r1b"], "RET-RES-002", base_ts + timedelta(minutes=1))
+        t_missing.retailer_code = "N4U-R999999"
+        t_missing.retailer_name = "Near4You"
+
+        # Company 2 transaction with same retailer_ref_id=101 must stay isolated from Company 1
+        t_c2 = _seed_txn(2, 201, ids["r2"], "RET-RES-C2-001", base_ts + timedelta(minutes=2))
+        t_c2.retailer_code = "SMS-201"
+        t_c2.retailer_name = "SMS-201"
+
+        s.add_all([t_good, t_missing, t_c2])
+        await s.commit()
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        res = await client.get(
+            "/api/v1/mobile-recharge/reports/grid",
+            headers=comp_admin_hdr,
+            params={"portal": "admin"},
+        )
+        assert res.status_code == 200
+        by_order = {x["order_id"]: x for x in res.json()["items"]}
+        assert by_order["RET-RES-001"]["retailer_name"] == "Ramesh Kumar"
+        assert by_order["RET-RES-001"]["retailer_code"] == "N4U-R669426"
+        # Must NEVER fall back to company name when retailer name is unavailable
+        assert by_order["RET-RES-002"]["retailer_name"] == "Retailer Name Unavailable"
+        assert by_order["RET-RES-002"]["retailer_code"] == "N4U-R999999"
+
+        # Retailer filter dropdown must also show resolved retailer names
+        opt_map = {r["value"]: r for r in res.json()["filter_options"]["retailers"]}
+        assert opt_map["101"]["retailer_name"] == "Ramesh Kumar"
+        assert opt_map["102"]["retailer_name"] == "Retailer Name Unavailable"
+        # Company 2 retailer must not leak into Company 1 admin response
+        assert "201" not in opt_map
+
+        # Super Admin detail endpoint must also return clean retailer_name
+        det = await client.get("/api/v1/mobile-recharge/transactions/RET-RES-001", headers=super_admin_hdr)
+        assert det.status_code == 200
+        assert det.json()["transaction"]["retailer_name"] == "Ramesh Kumar"
+        assert det.json()["transaction"]["retailer_code"] == "N4U-R669426"
+
+
+
