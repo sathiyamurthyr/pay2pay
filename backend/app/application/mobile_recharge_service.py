@@ -14,8 +14,10 @@ Key guarantees:
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
+import json
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -28,12 +30,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.application.earthlypath_recharge_client import (
     EarthlyPathCredentials,
     EarthlyPathNormalizedStatus,
-    EarthlyPathRechargeClient,
-    classify_earthlypath_response,
+)
+from app.application.mobile_recharge_provider import (
+    MOCK_SCENARIO_DEFINITIONS,
+    MobileRechargeProviderResolver,
+    RechargeEnvironmentConfig,
+    normalize_mock_scenario,
+    resolve_recharge_environment,
 )
 from app.application.ledger_standardization import sanitize_customer_recharge_message
 from app.application.wallet_balance_service import (
     WalletAdjustmentDTO,
+    WalletAdjustmentResult,
     WalletBalanceAdjustmentService,
 )
 from app.infrastructure.db.bbps_models import BbpsVendorModel
@@ -42,6 +50,8 @@ from app.infrastructure.db.mobile_recharge_models import (
     MobileRechargeAuditLogModel,
     MobileRechargeBillFetchModel,
     MobileRechargeCircleModel,
+    MobileRechargeMockWalletLedgerModel,
+    MobileRechargeMockWalletModel,
     MobileRechargeOperatorModel,
     MobileRechargePlanCacheModel,
     MobileRechargeRuleConfigModel,
@@ -333,6 +343,8 @@ class MobileRechargeService:
                         MobileRechargeBillFetchModel.__table__.create(sc, checkfirst=True),
                         MobileRechargeTransactionModel.__table__.create(sc, checkfirst=True),
                         MobileRechargeAuditLogModel.__table__.create(sc, checkfirst=True),
+                        MobileRechargeMockWalletModel.__table__.create(sc, checkfirst=True),
+                        MobileRechargeMockWalletLedgerModel.__table__.create(sc, checkfirst=True),
                     )
                 )
                 if conn.dialect.name == "postgresql":
@@ -349,6 +361,13 @@ class MobileRechargeService:
                         "ALTER TABLE mobile_recharge_transactions ADD COLUMN IF NOT EXISTS vendor_gst_amount NUMERIC(12,2) NOT NULL DEFAULT 0.0",
                         "ALTER TABLE mobile_recharge_transactions ADD COLUMN IF NOT EXISTS company_commission_amount NUMERIC(12,2) NOT NULL DEFAULT 0.0",
                         "ALTER TABLE mobile_recharge_transactions ADD COLUMN IF NOT EXISTS company_gst_amount NUMERIC(12,2) NOT NULL DEFAULT 0.0",
+                        "ALTER TABLE mobile_recharge_transactions ADD COLUMN IF NOT EXISTS execution_environment VARCHAR(20) NOT NULL DEFAULT 'PROD'",
+                        "ALTER TABLE mobile_recharge_transactions ADD COLUMN IF NOT EXISTS execution_mode VARCHAR(20) NOT NULL DEFAULT 'LIVE'",
+                        "ALTER TABLE mobile_recharge_transactions ADD COLUMN IF NOT EXISTS is_mock BOOLEAN NOT NULL DEFAULT FALSE",
+                        "ALTER TABLE mobile_recharge_transactions ADD COLUMN IF NOT EXISTS mock_scenario VARCHAR(50)",
+                        "ALTER TABLE mobile_recharge_bill_fetches ADD COLUMN IF NOT EXISTS execution_environment VARCHAR(20) NOT NULL DEFAULT 'PROD'",
+                        "ALTER TABLE mobile_recharge_bill_fetches ADD COLUMN IF NOT EXISTS execution_mode VARCHAR(20) NOT NULL DEFAULT 'LIVE'",
+                        "ALTER TABLE mobile_recharge_bill_fetches ADD COLUMN IF NOT EXISTS is_mock BOOLEAN NOT NULL DEFAULT FALSE",
                     ):
                         await conn.execute(text(ddl))
                 await db.commit()
@@ -859,6 +878,179 @@ class MobileRechargeService:
             raise PermissionError("Operator MPIN is required.")
         await RetailerMpinService.verify_retailer_mpin(db, retailer.public_id, str(mpin).strip())
 
+    @staticmethod
+    def _authorize_and_resolve_mock_scenario(
+        *,
+        env_cfg: RechargeEnvironmentConfig,
+        mock_scenario: Optional[str],
+        allow_mock_scenario_control: bool,
+    ) -> Optional[str]:
+        if mock_scenario is None or not str(mock_scenario).strip():
+            return "SUCCESS" if env_cfg.is_mock else None
+        if not env_cfg.is_mock:
+            raise PermissionError(
+                "Mock testing scenarios are strictly prohibited in live production mode."
+            )
+        if not allow_mock_scenario_control:
+            raise PermissionError(
+                "Mock scenario selection is restricted to authorized development/testing users."
+            )
+        return normalize_mock_scenario(mock_scenario)
+
+    @classmethod
+    async def _get_or_init_mock_wallet(
+        cls,
+        db: AsyncSession,
+        *,
+        cmp_ref_id: int,
+        user_type_ref_id: int,
+        user_ref_id: int,
+        retailer_uuid: uuid.UUID,
+    ) -> MobileRechargeMockWalletModel:
+        wallet = (
+            await db.execute(
+                select(MobileRechargeMockWalletModel).where(
+                    MobileRechargeMockWalletModel.cmp_ref_id == cmp_ref_id,
+                    MobileRechargeMockWalletModel.user_type_ref_id == user_type_ref_id,
+                    MobileRechargeMockWalletModel.user_ref_id == user_ref_id,
+                )
+            )
+        ).scalars().first()
+        if not wallet:
+            wallet = MobileRechargeMockWalletModel(
+                cmp_ref_id=cmp_ref_id,
+                user_type_ref_id=user_type_ref_id,
+                user_ref_id=user_ref_id,
+                retailer_uuid=retailer_uuid,
+                balance=100000.00,
+            )
+            db.add(wallet)
+            await db.flush()
+        return wallet
+
+    @classmethod
+    async def _get_effective_wallet_balance(
+        cls,
+        db: AsyncSession,
+        *,
+        cmp_ref_id: int,
+        user_type_ref_id: int,
+        user_ref_id: int,
+        retailer_uuid: uuid.UUID,
+        is_mock: bool,
+    ) -> Decimal:
+        if is_mock:
+            wallet = await cls._get_or_init_mock_wallet(
+                db,
+                cmp_ref_id=cmp_ref_id,
+                user_type_ref_id=user_type_ref_id,
+                user_ref_id=user_ref_id,
+                retailer_uuid=retailer_uuid,
+            )
+            return _d2(wallet.balance)
+        return _d2(await WalletBalanceAdjustmentService.get_realtime_wallet_balance(db, retailer_uuid))
+
+    @classmethod
+    async def _execute_mock_wallet_adjustment(
+        cls,
+        db: AsyncSession,
+        *,
+        txn: MobileRechargeTransactionModel,
+        entry_type: str,
+        amount: float,
+        ledger_txn_id: str,
+        service_name: str,
+        narration: str,
+        commission_amount: float = 0.0,
+    ) -> WalletAdjustmentResult:
+        """
+        Executes isolated DEV/MOCK wallet debit/credit on MobileRechargeMockWalletModel.
+        NEVER touches RetailerWalletModel, wallet_balance_update SP, or production ledgers.
+        """
+        wallet = await cls._get_or_init_mock_wallet(
+            db,
+            cmp_ref_id=txn.cmp_ref_id,
+            user_type_ref_id=txn.user_type_ref_id,
+            user_ref_id=txn.user_ref_id,
+            retailer_uuid=txn.retailer_uuid,
+        )
+        amt_d = _d2(amount)
+        before_d = _d2(wallet.balance)
+        entry_up = entry_type.strip().upper()
+        now_iso = datetime.now(timezone.utc).isoformat()
+
+        if entry_up == "DEBIT":
+            if before_d < amt_d:
+                return WalletAdjustmentResult(
+                    success=False,
+                    txn_id=ledger_txn_id,
+                    entry_type="DEBIT",
+                    amount=float(amt_d),
+                    payout_amount=float(_d2(txn.recharge_amount)),
+                    charge_amount=float(_d2(txn.service_fee)),
+                    gst_amount=float(_d2(txn.gst_amount)),
+                    balance_before=float(before_d),
+                    balance_after=float(before_d),
+                    status="FAILED",
+                    error_code="INSUFFICIENT_MOCK_BALANCE",
+                    error_message="Insufficient mock test wallet balance.",
+                    service_name=service_name,
+                    wallet_type="MOCK_SANDBOX",
+                    user_ref_id=txn.user_ref_id,
+                    user_type_ref_id=txn.user_type_ref_id,
+                    user_code=txn.retailer_code,
+                    user_name=txn.retailer_name,
+                    narration=narration,
+                    timestamp=now_iso,
+                )
+            after_d = (before_d - amt_d).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        else:
+            after_d = (before_d + amt_d).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+        wallet.balance = float(after_d)
+        db.add(
+            MobileRechargeMockWalletLedgerModel(
+                cmp_ref_id=txn.cmp_ref_id,
+                user_type_ref_id=txn.user_type_ref_id,
+                user_ref_id=txn.user_ref_id,
+                retailer_uuid=txn.retailer_uuid,
+                order_id=txn.order_id,
+                txn_id=ledger_txn_id,
+                entry_type=entry_up,
+                service_name=service_name,
+                amount=float(amt_d),
+                principal_amount=float(_d2(txn.recharge_amount)),
+                service_fee=float(_d2(txn.service_fee)),
+                gst_amount=float(_d2(txn.gst_amount)),
+                commission_amount=float(_d2(commission_amount)),
+                balance_before=float(before_d),
+                balance_after=float(after_d),
+                mock_scenario=txn.mock_scenario,
+                narration=narration,
+            )
+        )
+        await db.commit()
+        return WalletAdjustmentResult(
+            success=True,
+            txn_id=ledger_txn_id,
+            entry_type=entry_up,
+            amount=float(amt_d),
+            payout_amount=float(_d2(txn.recharge_amount)),
+            charge_amount=float(_d2(txn.service_fee)),
+            gst_amount=float(_d2(txn.gst_amount)),
+            balance_before=float(before_d),
+            balance_after=float(after_d),
+            status="SUCCESS",
+            service_name=service_name,
+            wallet_type="MOCK_SANDBOX",
+            user_ref_id=txn.user_ref_id,
+            user_type_ref_id=txn.user_type_ref_id,
+            user_code=txn.retailer_code,
+            user_name=txn.retailer_name,
+            narration=narration,
+            timestamp=now_iso,
+        )
+
     # ------------------------------------------------------------------
     # Retailer Metadata & Lookup Endpoints
     # ------------------------------------------------------------------
@@ -874,6 +1066,7 @@ class MobileRechargeService:
         retailer_uuid: Optional[uuid.UUID] = None,
         service_mode: Optional[str] = None,
         include_inactive: bool = False,
+        allow_mock_scenario_control: bool = False,
     ) -> Dict[str, Any]:
         await cls.ensure_company_ready(
             db,
@@ -940,9 +1133,39 @@ class MobileRechargeService:
             db, retailer_uuid=retailer_uuid, cmp_ref_id=cmp_ref_id
         )
 
+        env_cfg = resolve_recharge_environment()
+        if not env_cfg.recharge_enabled:
+            prepaid_enabled = False
+            postpaid_enabled = False
+
+        mock_wallet_balance: Optional[float] = None
+        if env_cfg.is_mock and retailer_uuid is not None:
+            mock_bal_d = await cls._get_effective_wallet_balance(
+                db,
+                cmp_ref_id=cmp_ref_id,
+                user_type_ref_id=user_type_ref_id,
+                user_ref_id=user_ref_id,
+                retailer_uuid=retailer_uuid,
+                is_mock=True,
+            )
+            await db.commit()
+            mock_wallet_balance = float(mock_bal_d)
+
+        can_control_scenarios = bool(env_cfg.is_mock and allow_mock_scenario_control)
+
         return {
             "prepaid_enabled": prepaid_enabled,
             "postpaid_enabled": postpaid_enabled,
+            "is_mock_mode": env_cfg.is_mock,
+            "recharge_enabled": env_cfg.recharge_enabled,
+            "mode_label": (
+                "DEV / MOCK"
+                if env_cfg.is_mock
+                else ("DISABLED" if not env_cfg.recharge_enabled else "LIVE")
+            ),
+            "can_select_mock_scenario": can_control_scenarios,
+            "mock_scenarios": MOCK_SCENARIO_DEFINITIONS if can_control_scenarios else [],
+            "mock_wallet_balance": mock_wallet_balance,
             "mpin_config": mpin_config,
             "operators": [
                 {
@@ -1015,6 +1238,7 @@ class MobileRechargeService:
         circle_id: str,
         force_refresh: bool = False,
     ) -> Dict[str, Any]:
+        env_cfg, provider = MobileRechargeProviderResolver.resolve()
         await cls.ensure_company_ready(
             db, cmp_ref_id=cmp_ref_id, actor_user_type_ref_id=user_type_ref_id, actor_user_ref_id=user_ref_id
         )
@@ -1050,24 +1274,30 @@ class MobileRechargeService:
 
         now = datetime.now(timezone.utc)
         if not force_refresh:
+            cache_stmt = select(MobileRechargePlanCacheModel).where(
+                MobileRechargePlanCacheModel.cmp_ref_id == cmp_ref_id,
+                MobileRechargePlanCacheModel.operator_code == op.operator_code,
+                MobileRechargePlanCacheModel.circle_id == circle.circle_id,
+                MobileRechargePlanCacheModel.expires_at > now,
+            )
+            if env_cfg.is_mock:
+                cache_stmt = cache_stmt.where(MobileRechargePlanCacheModel.plan_hash.like("MOCK:%"))
+            else:
+                cache_stmt = cache_stmt.where(~MobileRechargePlanCacheModel.plan_hash.like("MOCK:%"))
             cached = (
-                await db.execute(
-                    select(MobileRechargePlanCacheModel)
-                    .where(
-                        MobileRechargePlanCacheModel.cmp_ref_id == cmp_ref_id,
-                        MobileRechargePlanCacheModel.operator_code == op.operator_code,
-                        MobileRechargePlanCacheModel.circle_id == circle.circle_id,
-                        MobileRechargePlanCacheModel.expires_at > now,
-                    )
-                    .order_by(MobileRechargePlanCacheModel.amount.asc())
-                )
+                await db.execute(cache_stmt.order_by(MobileRechargePlanCacheModel.amount.asc()))
             ).scalars().all()
             if cached:
-                return cls._format_plan_list(op, circle, cached, source="cache")
+                return cls._format_plan_list(op, circle, cached, source="mock" if env_cfg.is_mock else "cache")
 
-        creds, _ = await cls._resolve_vendor_credentials(db, cmp_ref_id)
-        raw = await EarthlyPathRechargeClient.fetch_plans(
-            creds, operator_id=op.earthlypath_op_code, circle_id=circle.circle_id
+        creds = None
+        if not env_cfg.is_mock:
+            creds, _ = await cls._resolve_vendor_credentials(db, cmp_ref_id)
+        raw = await provider.fetch_plans(
+            operator_code=op.operator_code,
+            earthlypath_op_code=op.earthlypath_op_code,
+            circle_id=circle.circle_id,
+            creds=creds,
         )
         dc = raw.get("dataContent") or {}
         records = dc.get("records") if isinstance(dc, dict) else None
@@ -1075,16 +1305,17 @@ class MobileRechargeService:
         if status_code not in ("TXN", "1") or not isinstance(records, dict):
             raise RuntimeError(_extract_provider_error(raw, "Unable to fetch prepaid plans from provider."))
 
-        # Clear stale cached entries for this company/operator/circle and insert authoritative plans
-        old_rows = (
-            await db.execute(
-                select(MobileRechargePlanCacheModel).where(
-                    MobileRechargePlanCacheModel.cmp_ref_id == cmp_ref_id,
-                    MobileRechargePlanCacheModel.operator_code == op.operator_code,
-                    MobileRechargePlanCacheModel.circle_id == circle.circle_id,
-                )
-            )
-        ).scalars().all()
+        # Clear stale cached entries for this mode/company/operator/circle and insert authoritative plans
+        old_stmt = select(MobileRechargePlanCacheModel).where(
+            MobileRechargePlanCacheModel.cmp_ref_id == cmp_ref_id,
+            MobileRechargePlanCacheModel.operator_code == op.operator_code,
+            MobileRechargePlanCacheModel.circle_id == circle.circle_id,
+        )
+        if env_cfg.is_mock:
+            old_stmt = old_stmt.where(MobileRechargePlanCacheModel.plan_hash.like("MOCK:%"))
+        else:
+            old_stmt = old_stmt.where(~MobileRechargePlanCacheModel.plan_hash.like("MOCK:%"))
+        old_rows = (await db.execute(old_stmt)).scalars().all()
         for row in old_rows:
             await db.delete(row)
         await db.flush()
@@ -1106,9 +1337,10 @@ class MobileRechargeService:
                 validity = str(item.get("Validity") or item.get("validity") or "").strip()
                 desc_txt = str(item.get("Desc") or item.get("desc") or item.get("description") or "").strip()
                 last_upd = str(item.get("LastUpdate") or item.get("lastUpdate") or "").strip() or None
-                phash = hashlib.sha256(
+                digest = hashlib.sha256(
                     f"{op.operator_code}|{circle.circle_id}|{cat_name}|{amt_d}|{validity}|{desc_txt}".encode("utf-8")
                 ).hexdigest()
+                phash = f"MOCK:{digest[:59]}" if env_cfg.is_mock else digest
                 model = MobileRechargePlanCacheModel(
                     cmp_ref_id=cmp_ref_id,
                     user_type_ref_id=user_type_ref_id,
@@ -1135,15 +1367,20 @@ class MobileRechargeService:
             user_ref_id=user_ref_id,
             event_type="PLAN_FETCH",
             actor_email=actor_email,
-            request_payload={"operator_code": op.operator_code, "circle_id": circle.circle_id},
+            request_payload={
+                "operator_code": op.operator_code,
+                "circle_id": circle.circle_id,
+                "execution_mode": env_cfg.execution_mode,
+                "environment": env_cfg.environment,
+            },
             response_payload={"plan_count": len(inserted), "statusCode": status_code},
-            remarks=f"Fetched {len(inserted)} prepaid plans for {op.operator_code}/{circle.circle_name}",
+            remarks=f"Fetched {len(inserted)} prepaid plans ({env_cfg.execution_mode}) for {op.operator_code}/{circle.circle_name}",
         )
         await db.commit()
         for m in inserted:
             await db.refresh(m)
 
-        return cls._format_plan_list(op, circle, inserted, source="earthlypath")
+        return cls._format_plan_list(op, circle, inserted, source="mock" if env_cfg.is_mock else "earthlypath")
 
     @staticmethod
     def _format_plan_list(
@@ -1200,9 +1437,17 @@ class MobileRechargeService:
         amount: Optional[float] = None,
         idempotency_key: Optional[str] = None,
         mpin: Optional[str] = None,
+        mock_scenario: Optional[str] = None,
+        allow_mock_scenario_control: bool = False,
         ip_address: Optional[str] = None,
         user_agent: Optional[str] = None,
     ) -> Dict[str, Any]:
+        env_cfg, provider = MobileRechargeProviderResolver.resolve()
+        resolved_scenario = cls._authorize_and_resolve_mock_scenario(
+            env_cfg=env_cfg,
+            mock_scenario=mock_scenario,
+            allow_mock_scenario_control=allow_mock_scenario_control,
+        )
         await cls.ensure_company_ready(
             db, cmp_ref_id=cmp_ref_id, actor_user_type_ref_id=user_type_ref_id, actor_user_ref_id=user_ref_id
         )
@@ -1271,6 +1516,8 @@ class MobileRechargeService:
             ).scalars().first()
             if not plan_row:
                 raise ValueError("Selected recharge plan was not found for this operator and circle.")
+            if str(plan_row.plan_hash or "").startswith("MOCK:") != env_cfg.is_mock:
+                raise ValueError("Selected plan belongs to a different execution mode. Please refresh plans.")
             exp = plan_row.expires_at
             if exp.tzinfo is None:
                 exp = exp.replace(tzinfo=timezone.utc)
@@ -1324,16 +1571,25 @@ class MobileRechargeService:
                 f"Duplicate recharge blocked: a ₹{principal_d:.2f} recharge for this number is already {recent_dup.status} (Order {recent_dup.order_id})."
             )
 
-        creds, _ = await cls._resolve_vendor_credentials(db, cmp_ref_id)
+        creds = None
+        if not env_cfg.is_mock:
+            creds, _ = await cls._resolve_vendor_credentials(db, cmp_ref_id)
 
         # 4. Wallet Balance Check + Persistence of Initiated Transaction
-        bal_before = _d2(await WalletBalanceAdjustmentService.get_realtime_wallet_balance(db, retailer_uuid))
+        bal_before = await cls._get_effective_wallet_balance(
+            db,
+            cmp_ref_id=cmp_ref_id,
+            user_type_ref_id=user_type_ref_id,
+            user_ref_id=user_ref_id,
+            retailer_uuid=retailer_uuid,
+            is_mock=env_cfg.is_mock,
+        )
         if bal_before < amounts["total_debit_amount"]:
             raise ValueError(
                 f"Insufficient wallet balance. Required: ₹{amounts['total_debit_amount']:.2f}, Available: ₹{bal_before:.2f}."
             )
 
-        order_id = f"N4YPR{now.strftime('%Y%m%d%H%M%S')}{uuid.uuid4().hex[:6].upper()}"
+        order_id = f"{'MOCKPR' if env_cfg.is_mock else 'N4YPR'}{now.strftime('%Y%m%d%H%M%S')}{uuid.uuid4().hex[:6].upper()}"
         txn = MobileRechargeTransactionModel(
             order_id=order_id,
             idempotency_key=clean_idemp,
@@ -1365,6 +1621,11 @@ class MobileRechargeService:
             company_commission_amount=float(amounts["company_commission_amount"]),
             company_gst_amount=float(amounts["company_gst_amount"]),
             total_debit_amount=float(amounts["total_debit_amount"]),
+            vendor_code="EARTHLYPATH_MOCK" if env_cfg.is_mock else "EARTHLYPATH",
+            execution_environment=env_cfg.environment,
+            execution_mode=env_cfg.execution_mode,
+            is_mock=env_cfg.is_mock,
+            mock_scenario=resolved_scenario,
             status="INITIATED",
             ip_address=ip_address,
             user_agent=user_agent,
@@ -1372,28 +1633,28 @@ class MobileRechargeService:
         db.add(txn)
         await db.flush()
 
-        # 5. Atomic Wallet Debit BEFORE External Provider Call
+        # 5. Atomic Wallet Debit BEFORE Provider Call
         debit_ok = await cls._execute_wallet_debit(db, txn, service_name="MOBILE_PREPAID_RECHARGE")
         if not debit_ok:
             await db.commit()
             await db.refresh(txn)
             raise ValueError(txn.status_message or "Wallet debit failed.")
 
-        # 6. Call EarthlyPath POST /DoRecharge
+        # 6. Dispatch via Provider Mode Resolver (Mock OR Live)
         amt_str = (
             str(int(principal_d))
             if principal_d == principal_d.to_integral_value()
             else f"{principal_d:.2f}"
         )
         try:
-            raw_res = await EarthlyPathRechargeClient.do_prepaid_recharge(
-                creds,
+            norm = await provider.do_prepaid_recharge(
                 order_id=txn.order_id,
-                mobile_no=txn.mobile_number,
-                amount=amt_str,
-                op_code=txn.earthlypath_op_code,
+                mobile_number=txn.mobile_number,
+                amount_str=amt_str,
+                earthlypath_op_code=txn.earthlypath_op_code,
+                creds=creds,
+                mock_scenario=resolved_scenario,
             )
-            norm = classify_earthlypath_response(raw_res, fallback_order_id=txn.order_id)
         except Exception as exc:
             txn.status = "PENDING"
             txn.status_message = f"Provider request pending/timeout ({exc}). Verify via Status Check."
@@ -1406,6 +1667,11 @@ class MobileRechargeService:
                 order_id=txn.order_id,
                 event_type="PROVIDER_TIMEOUT",
                 actor_email=actor_email,
+                request_payload={
+                    "execution_mode": env_cfg.execution_mode,
+                    "environment": env_cfg.environment,
+                    "mock_scenario": resolved_scenario,
+                },
                 remarks=str(exc),
             )
             await db.commit()
@@ -1413,7 +1679,12 @@ class MobileRechargeService:
             return cls.serialize_transaction(txn)
 
         await cls._finalize_provider_outcome(
-            db, txn=txn, norm=norm, actor_email=actor_email, event_type="PROVIDER_RESPONSE"
+            db,
+            txn=txn,
+            norm=norm,
+            actor_email=actor_email,
+            event_type="MOCK_PROVIDER_RESPONSE" if env_cfg.is_mock else "PROVIDER_RESPONSE",
+            simulate_reversal_failure=(env_cfg.is_mock and resolved_scenario == "REVERSAL_FAILURE"),
         )
         return cls.serialize_transaction(txn)
 
@@ -1434,6 +1705,7 @@ class MobileRechargeService:
         mobile_number: str,
         operator_code: str,
     ) -> Dict[str, Any]:
+        env_cfg, provider = MobileRechargeProviderResolver.resolve()
         await cls.ensure_company_ready(
             db, cmp_ref_id=cmp_ref_id, actor_user_type_ref_id=user_type_ref_id, actor_user_ref_id=user_ref_id
         )
@@ -1457,9 +1729,14 @@ class MobileRechargeService:
                 f"EarthlyPath operator code for {op.operator_name} is not configured yet. Please contact administrator."
             )
 
-        creds, _ = await cls._resolve_vendor_credentials(db, cmp_ref_id)
-        raw = await EarthlyPathRechargeClient.do_postpaid_bill_fetch(
-            creds, consumer_no=clean_mob, operator_code=op.earthlypath_op_code
+        creds = None
+        if not env_cfg.is_mock:
+            creds, _ = await cls._resolve_vendor_credentials(db, cmp_ref_id)
+        raw = await provider.do_postpaid_bill_fetch(
+            consumer_no=clean_mob,
+            operator_code=op.operator_code,
+            earthlypath_op_code=op.earthlypath_op_code,
+            creds=creds,
         )
         status_code = str(raw.get("statusCode") or "").upper()
         dc = raw.get("dataContent") or {}
@@ -1480,7 +1757,7 @@ class MobileRechargeService:
         )
 
         now = datetime.now(timezone.utc)
-        fetch_ref = f"N4YPF{now.strftime('%Y%m%d%H%M%S')}{uuid.uuid4().hex[:6].upper()}"
+        fetch_ref = f"{'MOCKPF' if env_cfg.is_mock else 'N4YPF'}{now.strftime('%Y%m%d%H%M%S')}{uuid.uuid4().hex[:6].upper()}"
         bf = MobileRechargeBillFetchModel(
             cmp_ref_id=cmp_ref_id,
             user_type_ref_id=user_type_ref_id,
@@ -1501,6 +1778,9 @@ class MobileRechargeService:
             commission_amount=float(amounts["commission_amount"]),
             total_debit_amount=float(amounts["total_debit_amount"]),
             is_consumed=False,
+            execution_environment=env_cfg.environment,
+            execution_mode=env_cfg.execution_mode,
+            is_mock=env_cfg.is_mock,
             raw_response=raw,
             expires_at=now + timedelta(minutes=BILL_FETCH_TTL_MINUTES),
         )
@@ -1512,7 +1792,12 @@ class MobileRechargeService:
             user_ref_id=user_ref_id,
             event_type="BILL_FETCH",
             actor_email=actor_email,
-            request_payload={"mobile": _mask_mobile(clean_mob), "operator_code": op.operator_code},
+            request_payload={
+                "mobile": _mask_mobile(clean_mob),
+                "operator_code": op.operator_code,
+                "execution_mode": env_cfg.execution_mode,
+                "environment": env_cfg.environment,
+            },
             response_payload={
                 "fetch_reference": fetch_ref,
                 "bill_amount": float(bill_amt_d),
@@ -1540,6 +1825,8 @@ class MobileRechargeService:
             "gst_amount": float(bf.gst_amount),
             "commission_amount": float(bf.commission_amount),
             "total_debit_amount": float(bf.total_debit_amount),
+            "is_mock": bool(bf.is_mock),
+            "execution_mode": bf.execution_mode,
             "expires_at": bf.expires_at.isoformat(),
         }
 
@@ -1559,9 +1846,17 @@ class MobileRechargeService:
         confirmed_amount: Optional[float] = None,
         idempotency_key: Optional[str] = None,
         mpin: Optional[str] = None,
+        mock_scenario: Optional[str] = None,
+        allow_mock_scenario_control: bool = False,
         ip_address: Optional[str] = None,
         user_agent: Optional[str] = None,
     ) -> Dict[str, Any]:
+        env_cfg, provider = MobileRechargeProviderResolver.resolve()
+        resolved_scenario = cls._authorize_and_resolve_mock_scenario(
+            env_cfg=env_cfg,
+            mock_scenario=mock_scenario,
+            allow_mock_scenario_control=allow_mock_scenario_control,
+        )
         await cls.ensure_company_ready(
             db, cmp_ref_id=cmp_ref_id, actor_user_type_ref_id=user_type_ref_id, actor_user_ref_id=user_ref_id
         )
@@ -1599,6 +1894,10 @@ class MobileRechargeService:
             raise ValueError(
                 f"Duplicate payment blocked: fetched bill {bf.fetch_reference} was already submitted (Order {bf.consumed_order_id})."
             )
+        if bool(getattr(bf, "is_mock", False)) != env_cfg.is_mock:
+            raise PermissionError(
+                "Cross-mode bill payment blocked: fetched bill mode does not match current execution mode."
+            )
 
         now = datetime.now(timezone.utc)
         exp = bf.expires_at
@@ -1633,14 +1932,23 @@ class MobileRechargeService:
             principal_amount=fetched_amt_d,
         )
 
-        creds, _ = await cls._resolve_vendor_credentials(db, cmp_ref_id)
-        bal_before = _d2(await WalletBalanceAdjustmentService.get_realtime_wallet_balance(db, retailer_uuid))
+        creds = None
+        if not env_cfg.is_mock:
+            creds, _ = await cls._resolve_vendor_credentials(db, cmp_ref_id)
+        bal_before = await cls._get_effective_wallet_balance(
+            db,
+            cmp_ref_id=cmp_ref_id,
+            user_type_ref_id=user_type_ref_id,
+            user_ref_id=user_ref_id,
+            retailer_uuid=retailer_uuid,
+            is_mock=env_cfg.is_mock,
+        )
         if bal_before < amounts["total_debit_amount"]:
             raise ValueError(
                 f"Insufficient wallet balance. Required: ₹{amounts['total_debit_amount']:.2f}, Available: ₹{bal_before:.2f}."
             )
 
-        order_id = f"N4YPO{now.strftime('%Y%m%d%H%M%S')}{uuid.uuid4().hex[:6].upper()}"
+        order_id = f"{'MOCKPO' if env_cfg.is_mock else 'N4YPO'}{now.strftime('%Y%m%d%H%M%S')}{uuid.uuid4().hex[:6].upper()}"
         bf.is_consumed = True
         bf.consumed_order_id = order_id
 
@@ -1674,6 +1982,11 @@ class MobileRechargeService:
             company_commission_amount=float(amounts["company_commission_amount"]),
             company_gst_amount=float(amounts["company_gst_amount"]),
             total_debit_amount=float(amounts["total_debit_amount"]),
+            vendor_code="EARTHLYPATH_MOCK" if env_cfg.is_mock else "EARTHLYPATH",
+            execution_environment=env_cfg.environment,
+            execution_mode=env_cfg.execution_mode,
+            is_mock=env_cfg.is_mock,
+            mock_scenario=resolved_scenario,
             status="INITIATED",
             ip_address=ip_address,
             user_agent=user_agent,
@@ -1688,18 +2001,18 @@ class MobileRechargeService:
             raise ValueError(txn.status_message or "Wallet debit failed.")
 
         try:
-            raw_res = await EarthlyPathRechargeClient.do_postpaid_bill_payment(
-                creds,
+            norm = await provider.do_postpaid_bill_payment(
                 order_id=txn.order_id,
                 consumer_no=bf.consumer_no,
                 consumer_name=bf.consumer_name or "Customer",
                 bill_due_date=bf.due_date or "",
-                bill_amount=f"{fetched_amt_d:.2f}",
-                operator_code=bf.earthlypath_op_code,
+                bill_amount_str=f"{fetched_amt_d:.2f}",
+                earthlypath_op_code=bf.earthlypath_op_code,
                 bill_validation_id=bf.bill_validation_id,
                 consumer_mobile_no=bf.mobile_number,
+                creds=creds,
+                mock_scenario=resolved_scenario,
             )
-            norm = classify_earthlypath_response(raw_res, fallback_order_id=txn.order_id)
         except Exception as exc:
             txn.status = "PENDING"
             txn.status_message = f"Provider request pending/timeout ({exc}). Verify via Status Check."
@@ -1712,6 +2025,11 @@ class MobileRechargeService:
                 order_id=txn.order_id,
                 event_type="PROVIDER_TIMEOUT",
                 actor_email=actor_email,
+                request_payload={
+                    "execution_mode": env_cfg.execution_mode,
+                    "environment": env_cfg.environment,
+                    "mock_scenario": resolved_scenario,
+                },
                 remarks=str(exc),
             )
             await db.commit()
@@ -1719,7 +2037,12 @@ class MobileRechargeService:
             return cls.serialize_transaction(txn)
 
         await cls._finalize_provider_outcome(
-            db, txn=txn, norm=norm, actor_email=actor_email, event_type="PROVIDER_RESPONSE"
+            db,
+            txn=txn,
+            norm=norm,
+            actor_email=actor_email,
+            event_type="MOCK_PROVIDER_RESPONSE" if env_cfg.is_mock else "PROVIDER_RESPONSE",
+            simulate_reversal_failure=(env_cfg.is_mock and resolved_scenario == "REVERSAL_FAILURE"),
         )
         return cls.serialize_transaction(txn)
 
@@ -1735,31 +2058,43 @@ class MobileRechargeService:
         *,
         service_name: str,
     ) -> bool:
-        dto = WalletAdjustmentDTO(
-            user_ref_id=txn.user_ref_id,
-            user_type_ref_id=txn.user_type_ref_id,
-            retailer_code=txn.retailer_code,
-            user_id=str(txn.retailer_uuid),
-            entry_type="DEBIT",
-            amount=float(_d2(txn.total_debit_amount)),
-            payout_amount=float(_d2(txn.recharge_amount)),
-            charge_amount=float(_d2(txn.service_fee)),
-            gst_amount=float(_d2(txn.gst_amount)),
-            service_name=service_name,
-            wallet_type="MAIN",
-            user_type="RETAILER",
-            txn_id=txn.order_id,
-            ref_id=txn.bill_validation_id or txn.operator_code,
-            table_ref_id=str(txn.public_id),
-            company_ref_id=txn.cmp_ref_id,
-            narration=(
-                f"Mobile {'Postpaid Bill Payment' if str(txn.service_mode or '').upper() == 'POSTPAID' else 'Prepaid Recharge'}"
-                f" – {txn.operator_name} ({txn.masked_mobile}) – TID: {txn.order_id}"
-            ),
-            actor_id=str(txn.retailer_uuid),
-            actor_name=txn.actor_email or txn.retailer_code or "Retailer",
+        narration = (
+            f"Mobile {'Postpaid Bill Payment' if str(txn.service_mode or '').upper() == 'POSTPAID' else 'Prepaid Recharge'}"
+            f" – {txn.operator_name} ({txn.masked_mobile}) – TID: {txn.order_id}"
         )
-        res = await WalletBalanceAdjustmentService.execute_wallet_balance_update(db, dto)
+        if bool(getattr(txn, "is_mock", False)):
+            res = await cls._execute_mock_wallet_adjustment(
+                db,
+                txn=txn,
+                entry_type="DEBIT",
+                amount=float(_d2(txn.total_debit_amount)),
+                ledger_txn_id=f"MOCK-DR-{txn.order_id}",
+                service_name=service_name,
+                narration=f"[MOCK] {narration}",
+            )
+        else:
+            dto = WalletAdjustmentDTO(
+                user_ref_id=txn.user_ref_id,
+                user_type_ref_id=txn.user_type_ref_id,
+                retailer_code=txn.retailer_code,
+                user_id=str(txn.retailer_uuid),
+                entry_type="DEBIT",
+                amount=float(_d2(txn.total_debit_amount)),
+                payout_amount=float(_d2(txn.recharge_amount)),
+                charge_amount=float(_d2(txn.service_fee)),
+                gst_amount=float(_d2(txn.gst_amount)),
+                service_name=service_name,
+                wallet_type="MAIN",
+                user_type="RETAILER",
+                txn_id=txn.order_id,
+                ref_id=txn.bill_validation_id or txn.operator_code,
+                table_ref_id=str(txn.public_id),
+                company_ref_id=txn.cmp_ref_id,
+                narration=narration,
+                actor_id=str(txn.retailer_uuid),
+                actor_name=txn.actor_email or txn.retailer_code or "Retailer",
+            )
+            res = await WalletBalanceAdjustmentService.execute_wallet_balance_update(db, dto)
         if not res.success:
             txn.wallet_debit_status = "FAILED"
             txn.status = "FAILED"
@@ -1771,7 +2106,7 @@ class MobileRechargeService:
                 user_ref_id=txn.user_ref_id,
                 transaction_ref_id=txn.mobile_recharge_transactions_ref_id,
                 order_id=txn.order_id,
-                event_type="WALLET_DEBIT_FAILED",
+                event_type="MOCK_WALLET_DEBIT_FAILED" if txn.is_mock else "WALLET_DEBIT_FAILED",
                 actor_email=txn.actor_email,
                 remarks=txn.status_message,
             )
@@ -1788,9 +2123,13 @@ class MobileRechargeService:
             user_ref_id=txn.user_ref_id,
             transaction_ref_id=txn.mobile_recharge_transactions_ref_id,
             order_id=txn.order_id,
-            event_type="WALLET_DEBIT_SUCCESS",
+            event_type="MOCK_WALLET_DEBIT_SUCCESS" if txn.is_mock else "WALLET_DEBIT_SUCCESS",
             actor_email=txn.actor_email,
-            response_payload={"debit_txn_id": res.txn_id, "total_debit": txn.total_debit_amount},
+            response_payload={
+                "debit_txn_id": res.txn_id,
+                "total_debit": txn.total_debit_amount,
+                "is_mock": bool(txn.is_mock),
+            },
         )
         await db.commit()
         return True
@@ -1810,32 +2149,45 @@ class MobileRechargeService:
         if txn.reversal_status == "REVERSED":
             return
 
-        comm_ref_id = f"COMM-{txn.order_id}"
-        dto = WalletAdjustmentDTO(
-            user_ref_id=txn.user_ref_id,
-            user_type_ref_id=txn.user_type_ref_id,
-            retailer_code=txn.retailer_code,
-            user_id=str(txn.retailer_uuid),
-            entry_type="CREDIT",
-            amount=float(comm_d),
-            payout_amount=float(comm_d),
-            charge_amount=0.0,
-            gst_amount=0.0,
-            service_name="COMMISSION",
-            wallet_type="MAIN",
-            user_type="RETAILER",
-            txn_id=txn.order_id,
-            ref_id=comm_ref_id,
-            table_ref_id=str(txn.public_id),
-            company_ref_id=txn.cmp_ref_id,
-            narration=(
-                f"Commission Credit – Mobile {'Postpaid Bill Payment' if str(txn.service_mode or '').upper() == 'POSTPAID' else 'Prepaid Recharge'}"
-                f" – {txn.operator_name} ({txn.masked_mobile}) – TID: {txn.order_id}"
-            ),
-            actor_id=str(txn.retailer_uuid),
-            actor_name=actor_email,
+        comm_ref_id = f"MOCK-COMM-{txn.order_id}" if txn.is_mock else f"COMM-{txn.order_id}"
+        narration = (
+            f"Commission Credit – Mobile {'Postpaid Bill Payment' if str(txn.service_mode or '').upper() == 'POSTPAID' else 'Prepaid Recharge'}"
+            f" – {txn.operator_name} ({txn.masked_mobile}) – TID: {txn.order_id}"
         )
-        res = await WalletBalanceAdjustmentService.execute_wallet_balance_update(db, dto)
+        if bool(getattr(txn, "is_mock", False)):
+            res = await cls._execute_mock_wallet_adjustment(
+                db,
+                txn=txn,
+                entry_type="CREDIT",
+                amount=float(comm_d),
+                ledger_txn_id=comm_ref_id,
+                service_name="MOCK_COMMISSION",
+                narration=f"[MOCK] {narration}",
+                commission_amount=float(comm_d),
+            )
+        else:
+            dto = WalletAdjustmentDTO(
+                user_ref_id=txn.user_ref_id,
+                user_type_ref_id=txn.user_type_ref_id,
+                retailer_code=txn.retailer_code,
+                user_id=str(txn.retailer_uuid),
+                entry_type="CREDIT",
+                amount=float(comm_d),
+                payout_amount=float(comm_d),
+                charge_amount=0.0,
+                gst_amount=0.0,
+                service_name="COMMISSION",
+                wallet_type="MAIN",
+                user_type="RETAILER",
+                txn_id=txn.order_id,
+                ref_id=comm_ref_id,
+                table_ref_id=str(txn.public_id),
+                company_ref_id=txn.cmp_ref_id,
+                narration=narration,
+                actor_id=str(txn.retailer_uuid),
+                actor_name=actor_email,
+            )
+            res = await WalletBalanceAdjustmentService.execute_wallet_balance_update(db, dto)
         if res.success:
             txn.commission_credit_txn_id = comm_ref_id
             txn.commission_credit_status = "CREDITED"
@@ -1847,9 +2199,13 @@ class MobileRechargeService:
                 user_ref_id=txn.user_ref_id,
                 transaction_ref_id=txn.mobile_recharge_transactions_ref_id,
                 order_id=txn.order_id,
-                event_type="COMMISSION_CREDIT",
+                event_type="MOCK_COMMISSION_CREDIT" if txn.is_mock else "COMMISSION_CREDIT",
                 actor_email=actor_email,
-                response_payload={"commission_txn_id": txn.commission_credit_txn_id, "amount": float(comm_d)},
+                response_payload={
+                    "commission_txn_id": txn.commission_credit_txn_id,
+                    "amount": float(comm_d),
+                    "is_mock": bool(txn.is_mock),
+                },
             )
 
     @classmethod
@@ -1859,6 +2215,7 @@ class MobileRechargeService:
         txn: MobileRechargeTransactionModel,
         actor_email: str,
         reason: str,
+        simulate_reversal_failure: bool = False,
     ) -> None:
         if txn.wallet_debit_status != "SUCCESS":
             txn.status = "FAILED"
@@ -1867,7 +2224,7 @@ class MobileRechargeService:
             txn.status = "REVERSED"
             return
 
-        rev_ref_id = f"REV-{txn.order_id}"
+        rev_ref_id = f"MOCK-REV-{txn.order_id}" if txn.is_mock else f"REV-{txn.order_id}"
         rev_service = (
             "MOBILE_POSTPAID_BILL"
             if str(txn.service_mode or "").upper() == "POSTPAID"
@@ -1881,31 +2238,61 @@ class MobileRechargeService:
             reversal_status="REVERSED",
             reversal_confirmed=True,
         )["summary"]
-        dto = WalletAdjustmentDTO(
-            user_ref_id=txn.user_ref_id,
-            user_type_ref_id=txn.user_type_ref_id,
-            retailer_code=txn.retailer_code,
-            user_id=str(txn.retailer_uuid),
-            entry_type="CREDIT",
-            amount=float(_d2(txn.total_debit_amount)),
-            payout_amount=float(_d2(txn.recharge_amount)),
-            charge_amount=float(_d2(txn.service_fee)),
-            gst_amount=float(_d2(txn.gst_amount)),
-            service_name=rev_service,
-            wallet_type="MAIN",
-            user_type="RETAILER",
-            txn_id=txn.order_id,
-            ref_id=rev_ref_id,
-            table_ref_id=str(txn.public_id),
-            company_ref_id=txn.cmp_ref_id,
-            narration=(
-                f"Reversal for Mobile {'Postpaid Bill Payment' if str(txn.service_mode or '').upper() == 'POSTPAID' else 'Prepaid Recharge'}"
-                f" – {txn.operator_name} ({txn.masked_mobile}) – Original TID: {txn.order_id}: {ledger_reason_summary[:120]}"
-            ),
-            actor_id=str(txn.retailer_uuid),
-            actor_name=actor_email,
+        narration = (
+            f"Reversal for Mobile {'Postpaid Bill Payment' if str(txn.service_mode or '').upper() == 'POSTPAID' else 'Prepaid Recharge'}"
+            f" – {txn.operator_name} ({txn.masked_mobile}) – Original TID: {txn.order_id}: {ledger_reason_summary[:120]}"
         )
-        res = await WalletBalanceAdjustmentService.execute_wallet_balance_update(db, dto)
+
+        if bool(getattr(txn, "is_mock", False)) and simulate_reversal_failure:
+            txn.status = "FAILED"
+            txn.reversal_status = "REVERSAL_PENDING"
+            await cls._log_audit(
+                db,
+                cmp_ref_id=txn.cmp_ref_id,
+                user_type_ref_id=txn.user_type_ref_id,
+                user_ref_id=txn.user_ref_id,
+                transaction_ref_id=txn.mobile_recharge_transactions_ref_id,
+                order_id=txn.order_id,
+                event_type="MOCK_REVERSAL_FAILED",
+                actor_email=actor_email,
+                response_payload={"reversal_status": "REVERSAL_PENDING", "is_mock": True},
+                remarks=reason,
+            )
+            return
+
+        if bool(getattr(txn, "is_mock", False)):
+            res = await cls._execute_mock_wallet_adjustment(
+                db,
+                txn=txn,
+                entry_type="CREDIT",
+                amount=float(_d2(txn.total_debit_amount)),
+                ledger_txn_id=rev_ref_id,
+                service_name=f"MOCK_{rev_service}_REVERSAL",
+                narration=f"[MOCK] {narration}",
+            )
+        else:
+            dto = WalletAdjustmentDTO(
+                user_ref_id=txn.user_ref_id,
+                user_type_ref_id=txn.user_type_ref_id,
+                retailer_code=txn.retailer_code,
+                user_id=str(txn.retailer_uuid),
+                entry_type="CREDIT",
+                amount=float(_d2(txn.total_debit_amount)),
+                payout_amount=float(_d2(txn.recharge_amount)),
+                charge_amount=float(_d2(txn.service_fee)),
+                gst_amount=float(_d2(txn.gst_amount)),
+                service_name=rev_service,
+                wallet_type="MAIN",
+                user_type="RETAILER",
+                txn_id=txn.order_id,
+                ref_id=rev_ref_id,
+                table_ref_id=str(txn.public_id),
+                company_ref_id=txn.cmp_ref_id,
+                narration=narration,
+                actor_id=str(txn.retailer_uuid),
+                actor_name=actor_email,
+            )
+            res = await WalletBalanceAdjustmentService.execute_wallet_balance_update(db, dto)
         if res.success:
             txn.reversal_txn_id = rev_ref_id
             txn.reversal_status = "REVERSED"
@@ -1919,11 +2306,12 @@ class MobileRechargeService:
                 user_ref_id=txn.user_ref_id,
                 transaction_ref_id=txn.mobile_recharge_transactions_ref_id,
                 order_id=txn.order_id,
-                event_type="REVERSAL",
+                event_type="MOCK_REVERSAL" if txn.is_mock else "REVERSAL",
                 actor_email=actor_email,
                 response_payload={
                     "reversal_txn_id": txn.reversal_txn_id,
                     "reversal_amount": float(_d2(txn.total_debit_amount)),
+                    "is_mock": bool(txn.is_mock),
                 },
                 remarks=reason,
             )
@@ -1940,6 +2328,7 @@ class MobileRechargeService:
         norm: EarthlyPathNormalizedStatus,
         actor_email: str,
         event_type: str,
+        simulate_reversal_failure: bool = False,
     ) -> None:
         txn.provider_status_code = norm.status_code or txn.provider_status_code
         txn.provider_status = norm.inner_status or txn.provider_status
@@ -1958,7 +2347,7 @@ class MobileRechargeService:
             event_type=event_type,
             actor_email=actor_email,
             response_payload=norm.raw_response,
-            remarks=f"Normalized state={norm.state}",
+            remarks=f"Normalized state={norm.state} mode={txn.execution_mode}",
         )
 
         if norm.state == "SUCCESS":
@@ -1968,7 +2357,13 @@ class MobileRechargeService:
         elif norm.state == "PENDING":
             txn.status = "PENDING"
         else:
-            await cls._execute_exact_reversal(db, txn, actor_email=actor_email, reason=norm.message)
+            await cls._execute_exact_reversal(
+                db,
+                txn,
+                actor_email=actor_email,
+                reason=norm.message,
+                simulate_reversal_failure=simulate_reversal_failure,
+            )
 
         await db.commit()
         await db.refresh(txn)
@@ -1988,7 +2383,16 @@ class MobileRechargeService:
         user_ref_id: int,
         is_admin: bool,
         actor_email: str,
+        mock_scenario: Optional[str] = None,
+        allow_mock_scenario_control: bool = False,
     ) -> Dict[str, Any]:
+        env_cfg, provider = MobileRechargeProviderResolver.resolve()
+        resolved_scenario = cls._authorize_and_resolve_mock_scenario(
+            env_cfg=env_cfg,
+            mock_scenario=mock_scenario,
+            allow_mock_scenario_control=allow_mock_scenario_control,
+        )
+
         stmt = select(MobileRechargeTransactionModel).where(
             MobileRechargeTransactionModel.order_id == order_id.strip(),
             MobileRechargeTransactionModel.cmp_ref_id == cmp_ref_id,
@@ -2002,15 +2406,49 @@ class MobileRechargeService:
         if not txn:
             raise LookupError("Mobile recharge transaction not found.")
 
+        if bool(getattr(txn, "is_mock", False)) != env_cfg.is_mock:
+            raise PermissionError(
+                f"Cannot sync {txn.execution_mode} transaction while service is in {env_cfg.execution_mode} mode."
+            )
+
         if txn.status in ("SUCCESS", "REVERSED"):
             return cls.serialize_transaction(txn, include_vendor_details=is_admin)
 
-        creds, _ = await cls._resolve_vendor_credentials(db, txn.cmp_ref_id)
-        raw = await EarthlyPathRechargeClient.check_status(creds, order_id=txn.order_id)
-        norm = classify_earthlypath_response(raw, fallback_order_id=txn.order_id)
+        creds = None
+        if not env_cfg.is_mock:
+            creds, _ = await cls._resolve_vendor_credentials(db, txn.cmp_ref_id)
+
+        try:
+            norm = await provider.check_status(
+                order_id=txn.order_id,
+                creds=creds,
+                mock_scenario=resolved_scenario,
+            )
+        except TimeoutError as exc:
+            txn.status = "PENDING"
+            txn.status_message = f"Provider status check pending/timeout ({exc})."
+            await cls._log_audit(
+                db,
+                cmp_ref_id=txn.cmp_ref_id,
+                user_type_ref_id=txn.user_type_ref_id,
+                user_ref_id=txn.user_ref_id,
+                transaction_ref_id=txn.mobile_recharge_transactions_ref_id,
+                order_id=txn.order_id,
+                event_type="STATUS_CHECK_TIMEOUT",
+                actor_email=actor_email,
+                remarks=str(exc),
+            )
+            await db.commit()
+            await db.refresh(txn)
+            return cls.serialize_transaction(txn, include_vendor_details=is_admin)
 
         await cls._finalize_provider_outcome(
-            db, txn=txn, norm=norm, actor_email=actor_email, event_type="STATUS_CHECK"
+            db,
+            txn=txn,
+            norm=norm,
+            actor_email=actor_email,
+            event_type="MOCK_STATUS_CHECK" if env_cfg.is_mock else "STATUS_CHECK",
+            simulate_reversal_failure=(env_cfg.is_mock and resolved_scenario == "REVERSAL_FAILURE"),
         )
         return cls.serialize_transaction(txn, include_vendor_details=is_admin)
 
@@ -2029,11 +2467,14 @@ class MobileRechargeService:
     ) -> Dict[str, Any]:
         """
         Handles EarthlyPath GET/POST callback notifications safely:
-        1. Locates transaction by order_id (agentId) or vendor_txn_id (TransactionId).
-        2. Verifies callback_secret if configured on the company's vendor record.
-        3. Logs raw callback, then performs authoritative server-side /BbpsCheckStatus
-           before confirming SUCCESS or triggering atomic reversal.
+        1. Validates backend environment guard.
+        2. Locates transaction by order_id (agentId) or vendor_txn_id (TransactionId).
+        3. Verifies callback_secret if configured on the company's vendor record (in LIVE mode).
+        4. Logs raw callback, then performs authoritative server-side verification
+           via the resolved provider before confirming SUCCESS or triggering atomic reversal.
         """
+        env_cfg, provider = MobileRechargeProviderResolver.resolve()
+
         filters = []
         if agent_id and agent_id.strip():
             filters.append(MobileRechargeTransactionModel.order_id == agent_id.strip())
@@ -2048,12 +2489,19 @@ class MobileRechargeService:
         if not txn:
             raise LookupError("Referenced recharge transaction not found.")
 
-        creds, dedicated_cfg = await cls._resolve_vendor_credentials(db, txn.cmp_ref_id)
-        if dedicated_cfg and dedicated_cfg.callback_secret:
-            expected = dedicated_cfg.callback_secret.strip()
-            actual = (supplied_secret or "").strip()
-            if not actual or not hmac.compare_digest(expected, actual):
-                raise PermissionError("Invalid callback verification secret.")
+        if bool(getattr(txn, "is_mock", False)) != env_cfg.is_mock:
+            raise PermissionError(
+                f"Callback rejected: transaction mode ({txn.execution_mode}) does not match active mode ({env_cfg.execution_mode})."
+            )
+
+        creds = None
+        if not env_cfg.is_mock:
+            creds, dedicated_cfg = await cls._resolve_vendor_credentials(db, txn.cmp_ref_id)
+            if dedicated_cfg and dedicated_cfg.callback_secret:
+                expected = dedicated_cfg.callback_secret.strip()
+                actual = (supplied_secret or "").strip()
+                if not actual or not hmac.compare_digest(expected, actual):
+                    raise PermissionError("Invalid callback verification secret.")
 
         await cls._log_audit(
             db,
@@ -2063,7 +2511,7 @@ class MobileRechargeService:
             transaction_ref_id=txn.mobile_recharge_transactions_ref_id,
             order_id=txn.order_id,
             event_type="CALLBACK",
-            actor_email="EARTHLYPATH_WEBHOOK",
+            actor_email="MOCK_WEBHOOK" if env_cfg.is_mock else "EARTHLYPATH_WEBHOOK",
             request_payload={
                 "agentId": agent_id,
                 "TransactionId": transaction_id,
@@ -2071,6 +2519,7 @@ class MobileRechargeService:
                 "status": raw_status,
                 "Amount": amount,
                 "Msg": msg,
+                "execution_mode": env_cfg.execution_mode,
             },
         )
         await db.commit()
@@ -2078,23 +2527,216 @@ class MobileRechargeService:
         if txn.status in ("SUCCESS", "REVERSED"):
             return cls.serialize_transaction(txn)
 
-        # Authoritative re-verification against EarthlyPath /BbpsCheckStatus
+        # Authoritative re-verification via resolved provider
         try:
-            raw_verify = await EarthlyPathRechargeClient.check_status(creds, order_id=txn.order_id)
-            norm = classify_earthlypath_response(raw_verify, fallback_order_id=txn.order_id)
+            norm = await provider.check_status(order_id=txn.order_id, creds=creds)
         except Exception as exc:
             # If status API is momentarily unreachable, do NOT reverse or finalize solely from unverified query params
             logger.warning("Callback status verification deferred for %s: %s", txn.order_id, exc)
             return cls.serialize_transaction(txn)
 
         await cls._finalize_provider_outcome(
-            db, txn=txn, norm=norm, actor_email="EARTHLYPATH_WEBHOOK", event_type="CALLBACK_VERIFIED_STATUS"
+            db,
+            txn=txn,
+            norm=norm,
+            actor_email="MOCK_WEBHOOK" if env_cfg.is_mock else "EARTHLYPATH_WEBHOOK",
+            event_type="CALLBACK_VERIFIED_STATUS",
         )
         return cls.serialize_transaction(txn)
 
     # ------------------------------------------------------------------
     # Reports & Receipts (Tenant & User Isolated)
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def _encode_txn_cursor(created_at: Optional[datetime], ref_id: int) -> str:
+        payload = {
+            "id": int(ref_id),
+            "ts": created_at.isoformat() if created_at else None,
+        }
+        raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        return base64.urlsafe_b64encode(raw).decode("ascii")
+
+    @staticmethod
+    def _decode_txn_cursor(cursor: str) -> Tuple[Optional[datetime], int]:
+        try:
+            padded = cursor.strip()
+            padded += "=" * (-len(padded) % 4)
+            data = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+            ref_id = int(data["id"])
+            if ref_id <= 0:
+                raise ValueError("Invalid cursor id")
+            ts_raw = data.get("ts")
+            ts = datetime.fromisoformat(ts_raw) if ts_raw else None
+            return ts, ref_id
+        except Exception as exc:
+            raise ValueError("Invalid pagination cursor.") from exc
+
+    @classmethod
+    async def list_retailer_transactions_page(
+        cls,
+        db: AsyncSession,
+        *,
+        cmp_ref_id: int,
+        user_type_ref_id: int,
+        user_ref_id: int,
+        service_mode: Optional[str] = None,
+        status_filter: Optional[str] = None,
+        execution_mode_filter: Optional[str] = None,
+        search: Optional[str] = None,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        cursor: Optional[str] = None,
+        limit: int = 5,
+    ) -> Dict[str, Any]:
+        """
+        High-performance, column-projected, keyset-paginated recent transactions report
+        for the Retailer Portal. Fetches only required display columns and limits rows at SQL level.
+        """
+        safe_limit = max(1, min(int(limit or 5), 50))
+        M = MobileRechargeTransactionModel
+        stmt = select(
+            M.mobile_recharge_transactions_ref_id,
+            M.order_id,
+            M.service_mode,
+            M.operator_code,
+            M.operator_name,
+            M.masked_mobile,
+            M.circle_name,
+            M.recharge_amount,
+            M.commission_amount,
+            M.commission_credit_status,
+            M.operator_ref,
+            M.status,
+            M.status_message,
+            M.reversal_status,
+            M.reversal_txn_id,
+            M.reversal_amount,
+            M.execution_environment,
+            M.execution_mode,
+            M.is_mock,
+            M.mock_scenario,
+            M.created_at,
+        ).where(
+            M.cmp_ref_id == cmp_ref_id,
+            M.user_type_ref_id == user_type_ref_id,
+            M.user_ref_id == user_ref_id,
+        )
+
+        if execution_mode_filter and execution_mode_filter.upper() != "ALL":
+            em_up = execution_mode_filter.strip().upper()
+            if em_up in ("MOCK", "LIVE"):
+                stmt = stmt.where(M.execution_mode == em_up)
+        if service_mode and service_mode.upper() != "ALL":
+            stmt = stmt.where(M.service_mode == service_mode.upper())
+        if status_filter and status_filter.upper() != "ALL":
+            stmt = stmt.where(M.status == status_filter.upper())
+        if search and search.strip():
+            q = f"%{search.strip()}%"
+            stmt = stmt.where(
+                or_(
+                    M.order_id.ilike(q),
+                    M.operator_name.ilike(q),
+                    M.operator_ref.ilike(q),
+                )
+            )
+        if date_from:
+            stmt = stmt.where(M.created_at >= datetime.fromisoformat(f"{date_from}T00:00:00+00:00"))
+        if date_to:
+            stmt = stmt.where(M.created_at <= datetime.fromisoformat(f"{date_to}T23:59:59+00:00"))
+
+        if cursor and cursor.strip():
+            cursor_ts, cursor_id = cls._decode_txn_cursor(cursor)
+            anchor_ts = (
+                select(M.created_at)
+                .where(
+                    M.mobile_recharge_transactions_ref_id == cursor_id,
+                    M.cmp_ref_id == cmp_ref_id,
+                    M.user_type_ref_id == user_type_ref_id,
+                    M.user_ref_id == user_ref_id,
+                )
+                .scalar_subquery()
+            )
+            if cursor_ts is not None:
+                stmt = stmt.where(
+                    or_(
+                        M.created_at < anchor_ts,
+                        and_(
+                            M.created_at == anchor_ts,
+                            M.mobile_recharge_transactions_ref_id < cursor_id,
+                        ),
+                    )
+                )
+            else:
+                stmt = stmt.where(M.mobile_recharge_transactions_ref_id < cursor_id)
+
+        rows = (
+            await db.execute(
+                stmt.order_by(desc(M.created_at), desc(M.mobile_recharge_transactions_ref_id)).limit(
+                    safe_limit + 1
+                )
+            )
+        ).all()
+
+        has_more = len(rows) > safe_limit
+        page_rows = rows[:safe_limit]
+
+        items: List[Dict[str, Any]] = []
+        for r in page_rows:
+            is_reversal_confirmed = bool(
+                r.status == "REVERSED"
+                and r.reversal_status == "REVERSED"
+                and r.reversal_txn_id
+                and r.reversal_amount is not None
+            )
+            customer_copy = sanitize_customer_recharge_message(
+                r.status_message,
+                status=r.status,
+                reversal_status=r.reversal_status,
+                reversal_confirmed=is_reversal_confirmed,
+            )
+            items.append(
+                {
+                    "transaction_ref_id": r.mobile_recharge_transactions_ref_id,
+                    "order_id": r.order_id,
+                    "service_mode": r.service_mode,
+                    "operator_code": r.operator_code,
+                    "operator_name": r.operator_name,
+                    "logo_url": _resolve_default_operator_logo(r.operator_code),
+                    "masked_mobile": r.masked_mobile,
+                    "circle_name": r.circle_name,
+                    "recharge_amount": float(r.recharge_amount),
+                    "commission_amount": float(r.commission_amount),
+                    "commission_credit_status": r.commission_credit_status,
+                    "operator_ref": r.operator_ref,
+                    "status": r.status,
+                    "status_message": customer_copy["message"],
+                    "customer_title": customer_copy["title"],
+                    "customer_message": customer_copy["message"],
+                    "reversal_status": r.reversal_status,
+                    "reversal_confirmed": is_reversal_confirmed,
+                    "execution_environment": r.execution_environment or "PROD",
+                    "execution_mode": r.execution_mode or "LIVE",
+                    "is_mock": bool(r.is_mock),
+                    "mock_scenario": r.mock_scenario if r.is_mock else None,
+                    "created_at": r.created_at.isoformat() if r.created_at else None,
+                }
+            )
+
+        next_cursor = None
+        if has_more and page_rows:
+            last_row = page_rows[-1]
+            next_cursor = cls._encode_txn_cursor(
+                last_row.created_at, last_row.mobile_recharge_transactions_ref_id
+            )
+
+        return {
+            "items": items,
+            "count": len(items),
+            "has_more": has_more,
+            "next_cursor": next_cursor,
+            "limit": safe_limit,
+        }
 
     @classmethod
     async def list_transactions(
@@ -2107,6 +2749,8 @@ class MobileRechargeService:
         is_admin: bool,
         service_mode: Optional[str] = None,
         status_filter: Optional[str] = None,
+        execution_mode_filter: Optional[str] = None,
+        exclude_mock: bool = False,
         search: Optional[str] = None,
         date_from: Optional[str] = None,
         date_to: Optional[str] = None,
@@ -2120,6 +2764,12 @@ class MobileRechargeService:
                 MobileRechargeTransactionModel.user_type_ref_id == user_type_ref_id,
                 MobileRechargeTransactionModel.user_ref_id == user_ref_id,
             )
+        if exclude_mock:
+            stmt = stmt.where(MobileRechargeTransactionModel.is_mock == False)
+        if execution_mode_filter and execution_mode_filter.upper() != "ALL":
+            em_up = execution_mode_filter.strip().upper()
+            if em_up in ("MOCK", "LIVE"):
+                stmt = stmt.where(MobileRechargeTransactionModel.execution_mode == em_up)
         if service_mode and service_mode.upper() != "ALL":
             stmt = stmt.where(MobileRechargeTransactionModel.service_mode == service_mode.upper())
         if status_filter and status_filter.upper() != "ALL":
@@ -2194,6 +2844,7 @@ class MobileRechargeService:
             user_type_ref_id=user_type_ref_id,
             user_ref_id=user_ref_id,
             include_inactive=True,
+            allow_mock_scenario_control=True,
         )
         vc = (
             await db.execute(
@@ -2232,6 +2883,7 @@ class MobileRechargeService:
 
         return {
             "cmp_ref_id": cmp_ref_id,
+            "recharge_status": resolve_recharge_environment().to_admin_dict(),
             "vendor": {
                 "vendor_code": "EARTHLYPATH",
                 "vendor_name": vc.vendor_name if vc else "EarthlyPath",
@@ -2625,16 +3277,11 @@ class MobileRechargeService:
         *,
         cmp_ref_id: int,
     ) -> Dict[str, Any]:
-        creds, _ = await cls._resolve_vendor_credentials(db, cmp_ref_id)
-        raw = await EarthlyPathRechargeClient.check_balance(creds)
-        dc = raw.get("dataContent") or {}
-        bal = dc.get("Balance") if isinstance(dc, dict) else 0
-        return {
-            "vendor_code": "EARTHLYPATH",
-            "balance": float(bal or 0),
-            "status_code": raw.get("statusCode"),
-            "message": raw.get("statusMsg"),
-        }
+        env_cfg, provider = MobileRechargeProviderResolver.resolve()
+        creds = None
+        if not env_cfg.is_mock:
+            creds, _ = await cls._resolve_vendor_credentials(db, cmp_ref_id)
+        return await provider.check_balance(creds=creds)
 
     @staticmethod
     def serialize_transaction(
@@ -2701,6 +3348,10 @@ class MobileRechargeService:
             "vendor_txn_id": t.vendor_txn_id,
             "operator_ref": t.operator_ref,
             "voucher_code": t.voucher_code,
+            "execution_environment": getattr(t, "execution_environment", "PROD"),
+            "execution_mode": getattr(t, "execution_mode", "LIVE"),
+            "is_mock": bool(getattr(t, "is_mock", False)),
+            "mock_scenario": getattr(t, "mock_scenario", None) if (include_vendor_details or getattr(t, "is_mock", False)) else None,
             "provider_status_code": t.provider_status_code if include_vendor_details else None,
             "provider_status": t.provider_status if include_vendor_details else None,
             "status_message": t.status_message if include_vendor_details else customer_copy["message"],

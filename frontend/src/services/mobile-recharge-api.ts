@@ -85,6 +85,22 @@ export interface PostpaidBillFetchData {
   expires_at: string;
 }
 
+export interface MockScenarioOption {
+  code: string;
+  label: string;
+  description: string;
+}
+
+export interface RechargeStatusSummary {
+  environment: string;
+  execution_mode: "MOCK" | "LIVE" | "BLOCKED";
+  recharge_enabled: boolean;
+  is_mock: boolean;
+  is_live: boolean;
+  warning_message?: string | null;
+  block_reason?: string | null;
+}
+
 export interface MobileRechargeTransaction {
   transaction_ref_id: number;
   public_id: string;
@@ -127,6 +143,10 @@ export interface MobileRechargeTransaction {
   vendor_txn_id?: string | null;
   operator_ref?: string | null;
   voucher_code?: string | null;
+  execution_environment?: string | null;
+  execution_mode?: "MOCK" | "LIVE" | string | null;
+  is_mock?: boolean;
+  mock_scenario?: string | null;
   status_message?: string | null;
   vendor_status_message?: string | null;
   customer_title?: string | null;
@@ -150,13 +170,20 @@ export function extractApiError(err: unknown, fallback: string): string {
 }
 
 export const mobileRechargeApi = {
-  getCatalog: async (serviceMode?: "PREPAID" | "POSTPAID") => {
+  getCatalog: async (serviceMode?: "PREPAID" | "POSTPAID", signal?: AbortSignal) => {
     const res = await apiClient.get("/mobile-recharge/catalog", {
       params: serviceMode ? { service_mode: serviceMode } : undefined,
+      signal,
     });
     return res.data as {
       prepaid_enabled: boolean;
       postpaid_enabled: boolean;
+      is_mock_mode?: boolean;
+      recharge_enabled?: boolean;
+      mode_label?: string;
+      can_select_mock_scenario?: boolean;
+      mock_scenarios?: MockScenarioOption[];
+      mock_wallet_balance?: number | null;
       mpin_config?: MobileRechargeMpinConfig;
       operators: MobileRechargeOperator[];
       circles: MobileRechargeCircle[];
@@ -189,6 +216,7 @@ export const mobileRechargeApi = {
     amount?: number;
     idempotency_key: string;
     mpin?: string;
+    mock_scenario?: string;
   }) => {
     const res = await apiClient.post("/mobile-recharge/prepaid/recharge", payload);
     return res.data as { success: boolean; transaction: MobileRechargeTransaction };
@@ -207,24 +235,48 @@ export const mobileRechargeApi = {
     confirmed_amount: number;
     idempotency_key: string;
     mpin?: string;
+    mock_scenario?: string;
   }) => {
     const res = await apiClient.post("/mobile-recharge/postpaid/pay-bill", payload);
     return res.data as { success: boolean; transaction: MobileRechargeTransaction };
   },
 
-  syncStatus: async (orderId: string) => {
-    const res = await apiClient.post(`/mobile-recharge/status/${encodeURIComponent(orderId)}`);
+  syncStatus: async (orderId: string, mockScenario?: string) => {
+    const res = await apiClient.post(
+      `/mobile-recharge/status/${encodeURIComponent(orderId)}`,
+      undefined,
+      { params: mockScenario ? { mock_scenario: mockScenario } : undefined }
+    );
     return res.data as { success: boolean; transaction: MobileRechargeTransaction };
   },
 
-  listTransactions: async (params?: {
-    service_mode?: string;
-    status?: string;
-    search?: string;
-    limit?: number;
-  }) => {
-    const res = await apiClient.get("/mobile-recharge/transactions", { params });
-    return res.data as { count: number; items: MobileRechargeTransaction[] };
+  listTransactions: async (
+    params?: {
+      service_mode?: string;
+      status?: string;
+      execution_mode?: string;
+      search?: string;
+      cursor?: string;
+      limit?: number;
+    },
+    signal?: AbortSignal
+  ) => {
+    const res = await apiClient.get("/mobile-recharge/transactions", { params, signal });
+    return res.data as {
+      count: number;
+      items: MobileRechargeTransaction[];
+      has_more: boolean;
+      next_cursor: string | null;
+      limit: number;
+    };
+  },
+
+  getTransaction: async (orderId: string, signal?: AbortSignal) => {
+    const res = await apiClient.get(
+      `/mobile-recharge/transactions/${encodeURIComponent(orderId)}`,
+      { signal }
+    );
+    return res.data as { success: boolean; transaction: MobileRechargeTransaction };
   },
 
   // ── Admin Configuration & Monitoring ──
@@ -234,6 +286,7 @@ export const mobileRechargeApi = {
     });
     return res.data as {
       cmp_ref_id: number;
+      recharge_status?: RechargeStatusSummary;
       vendor: {
         vendor_code: string;
         vendor_name: string;
@@ -321,6 +374,7 @@ export const mobileRechargeApi = {
     cmp_ref_id?: number;
     service_mode?: string;
     status?: string;
+    execution_mode?: string;
     search?: string;
     date_from?: string;
     date_to?: string;
@@ -330,11 +384,16 @@ export const mobileRechargeApi = {
     return res.data as { count: number; items: MobileRechargeTransaction[] };
   },
 
-  syncAdminStatus: async (orderId: string, cmpRefId?: number) => {
+  syncAdminStatus: async (orderId: string, cmpRefId?: number, mockScenario?: string) => {
     const res = await apiClient.post(
       `/mobile-recharge/admin/transactions/${encodeURIComponent(orderId)}/sync-status`,
       undefined,
-      { params: cmpRefId ? { cmp_ref_id: cmpRefId } : undefined }
+      {
+        params: {
+          ...(cmpRefId ? { cmp_ref_id: cmpRefId } : {}),
+          ...(mockScenario ? { mock_scenario: mockScenario } : {}),
+        },
+      }
     );
     return res.data as { success: boolean; transaction: MobileRechargeTransaction };
   },

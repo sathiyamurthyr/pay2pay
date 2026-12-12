@@ -77,6 +77,10 @@ async def startup_db():
     # Official UrbanRupee automated 5-minute status check (runs only if UrbanRupee priority is 1)
     asyncio.create_task(background_urbanrupee_status_poller(300))
 
+    # Validate Mobile Recharge environment configuration & safety guard at startup
+    from app.application.mobile_recharge_provider import validate_recharge_startup_config
+    validate_recharge_startup_config()
+
 
 @app.on_event("shutdown")
 async def shutdown_graceful():

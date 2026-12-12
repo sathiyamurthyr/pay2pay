@@ -298,6 +298,9 @@ class MobileRechargeBillFetchModel(Base):
 
     is_consumed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     consumed_order_id: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
+    execution_environment: Mapped[str] = mapped_column(String(20), default="PROD", nullable=False)
+    execution_mode: Mapped[str] = mapped_column(String(20), default="LIVE", nullable=False)
+    is_mock: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     raw_response: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSONB, nullable=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
@@ -398,6 +401,12 @@ class MobileRechargeTransactionModel(Base):
     provider_status: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
     status_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
+    # Environment & Provider Execution Metadata
+    execution_environment: Mapped[str] = mapped_column(String(20), default="PROD", nullable=False)
+    execution_mode: Mapped[str] = mapped_column(String(20), default="LIVE", nullable=False, index=True)
+    is_mock: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
+    mock_scenario: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+
     status: Mapped[str] = mapped_column(String(30), default="INITIATED", nullable=False, index=True)
     ip_address: Mapped[Optional[str]] = mapped_column(String(60), nullable=True)
     user_agent: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
@@ -434,6 +443,82 @@ class MobileRechargeAuditLogModel(Base):
     request_payload: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSONB, nullable=True)
     response_payload: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSONB, nullable=True)
     remarks: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class MobileRechargeMockWalletModel(Base):
+    """Isolated DEV/TEST/STAGING virtual wallet for mock recharge simulation (never touches real wallets)."""
+
+    __tablename__ = "mobile_recharge_mock_wallets"
+    __table_args__ = (
+        Index(
+            "idx_mr_mw_scope",
+            "cmp_ref_id",
+            "user_type_ref_id",
+            "user_ref_id",
+            unique=True,
+        ),
+        {"extend_existing": True},
+    )
+
+    mobile_recharge_mock_wallets_ref_id: Mapped[int] = mapped_column(
+        PK_BIGINT, primary_key=True, autoincrement=True
+    )
+    public_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), default=uuid.uuid4, unique=True, nullable=False
+    )
+    cmp_ref_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    user_type_ref_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    user_ref_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    retailer_uuid: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+
+    balance: Mapped[float] = mapped_column(Numeric(18, 2), default=100000.00, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+class MobileRechargeMockWalletLedgerModel(Base):
+    """Isolated simulation CR/DR ledger for DEV/MOCK mobile recharge tests (never enters production accounting)."""
+
+    __tablename__ = "mobile_recharge_mock_wallet_ledger"
+    __table_args__ = (
+        Index("idx_mr_mwl_scope_created", "cmp_ref_id", "user_type_ref_id", "user_ref_id", "created_at"),
+        Index("idx_mr_mwl_order", "order_id"),
+        {"extend_existing": True},
+    )
+
+    mobile_recharge_mock_wallet_ledger_ref_id: Mapped[int] = mapped_column(
+        PK_BIGINT, primary_key=True, autoincrement=True
+    )
+    public_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), default=uuid.uuid4, unique=True, nullable=False
+    )
+    cmp_ref_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    user_type_ref_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    user_ref_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    retailer_uuid: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+
+    order_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    txn_id: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
+    entry_type: Mapped[str] = mapped_column(String(10), nullable=False)  # DEBIT | CREDIT
+    service_name: Mapped[str] = mapped_column(String(60), nullable=False)
+
+    amount: Mapped[float] = mapped_column(Numeric(14, 2), nullable=False)
+    principal_amount: Mapped[float] = mapped_column(Numeric(14, 2), default=0.0, nullable=False)
+    service_fee: Mapped[float] = mapped_column(Numeric(12, 2), default=0.0, nullable=False)
+    gst_amount: Mapped[float] = mapped_column(Numeric(12, 2), default=0.0, nullable=False)
+    commission_amount: Mapped[float] = mapped_column(Numeric(12, 2), default=0.0, nullable=False)
+
+    balance_before: Mapped[float] = mapped_column(Numeric(18, 2), nullable=False)
+    balance_after: Mapped[float] = mapped_column(Numeric(18, 2), nullable=False)
+    mock_scenario: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    narration: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

@@ -67,6 +67,9 @@ from app.main import app
 
 @pytest.fixture
 async def mr_db(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("RECHARGE_PROVIDER_MODE", "live")
     engine = create_async_engine("sqlite+aiosqlite:///:memory:", future=True)
     MobileRechargeService.reset_runtime_cache()
     tables = [

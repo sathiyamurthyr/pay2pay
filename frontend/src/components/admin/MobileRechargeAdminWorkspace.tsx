@@ -10,6 +10,7 @@ import {
   type MobileRechargeOperator,
   type MobileRechargeRule,
   type MobileRechargeTransaction,
+  type RechargeStatusSummary,
 } from "@/services/mobile-recharge-api";
 import notificationUI from "@/services/notification-ui-service";
 import { OperatorLogo, OperatorSelect } from "@/components/recharge/OperatorLogo";
@@ -83,6 +84,7 @@ export function MobileRechargeAdminWorkspace({ section }: { section: MobileRecha
   const [vendorActive, setVendorActive] = useState(true);
   const [providerBalance, setProviderBalance] = useState<number | null>(null);
   const [checkingBalance, setCheckingBalance] = useState(false);
+  const [rechargeStatus, setRechargeStatus] = useState<RechargeStatusSummary | null>(null);
 
   const [operators, setOperators] = useState<MobileRechargeOperator[]>([]);
   const [editingOp, setEditingOp] = useState<Record<string, { epCode: string; active: boolean; verified: boolean }>>({});
@@ -114,6 +116,7 @@ export function MobileRechargeAdminWorkspace({ section }: { section: MobileRecha
   const [txns, setTxns] = useState<MobileRechargeTransaction[]>([]);
   const [txnModeFilter, setTxnModeFilter] = useState("ALL");
   const [txnStatusFilter, setTxnStatusFilter] = useState("ALL");
+  const [txnExecModeFilter, setTxnExecModeFilter] = useState("ALL");
   const [txnSearch, setTxnSearch] = useState("");
   const [syncingId, setSyncingId] = useState<string | null>(null);
 
@@ -152,6 +155,7 @@ export function MobileRechargeAdminWorkspace({ section }: { section: MobileRecha
     try {
       const res = await mobileRechargeApi.getAdminOverview();
       setCmpRefId(res.cmp_ref_id);
+      setRechargeStatus(res.recharge_status || null);
       setVendorBaseUrl(res.vendor.base_url);
       setAuthKeyMasked(res.vendor.authorised_key_masked);
       setTokenKeyMasked(res.vendor.token_key_masked);
@@ -186,6 +190,7 @@ export function MobileRechargeAdminWorkspace({ section }: { section: MobileRecha
       const res = await mobileRechargeApi.listAdminTransactions({
         service_mode: txnModeFilter,
         status: txnStatusFilter,
+        execution_mode: txnExecModeFilter,
         search: txnSearch.trim() || undefined,
         limit: 100,
       });
@@ -193,7 +198,7 @@ export function MobileRechargeAdminWorkspace({ section }: { section: MobileRecha
     } catch {
       // ignore transient
     }
-  }, [txnModeFilter, txnStatusFilter, txnSearch]);
+  }, [txnModeFilter, txnStatusFilter, txnExecModeFilter, txnSearch]);
 
   useEffect(() => {
     void Promise.resolve().then(() => loadOverview());
@@ -401,6 +406,31 @@ export function MobileRechargeAdminWorkspace({ section }: { section: MobileRecha
           </button>
         }
       />
+
+      {rechargeStatus && (
+        <div
+          className={`p-3.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+            !rechargeStatus.recharge_enabled
+              ? "bg-rose-50 border-rose-200 text-rose-900"
+              : rechargeStatus.is_mock
+                ? "bg-amber-50 border-amber-200 text-amber-950"
+                : "bg-emerald-50 border-emerald-200 text-emerald-950"
+          }`}
+        >
+          <div className="flex items-center gap-2 font-semibold">
+            <span className="px-2 py-0.5 rounded-full text-[11px] font-extrabold border bg-white/80">
+              {rechargeStatus.environment} • {rechargeStatus.execution_mode}
+            </span>
+            <span>
+              {rechargeStatus.block_reason ||
+                rechargeStatus.warning_message ||
+                (rechargeStatus.is_mock
+                  ? "Mock simulation active — zero real vendor API calls or real wallet debits."
+                  : "Live vendor API execution active.")}
+            </span>
+          </div>
+        </div>
+      )}
 
       {loading ? (
         <div className="ent-card p-10 text-center text-sm text-slate-500">Loading configuration...</div>
@@ -1057,6 +1087,15 @@ export function MobileRechargeAdminWorkspace({ section }: { section: MobileRecha
                 <option value="REVERSED">Reversed</option>
                 <option value="FAILED">Failed</option>
               </select>
+              <select
+                value={txnExecModeFilter}
+                onChange={(e) => setTxnExecModeFilter(e.target.value)}
+                className="ent-input text-xs py-1.5 bg-white border-slate-300"
+              >
+                <option value="ALL">All Exec Modes</option>
+                <option value="LIVE">LIVE</option>
+                <option value="MOCK">MOCK</option>
+              </select>
               <input
                 type="text"
                 value={txnSearch}
@@ -1080,7 +1119,12 @@ export function MobileRechargeAdminWorkspace({ section }: { section: MobileRecha
                 onClick={async () => {
                   try {
                     const res = await apiClient.get("/mobile-recharge/admin/reports/export", {
-                      params: { cmp_ref_id: cmpRefId, service_mode: txnModeFilter, status: txnStatusFilter },
+                      params: {
+                        cmp_ref_id: cmpRefId,
+                        service_mode: txnModeFilter,
+                        status: txnStatusFilter,
+                        execution_mode: txnExecModeFilter,
+                      },
                       responseType: "blob",
                     });
                     const url = window.URL.createObjectURL(new Blob([res.data]));
@@ -1113,6 +1157,7 @@ export function MobileRechargeAdminWorkspace({ section }: { section: MobileRecha
               <thead className="bg-slate-50 border-b border-slate-100 text-slate-600">
                 <tr>
                   <th className="px-4 py-3">Order ID</th>
+                  <th className="px-4 py-3">Env / Mode</th>
                   <th className="px-4 py-3">Retailer</th>
                   <th className="px-4 py-3">Mode</th>
                   <th className="px-4 py-3">Operator / Mobile</th>
@@ -1125,7 +1170,7 @@ export function MobileRechargeAdminWorkspace({ section }: { section: MobileRecha
               <tbody className="divide-y divide-slate-100">
                 {txns.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
+                    <td colSpan={9} className="px-4 py-8 text-center text-slate-500">
                       No mobile recharge transactions found.
                     </td>
                   </tr>
@@ -1133,6 +1178,24 @@ export function MobileRechargeAdminWorkspace({ section }: { section: MobileRecha
                   txns.map((t) => (
                     <tr key={t.order_id}>
                       <td className="px-4 py-3 font-semibold text-slate-900">{t.order_id}</td>
+                      <td className="px-4 py-3">
+                        <div className="flex flex-col gap-0.5">
+                          <span
+                            className={`inline-block w-fit px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                              t.is_mock
+                                ? "bg-amber-50 text-amber-900 border-amber-300"
+                                : "bg-emerald-50 text-emerald-800 border-emerald-200"
+                            }`}
+                          >
+                            {t.execution_environment || "PROD"} • {t.execution_mode || "LIVE"}
+                          </span>
+                          {t.mock_scenario && (
+                            <span className="text-[10px] text-amber-800 font-medium">
+                              {t.mock_scenario}
+                            </span>
+                          )}
+                        </div>
+                      </td>
                       <td className="px-4 py-3">
                         <p className="font-semibold text-slate-800">{t.retailer_name || t.retailer_code}</p>
                         <p className="text-[11px] text-slate-500">
