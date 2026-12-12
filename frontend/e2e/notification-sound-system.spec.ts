@@ -418,7 +418,6 @@ test("verify global notification sound system, assets, unlock, triggers, and mut
   const countMidPin = await page.evaluate(() => (window as any).__near4youSoundInstance?.getDiagnostics().playCount);
   expect(countMidPin).toBe(countBeforePin);
   await page.getByRole("button", { name: /^4$/ }).click();
-  await page.getByTestId("confirm-pay-btn").click();
 
   // Wait for failure receipt or retry state -> must play error sound
   await expect
@@ -447,7 +446,6 @@ test("verify global notification sound system, assets, unlock, triggers, and mut
   await page.getByRole("button", { name: /^2$/ }).click();
   await page.getByRole("button", { name: /^3$/ }).click();
   await page.getByRole("button", { name: /^4$/ }).click();
-  await page.getByTestId("confirm-pay-btn").click();
 
   await expect
     .poll(async () => (await page.evaluate(() => (window as any).__near4youSoundInstance?.getDiagnostics())).playCount, {

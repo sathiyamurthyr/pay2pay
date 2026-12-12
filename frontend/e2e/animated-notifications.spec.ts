@@ -418,7 +418,6 @@ test("verify animated Lottie notifications, static completion transition, sound 
   await page.getByRole("button", { name: /^2$/ }).click();
   await page.getByRole("button", { name: /^3$/ }).click();
   await page.getByRole("button", { name: /^4$/ }).click();
-  await page.getByTestId("confirm-pay-btn").click();
 
   await expect(page.getByText(/Money Transferred Successfully/i)).toBeVisible({ timeout: 15000 });
   const receiptLottie = page.getByTestId("dmt-receipt-success-lottie");

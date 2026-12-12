@@ -116,7 +116,16 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
   const [bankLogoError, setBankLogoError] = useState<boolean>(false);
   const [companyLogoError, setCompanyLogoError] = useState<boolean>(false);
   const isSubmittingRef = useRef<boolean>(false);
+  const pinDigitsRef = useRef<string[]>(Array(pinLength).fill(""));
+  const isMountedRef = useRef<boolean>(true);
   const idempotencyKeyRef = useRef<string>(generateIdempotencyKey("N4Y-AUTH"));
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const [viewState, setViewState] = useState<"PIN_ENTRY" | "PROCESSING" | "SUCCESS_RECEIPT" | "PENDING_RECEIPT" | "FAILURE_RECEIPT">("PIN_ENTRY");
   const [timelineSteps, setTimelineSteps] = useState<ProgressStep[]>(BANKING_GRADE_STEPS_TEMPLATE);
@@ -283,43 +292,86 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
   // Clear PIN from memory when component unmounts
   useEffect(() => {
     return () => {
-      setPinDigits(Array(pinLength).fill(""));
+      const empty = Array(pinLength).fill("");
+      pinDigitsRef.current = empty;
+      setPinDigits(empty);
     };
   }, [pinLength]);
 
   const currentPin = pinDigits.join("");
 
+  const updatePinDigits = (nextDigits: string[]) => {
+    pinDigitsRef.current = nextDigits;
+    setPinDigits(nextDigits);
+  };
+
+  const resetForNewPinAttempt = (clearError = false) => {
+    isSubmittingRef.current = false;
+    setIsAuthorizing(false);
+    setViewState("PIN_ENTRY");
+    updatePinDigits(Array(pinLength).fill(""));
+    setKeypadDigits(shufflePinDigitsSecure());
+    idempotencyKeyRef.current = generateIdempotencyKey("N4Y-AUTH");
+    setIsReversing(false);
+    if (clearError) {
+      setErrorMessage(null);
+    }
+  };
+
+  const triggerAutoAuthorization = (completePin: string) => {
+    // Synchronous guard ensures at most ONE API request per authorization attempt
+    if (
+      isLocked ||
+      viewState !== "PIN_ENTRY" ||
+      isSubmittingRef.current ||
+      completePin.length !== pinLength
+    ) {
+      return;
+    }
+    isSubmittingRef.current = true;
+    setIsAuthorizing(true);
+    executeAuthorizationPipeline(completePin);
+  };
+
   const handleAddDigit = (digit: string) => {
     if (isLocked || viewState !== "PIN_ENTRY" || isSubmittingRef.current) return;
     if (!/^\d$/.test(digit)) return;
 
-    const firstEmptyIndex = pinDigits.findIndex((d) => d === "");
-    if (firstEmptyIndex !== -1) {
-      const nextDigits = [...pinDigits];
-      nextDigits[firstEmptyIndex] = digit;
-      setPinDigits(nextDigits);
+    const currentDigits = pinDigitsRef.current;
+    const firstEmptyIndex = currentDigits.findIndex((d) => d === "");
+    if (firstEmptyIndex === -1) return;
 
-      if (firstEmptyIndex < pinLength - 1) {
-        inputRefs.current[firstEmptyIndex + 1]?.focus();
-      }
+    const nextDigits = [...currentDigits];
+    nextDigits[firstEmptyIndex] = digit;
+    updatePinDigits(nextDigits);
+
+    if (firstEmptyIndex < pinLength - 1) {
+      inputRefs.current[firstEmptyIndex + 1]?.focus();
+      return;
+    }
+
+    // Automatically invoke authorization immediately when the fourth and final digit is entered
+    if (nextDigits.every((d) => d !== "") && nextDigits.length === pinLength) {
+      triggerAutoAuthorization(nextDigits.join(""));
     }
   };
 
   const handleDeleteDigit = () => {
     if (isLocked || viewState !== "PIN_ENTRY" || isSubmittingRef.current) return;
 
-    const lastFilledIndex = pinDigits.map((d) => d !== "").lastIndexOf(true);
+    const currentDigits = pinDigitsRef.current;
+    const lastFilledIndex = currentDigits.map((d) => d !== "").lastIndexOf(true);
     if (lastFilledIndex !== -1) {
-      const nextDigits = [...pinDigits];
+      const nextDigits = [...currentDigits];
       nextDigits[lastFilledIndex] = "";
-      setPinDigits(nextDigits);
+      updatePinDigits(nextDigits);
       inputRefs.current[lastFilledIndex]?.focus();
     }
   };
 
   const handleClearPin = () => {
     if (isLocked || viewState !== "PIN_ENTRY" || isSubmittingRef.current) return;
-    setPinDigits(Array(pinLength).fill(""));
+    updatePinDigits(Array(pinLength).fill(""));
     inputRefs.current[0]?.focus();
   };
 
@@ -332,29 +384,19 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
       for (let i = 0; i < pasted.length; i++) {
         nextDigits[i] = pasted[i];
       }
-      setPinDigits(nextDigits);
-      const nextFocus = Math.min(pasted.length, pinLength - 1);
-      inputRefs.current[nextFocus]?.focus();
+      updatePinDigits(nextDigits);
+      if (pasted.length === pinLength) {
+        triggerAutoAuthorization(nextDigits.join(""));
+      } else {
+        const nextFocus = Math.min(pasted.length, pinLength - 1);
+        inputRefs.current[nextFocus]?.focus();
+      }
     }
-  };
-
-  const handleConfirmAndPay = () => {
-    if (
-      isLocked ||
-      viewState !== "PIN_ENTRY" ||
-      isSubmittingRef.current ||
-      currentPin.length !== pinLength
-    ) {
-      return;
-    }
-    isSubmittingRef.current = true;
-    setIsAuthorizing(true);
-    executeAuthorizationPipeline(currentPin);
   };
 
   const handleBackNavigation = () => {
     if (isSubmittingRef.current) return;
-    setPinDigits(Array(pinLength).fill(""));
+    updatePinDigits(Array(pinLength).fill(""));
     setErrorMessage(null);
     if (onBack) onBack();
   };
@@ -366,7 +408,6 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
       return;
     }
 
-    setViewState("PROCESSING");
     setErrorMessage(null);
     setElapsedSeconds(0);
 
@@ -398,9 +439,14 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
         setActiveTxRef(res.referenceNo);
       }
       return res;
-    });
+    }).catch((err: any) => ({ __pipelineError: err }));
 
     const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    // Briefly keep "Authorizing transaction..." visible in the PIN status bar while the API call is already in flight
+    await delay(180);
+    if (!isMountedRef.current) return;
+    setViewState("PROCESSING");
+
     const stepsCopy: ProgressStep[] = BANKING_GRADE_STEPS_TEMPLATE.map((s) => ({ ...s, status: "PENDING" }));
     setTimelineSteps(stepsCopy);
 
@@ -468,10 +514,13 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
     // instead of freezing Step 12 in PROCESSING indefinitely.
     let finResult: Awaited<ReturnType<typeof FinancialAccounting.executeACIDTransaction>>;
     try {
-      finResult = await transactionPromise;
+      const rawResult = await transactionPromise;
+      if (rawResult && typeof rawResult === "object" && "__pipelineError" in rawResult) {
+        throw (rawResult as { __pipelineError: unknown }).__pipelineError;
+      }
+      finResult = rawResult as Awaited<ReturnType<typeof FinancialAccounting.executeACIDTransaction>>;
     } catch (awaitErr: any) {
       console.error("[Payout Pipeline] Unhandled error awaiting transactionPromise:", awaitErr);
-      isSubmittingRef.current = false;
       setIsAuthorizing(false);
       stepsCopy[11].status = "FAILED";
       stepsCopy[11].subTitle = "Processing error — see error message";
@@ -484,7 +533,6 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
       return;
     }
 
-    isSubmittingRef.current = false;
     setIsAuthorizing(false);
     setLiveFinResult(finResult);
 
@@ -526,15 +574,17 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
         bankingSounds.playError();
         setIsShaking(true);
         setTimeout(() => setIsShaking(false), 600);
-        setPinDigits(Array(pinLength).fill(""));
+        updatePinDigits(Array(pinLength).fill(""));
         // Reshuffle randomized keypad immediately after an unsuccessful PIN attempt
         setKeypadDigits(shufflePinDigitsSecure());
         // Prepare new idempotency key for the next retry submission
         idempotencyKeyRef.current = generateIdempotencyKey("N4Y-AUTH");
 
-        if (lowerErr.includes("locked") || lowerErr.includes("maximum")) {
+        const nowLocked = lowerErr.includes("locked") || lowerErr.includes("maximum");
+        if (nowLocked) {
           setIsLocked(true);
           setAttemptsLeft(0);
+          isSubmittingRef.current = true;
         } else {
           const matchRemaining = lowerErr.match(/(\d+)\s*attempt/);
           if (matchRemaining && matchRemaining[1]) {
@@ -542,6 +592,7 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
           } else {
             setAttemptsLeft((prev) => Math.max(0, prev - 1));
           }
+          isSubmittingRef.current = false;
         }
         setErrorMessage(sanitizeCustomerErrorMessage(finResult.errorMessage));
         setViewState("PIN_ENTRY");
@@ -651,12 +702,10 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
     if (AuthEngine.supervisorUnlock(supervisorPin)) {
       setIsLocked(false);
       setAttemptsLeft(AuthEngine.getAttemptsLeft());
-      setErrorMessage(null);
       setSupervisorModalOpen(false);
       setSupervisorPin("");
       setSupervisorError(null);
-      setPinDigits(Array(pinLength).fill(""));
-      setViewState("PIN_ENTRY");
+      resetForNewPinAttempt(true);
       inputRefs.current[0]?.focus();
     } else {
       setSupervisorError("Invalid Supervisor PIN. Please contact system administrator.");
@@ -671,32 +720,42 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
     }
   };
 
+  const keyboardHandlersRef = useRef({
+    handleAddDigit,
+    handleDeleteDigit,
+    handleClearPin,
+    handleBackNavigation,
+  });
+  keyboardHandlersRef.current = {
+    handleAddDigit,
+    handleDeleteDigit,
+    handleClearPin,
+    handleBackNavigation,
+  };
+
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (isLocked || viewState !== "PIN_ENTRY" || supervisorModalOpen || isSubmittingRef.current) return;
 
       if (e.key >= "0" && e.key <= "9") {
         e.preventDefault();
-        handleAddDigit(e.key);
+        keyboardHandlersRef.current.handleAddDigit(e.key);
       } else if (e.key === "Backspace") {
         e.preventDefault();
-        handleDeleteDigit();
+        keyboardHandlersRef.current.handleDeleteDigit();
       } else if (e.key === "Delete") {
         e.preventDefault();
-        handleClearPin();
+        keyboardHandlersRef.current.handleClearPin();
       } else if (e.key === "Escape") {
         e.preventDefault();
-        handleBackNavigation();
+        keyboardHandlersRef.current.handleBackNavigation();
       } else if (e.key === "Enter" || (e.ctrlKey && e.key === "Enter")) {
         e.preventDefault();
-        if (currentPin.length === pinLength) {
-          handleConfirmAndPay();
-        }
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [currentPin, pinDigits, isLocked, viewState, supervisorModalOpen]);
+  }, [isLocked, viewState, supervisorModalOpen]);
 
   const effectiveMode = String((liveFinResult as any)?.mode || transactionMode || "IMPS").toUpperCase();
   const computedTotalFromProps = typeof totalPayable === "number" && totalPayable > 0
@@ -1630,42 +1689,62 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
                   </Box>
                 </Box>
 
-                {/* Primary Confirm & Pay + Secondary Back Buttons */}
+                {/* Automatic Authorization Status Indicator + Secondary Back Button */}
                 <Stack spacing={1}>
-                  <Button
-                    fullWidth
-                    variant="contained"
-                    data-testid="confirm-pay-btn"
-                    disabled={isLocked || isAuthorizing || currentPin.length !== pinLength}
-                    onClick={handleConfirmAndPay}
-                    startIcon={
-                      isAuthorizing ? (
-                        <CircularProgress size={16} sx={{ color: "#FFFFFF" }} />
-                      ) : (
-                        <SecurityIcon sx={{ fontSize: 18 }} />
-                      )
-                    }
+                  <Box
+                    data-testid="pin-auth-status"
+                    role="status"
+                    aria-live="polite"
                     sx={{
-                      height: 46,
+                      minHeight: 44,
+                      px: 1.5,
+                      py: 1,
                       borderRadius: "12px",
-                      fontWeight: 900,
-                      fontSize: "13.5px",
-                      textTransform: "none",
-                      background: "var(--brand-gradient, linear-gradient(135deg, #A20A3A 0%, #FF9933 100%))",
-                      color: "#FFFFFF",
-                      boxShadow: "0 6px 18px rgba(162, 10, 58, 0.22)",
-                      "&:hover": { filter: "brightness(1.06)" },
-                      "&.Mui-disabled": {
-                        background: "#E2E8F0",
-                        color: "#94A3B8",
-                        boxShadow: "none",
-                      },
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: 1,
+                      bgcolor: isAuthorizing
+                        ? "rgba(162, 10, 58, 0.08)"
+                        : isLocked
+                          ? "#FEF2F2"
+                          : "var(--brand-surface, #FAF8F9)",
+                      border: isAuthorizing
+                        ? "1px solid rgba(162, 10, 58, 0.35)"
+                        : isLocked
+                          ? "1px solid #FECACA"
+                          : "1px solid var(--brand-border, rgba(162, 10, 58, 0.18))",
+                      color: isAuthorizing
+                        ? "var(--brand-primary, #A20A3A)"
+                        : isLocked
+                          ? "#991B1B"
+                          : "#475569",
+                      transition: "all 0.2s ease",
                     }}
                   >
-                    {isAuthorizing
-                      ? "Authorizing Payment..."
-                      : `Confirm & Pay ${formatInr(totalAmountPaid)}`}
-                  </Button>
+                    {isAuthorizing ? (
+                      <>
+                        <CircularProgress size={16} sx={{ color: "var(--brand-primary, #A20A3A)" }} />
+                        <Typography sx={{ fontSize: "13px", fontWeight: 800, color: "var(--brand-primary, #A20A3A)" }}>
+                          Authorizing transaction...
+                        </Typography>
+                      </>
+                    ) : isLocked ? (
+                      <>
+                        <LockOutlinedIcon sx={{ fontSize: 16, color: "#DC2626" }} />
+                        <Typography sx={{ fontSize: "12.5px", fontWeight: 700, color: "#991B1B" }}>
+                          PIN locked — supervisor unlock required
+                        </Typography>
+                      </>
+                    ) : (
+                      <>
+                        <SecurityIcon sx={{ fontSize: 16, color: "var(--brand-primary, #A20A3A)" }} />
+                        <Typography sx={{ fontSize: "12.5px", fontWeight: 700, color: "#334155" }}>
+                          Enter your 4-digit Operator PIN
+                        </Typography>
+                      </>
+                    )}
+                  </Box>
 
                   {onBack && (
                     <Button
@@ -1845,13 +1924,7 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
                 <Stack direction="row" spacing={1} sx={{ mt: 2, flexWrap: "wrap", gap: 1 }}>
                   <Button
                     variant="contained"
-                    onClick={() => {
-                      setViewState("PIN_ENTRY");
-                      setPinDigits(Array(pinLength).fill(""));
-                      setKeypadDigits(shufflePinDigitsSecure());
-                      idempotencyKeyRef.current = generateIdempotencyKey("N4Y-AUTH");
-                      setIsReversing(false);
-                    }}
+                    onClick={() => resetForNewPinAttempt(true)}
                     sx={{ flex: 1, minWidth: "120px", height: 42, background: "var(--brand-gradient)", color: "#FFFFFF", fontWeight: 800 }}
                   >
                     🔄 Try Again
@@ -2223,13 +2296,7 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
             handleShareApp("download");
           }}
           onShareReceipt={() => { setShareModalOpen(true); }}
-          onRetry={() => {
-            setViewState("PIN_ENTRY");
-            setPinDigits(Array(pinLength).fill(""));
-            setKeypadDigits(shufflePinDigitsSecure());
-            idempotencyKeyRef.current = generateIdempotencyKey("N4Y-AUTH");
-            setIsReversing(false);
-          }}
+          onRetry={() => resetForNewPinAttempt(true)}
         />
       </Dialog>
 
@@ -2881,9 +2948,7 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
               startIcon={<SyncIcon />}
               onClick={() => {
                 setErrorModalOpen(false);
-                setPinDigits(Array(pinLength).fill(""));
-                setKeypadDigits(shufflePinDigitsSecure());
-                idempotencyKeyRef.current = generateIdempotencyKey("N4Y-AUTH");
+                resetForNewPinAttempt(true);
                 setTimeout(() => inputRefs.current[0]?.focus(), 100);
               }}
               sx={{

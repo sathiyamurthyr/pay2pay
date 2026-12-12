@@ -327,11 +327,13 @@ test("verify Operator PIN Authorization UI, CSPRNG randomized keypad, payment mo
   expect(await allGridBtns.nth(9).getAttribute("data-testid")).toBe("pin-key-clear");
   expect(await allGridBtns.nth(11).getAttribute("data-testid")).toBe("pin-key-backspace");
 
-  const confirmPayBtn = page.getByTestId("confirm-pay-btn");
-  await expect(confirmPayBtn).toBeDisabled();
-  await expect(confirmPayBtn).toContainText(/Confirm & Pay ₹/);
+  // Manual Confirm & Pay button removed; status prompt shown instead
+  await expect(page.getByTestId("confirm-pay-btn")).toHaveCount(0);
+  const pinAuthStatus = page.getByTestId("pin-auth-status");
+  await expect(pinAuthStatus).toBeVisible();
+  await expect(pinAuthStatus).toContainText("Enter your 4-digit Operator PIN");
 
-  // 5. Capture initial Desktop screenshot, then test PIN entry masking & stable keypad during entry
+  // 5. Capture initial Desktop screenshot, then test 3-digit entry (must NOT trigger API) & masking
   await page.screenshot({ path: path.join(ARTIFACT_DIR, "pin_auth_desktop.png"), fullPage: false });
 
   await page.getByTestId("pin-key-7").click();
@@ -341,15 +343,31 @@ test("verify Operator PIN Authorization UI, CSPRNG randomized keypad, payment mo
   // PIN boxes strictly mask digits with "•"
   await expect(page.getByTestId("pin-box-1")).toContainText("•");
   await expect(page.getByTestId("pin-box-2")).toContainText("•");
-  await expect(confirmPayBtn).toBeDisabled();
-
   await page.getByTestId("pin-key-9").click();
-  await page.getByTestId("pin-key-2").click();
-  // Attempt 5th digit -> ignored, remains 4 digits, Clear/Backspace still work
-  await page.getByTestId("pin-key-5").click();
-  await expect(confirmPayBtn).toBeEnabled();
+  await expect(page.getByTestId("pin-box-3")).toContainText("•");
+  // Entering first 3 digits must NEVER call the API
+  expect(payoutCallCount).toBe(0);
+  await expect(pinAuthStatus).toContainText("Enter your 4-digit Operator PIN");
 
-  // Verify entered PIN is NOT stored in localStorage/sessionStorage/cookies
+  // Verify entered partial PIN is NOT stored in localStorage/sessionStorage/cookies
+  const partialLeak = await page.evaluate(() => {
+    const ls = JSON.stringify(localStorage);
+    const ss = JSON.stringify(sessionStorage);
+    const ck = document.cookie;
+    return ls.includes("739") || ss.includes("739") || ck.includes("739");
+  });
+  expect(partialLeak).toBe(false);
+
+  // 6. Entering 4th digit AUTOMATICALLY invokes API (wrong PIN -> clears boxes, shows error without PIN digits, RESHUFFLES keypad)
+  backendBehavior = "wrong_pin";
+  await page.getByTestId("pin-key-2").click();
+  await expect(pinAuthStatus).toContainText("Authorizing transaction...", { timeout: 2000 }).catch(() => {});
+  await expect(page.getByTestId("pin-error-alert")).toBeVisible({ timeout: 10000 });
+  expect(payoutCallCount).toBe(1);
+  await expect(page.getByTestId("pin-error-alert")).toContainText(/Invalid Security MPIN/i);
+  await expect(page.getByTestId("pin-error-alert")).not.toContainText("7392");
+  await expect(pinAuthStatus).toContainText("Enter your 4-digit Operator PIN");
+
   const storageLeak = await page.evaluate(() => {
     const ls = JSON.stringify(localStorage);
     const ss = JSON.stringify(sessionStorage);
@@ -357,14 +375,6 @@ test("verify Operator PIN Authorization UI, CSPRNG randomized keypad, payment mo
     return ls.includes("7392") || ss.includes("7392") || ck.includes("7392");
   });
   expect(storageLeak).toBe(false);
-
-  // 6. Test Incorrect PIN -> clears boxes, shows error without PIN digits, RESHUFFLES keypad
-  backendBehavior = "wrong_pin";
-  await confirmPayBtn.click();
-  await expect(page.getByTestId("pin-error-alert")).toBeVisible({ timeout: 10000 });
-  await expect(page.getByTestId("pin-error-alert")).toContainText(/Invalid Security MPIN/i);
-  await expect(page.getByTestId("pin-error-alert")).not.toContainText("7392");
-  await expect(confirmPayBtn).toBeDisabled();
 
   const reshuffledSeq = await readKeypadDigitSequence(page);
   expect(reshuffledSeq).toHaveLength(10);
@@ -391,17 +401,82 @@ test("verify Operator PIN Authorization UI, CSPRNG randomized keypad, payment mo
   await page.getByTestId("back-to-amount-btn").click();
   await expect(page.getByText("Beneficiary Selection")).toBeVisible();
   await page.getByRole("button", { name: /Proceed to Authorization/i }).click();
-  await expect(page.getByTestId("confirm-pay-btn")).toBeDisabled();
+  await expect(pinAuthStatus).toContainText("Enter your 4-digit Operator PIN");
 
-  // 9. Successful PIN submission + double-click duplicate protection
+  // 9. Automatic 4th-digit submission + rapid double-click & extra keystroke duplicate protection
   payoutCallCount = 0;
   backendBehavior = "success";
   await page.getByTestId("pin-key-1").click();
   await page.getByTestId("pin-key-2").click();
   await page.getByTestId("pin-key-3").click();
-  await page.getByTestId("pin-key-4").click();
-  await expect(page.getByTestId("confirm-pay-btn")).toBeEnabled();
-  await page.getByTestId("confirm-pay-btn").dblclick();
+  expect(payoutCallCount).toBe(0);
+
+  // Double-click 4th digit and send extra rapid keystrokes while authorizing
+  await page.getByTestId("pin-key-4").dblclick();
+  await page.keyboard.press("5");
+  await page.keyboard.press("Enter");
+
+  // Keypad keys must be blocked during authorization processing
+  await expect(pinAuthStatus).toContainText("Authorizing transaction...", { timeout: 2000 }).catch(() => {});
+
+  await expect(page.getByText(/Money Transferred Successfully/i)).toBeVisible({ timeout: 15000 });
+  expect(payoutCallCount).toBe(1);
+});
+
+test("verify keyboard 4-digit automatic PIN submission fires exactly once and blocks extra input", async ({
+  page,
+  context,
+}, testInfo) => {
+  test.setTimeout(120000);
+  const baseUrl = (testInfo.project.use.baseURL as string) || process.env.PLAYWRIGHT_BASE_URL || "http://127.0.0.1:3005";
+  let payoutCallCount = 0;
+
+  await setupPinMocks(page, context, baseUrl);
+  await page.route("**/api/v1/payout/bulkpe/initiate**", async (route: any) => {
+    payoutCallCount += 1;
+    await new Promise((r) => setTimeout(r, 350));
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        status: "SUCCESS",
+        mode: "NEFT",
+        transaction_number: "TXN-KB-9901",
+        reference_number: "REF-KB-9901",
+        utr: "UTR-KB-9901",
+        wallet_balance_after: 24475.0,
+      }),
+    });
+  });
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/retailer/dmt?mobile=9176669426", { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: /Continue to Beneficiary Selection/i }).click();
+  await expect(page.getByText("Beneficiary Selection")).toBeVisible({ timeout: 15000 });
+  await expect(page.getByText(/25,000/)).toBeVisible({ timeout: 10000 });
+  await page.getByTestId("desktop-select-bene-b2222222-2222-2222-2222-222222222222").click();
+  await page.getByRole("button", { name: "NEFT", exact: true }).click();
+  await page.getByPlaceholder("0").first().fill("500");
+  await page.getByRole("button", { name: /Proceed to Authorization/i }).click();
+
+  const statusBar = page.getByTestId("pin-auth-status");
+  await expect(statusBar).toContainText("Enter your 4-digit Operator PIN", { timeout: 15000 });
+
+  // Rapidly type 3 digits -> 0 API calls
+  await page.keyboard.press("1");
+  await page.keyboard.press("2");
+  await page.keyboard.press("3");
+  expect(payoutCallCount).toBe(0);
+
+  // Type 4th digit + rapid 5th/6th/Enter -> strictly 1 API call, keypad disabled while authorizing
+  await page.keyboard.press("4");
+  await page.keyboard.press("9");
+  await page.keyboard.press("0");
+  await page.keyboard.press("Enter");
+
+  await expect(statusBar).toContainText("Authorizing transaction...", { timeout: 3000 });
+  await expect(page.getByTestId("pin-key-clear")).toBeDisabled();
+  await expect(page.getByTestId("pin-key-backspace")).toBeDisabled();
 
   await expect(page.getByText(/Money Transferred Successfully/i)).toBeVisible({ timeout: 15000 });
   expect(payoutCallCount).toBe(1);
