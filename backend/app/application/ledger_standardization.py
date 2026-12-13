@@ -12,7 +12,7 @@ import re
 from typing import Any, Dict, Optional, Tuple
 
 
-_PREFIX_RE = re.compile(r"^(?:REV-COMM|REV-GST|REV|REFUND|COMM|GST|TDS)-(.+)$", re.IGNORECASE)
+_PREFIX_RE = re.compile(r"^(?:REV-COMM|REV-GST|REV|REFUND|COMM|GST|TDS|MOCK-DR|MOCK-COMM|MOCK-GST|TPAY|TCCB|TCC)-(.+)$", re.IGNORECASE)
 _TID_IN_TEXT_RE = re.compile(
     r"(?:Original\s*TID|Ref|TID)\s*[:#]\s*([A-Za-z0-9_-]{4,})",
     re.IGNORECASE,
@@ -28,16 +28,29 @@ SERVICE_DISPLAY_MAP: Dict[str, str] = {
     "POSTPAID": "Mobile Postpaid Payment",
     "RECHARGE": "Mobile Recharge",
     "PAYOUT": "Payout",
+    "PAYOUT_TEST": "Payout (Test)",
     "PAYOUT_REVERSAL": "Payout Reversal",
+    "PAYOUT_REVERSAL_TEST": "Payout Reversal (Test)",
     "DMT": "DMT Transfer",
     "AEPS": "AEPS",
     "UPI": "UPI",
+    "QR_CODE": "QR Code Payment",
+    "QR_PAYIN": "QR Code Payment",
+    "QR_PAYMENT": "QR Code Payment",
+    "QR_TEST": "QR Code Payment (Test)",
     "BBPS": "BBPS Bill Payment",
     "BBPS_BILL": "BBPS Bill Payment",
+    "CREDIT_CARD": "Credit Card Payment",
+    "CREDIT_CARD_PAYMENT": "Credit Card Payment",
+    "CC_BILL_PAY": "Credit Card Payment",
+    "CC_BILL_PAY_TEST": "Credit Card Payment (Test)",
+    "CC_BILL_PAY_BULK_TEST": "Credit Card Bulk Payment (Test)",
     "CARD_TO_CASH": "Card-to-Cash",
     "SETTLEMENT": "Settlement",
     "PAYIN_TOPUP": "PayIn Top-Up",
     "PAYIN": "PayIn Top-Up",
+    "PAYIN_TEST": "PayIn Top-Up (Test)",
+    "PAYIN_CHARGE_TEST": "PayIn Charges (Test)",
     "TOPUP": "Wallet Top-Up",
     "MANUAL_TOPUP": "Wallet Top-Up",
     "WALLET_CREDIT": "Wallet Credit",
@@ -50,7 +63,9 @@ SERVICE_DISPLAY_MAP: Dict[str, str] = {
     "AADHAAR_VERIFICATION": "Aadhaar Verification",
     "AADHAAR_EKYC": "Aadhaar Verification",
     "COMMISSION": "Commission Credit",
+    "MOCK_COMMISSION": "Commission Credit (Test)",
     "GST": "GST Adjustment",
+    "MOCK_GST": "GST Charge (Test)",
     "GST_CREDIT": "GST Credit",
     "TDS": "TDS Adjustment",
     "TDS_CREDIT": "TDS Credit",
@@ -147,7 +162,7 @@ def resolve_original_txn_id(
     t_up = raw_txn.upper()
     r_up = raw_ref.upper()
 
-    if t_up.startswith(("REV-COMM-", "REV-GST-", "REV-", "REFUND-", "COMM-", "GST-", "TDS-")):
+    if t_up.startswith(("REV-COMM-", "REV-GST-", "REV-", "REFUND-", "COMM-", "GST-", "TDS-", "MOCK-DR-", "MOCK-COMM-", "MOCK-GST-", "TPAY-", "TCCB-", "TCC-")):
         stripped_txn = strip_ledger_prefix(raw_txn)
         if raw_ref and not r_up.startswith(("REV-", "REFUND-", "COMM-", "GST-", "TDS-")):
             orig = raw_ref
@@ -156,6 +171,9 @@ def resolve_original_txn_id(
             orig = m.group(1).strip() if m else stripped_txn
         rev_ref = raw_txn if is_rev else (raw_ref or None)
         return orig, is_rev, rev_ref
+
+    if raw_ref and t_up.startswith("TCC") and r_up.startswith("MOCKCC"):
+        return raw_ref, is_rev, (raw_txn if is_rev else None)
 
     rev_ref = raw_ref if (is_rev and r_up.startswith(("REV-", "REFUND-"))) else (f"REV-{raw_txn}" if is_rev and raw_txn else None)
     return raw_txn, is_rev, rev_ref
@@ -208,6 +226,22 @@ def standardize_service_name(
 
     if s_norm in {"PAYOUT", "PAYOUT_REVERSAL"}:
         return "Payout Reversal" if (is_rev or s_norm == "PAYOUT_REVERSAL") else "Payout"
+    if s_norm in {"PAYOUT_TEST", "PAYOUT_REVERSAL_TEST"}:
+        return "Payout Reversal (Test)" if (is_rev or s_norm == "PAYOUT_REVERSAL_TEST") else "Payout (Test)"
+    if s_norm in {"CREDIT_CARD", "CREDIT_CARD_PAYMENT", "CC_BILL_PAY"}:
+        return "Credit Card Payment Reversal" if is_rev else "Credit Card Payment"
+    if s_norm in {"CC_BILL_PAY_TEST", "CC_BILL_PAY_BULK_TEST"}:
+        return "Credit Card Payment Reversal (Test)" if is_rev else SERVICE_DISPLAY_MAP.get(s_norm, "Credit Card Payment (Test)")
+    if s_norm in {"PAYIN_TEST"}:
+        return "PayIn Top-Up (Test)"
+    if s_norm in {"QR_CODE", "QR_PAYIN", "QR_PAYMENT"}:
+        return "QR Code Payment"
+    if s_norm in {"QR_TEST"}:
+        return "QR Code Payment (Test)"
+    if s_norm in {"MOCK_COMMISSION"}:
+        return "Commission Reversal (Test)" if is_rev else "Commission Credit (Test)"
+    if s_norm in {"MOCK_GST"}:
+        return "GST Reversal (Test)" if is_rev else "GST Charge (Test)"
 
     if s_norm == "DMT":
         return "DMT Reversal" if is_rev else "DMT Transfer"

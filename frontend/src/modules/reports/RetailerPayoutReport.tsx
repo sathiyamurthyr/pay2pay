@@ -142,6 +142,20 @@ export interface PayoutReportItem {
 
 export const RetailerPayoutReport: React.FC = () => {
   const branding = useCompanyBranding();
+  const brandPrimary =
+    branding?.primary_colour ||
+    (branding?.company_code === "NEAR4YOU"
+      ? "#A20A3A"
+      : branding?.company_code === "PAY2PAY"
+      ? "#2563EB"
+      : "#0F3B7D");
+  const brandSecondary =
+    branding?.secondary_colour ||
+    (branding?.company_code === "NEAR4YOU"
+      ? "#EDC11E"
+      : branding?.company_code === "PAY2PAY"
+      ? "#1E40AF"
+      : "#D4AF37");
   const { outlet } = useRetailerStore();
 
   // State: Authoritative Data
@@ -543,7 +557,7 @@ export const RetailerPayoutReport: React.FC = () => {
             body {
               font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
               background: #F1F5F9;
-              color: #FFFFFF;
+              color: #0F172A;
               margin: 0;
               padding: 24px;
               -webkit-print-color-adjust: exact;
@@ -566,14 +580,14 @@ export const RetailerPayoutReport: React.FC = () => {
               transition: all 0.2s;
             }
             .btn-print {
-              background: linear-gradient(135deg, #FBBF24 0%, #D97706 100%);
-              color: #000;
-              box-shadow: 0 2px 8px rgba(245, 158, 11, 0.3);
+              background: ${brandPrimary};
+              color: #FFFFFF;
+              box-shadow: 0 2px 8px ${brandPrimary}40;
             }
             .btn-download {
               background: #FFFFFF;
-              color: #FFF;
-              border: 1px solid #334155;
+              color: #0F172A;
+              border: 1px solid #CBD5E1;
             }
             .btn-close {
               background: #E2E8F0;
@@ -610,7 +624,7 @@ export const RetailerPayoutReport: React.FC = () => {
             .brand-name {
               font-size: 18px;
               font-weight: 900;
-              color: #FFFFFF;
+              color: #0F172A;
               line-height: 1.2;
             }
             .brand-legal {
@@ -628,9 +642,9 @@ export const RetailerPayoutReport: React.FC = () => {
               font-weight: 800;
               text-transform: uppercase;
               letter-spacing: 0.8px;
-              color: #B45309;
-              background: #FEF3C7;
-              border: 1px solid #FDE68A;
+              color: ${brandPrimary};
+              background: ${brandPrimary}12;
+              border: 1px solid ${brandPrimary}30;
               padding: 4px 10px;
               border-radius: 6px;
             }
@@ -655,7 +669,7 @@ export const RetailerPayoutReport: React.FC = () => {
             .retailer-name {
               font-size: 14px;
               font-weight: 800;
-              color: #FFFFFF;
+              color: #0F172A;
             }
             .retailer-meta {
               font-size: 12px;
@@ -695,13 +709,13 @@ export const RetailerPayoutReport: React.FC = () => {
             .amount-value {
               font-size: 36px;
               font-weight: 900;
-              color: #FFFFFF;
+              color: #0F172A;
               margin: 4px 0;
             }
             .amount-mode {
               font-size: 12px;
               font-weight: 700;
-              color: #2563EB;
+              color: ${brandPrimary};
             }
             .section-title {
               font-size: 11.5px;
@@ -720,8 +734,8 @@ export const RetailerPayoutReport: React.FC = () => {
               margin-bottom: 12px;
             }
             .item-cell {
-              background: #FFFFFF;
-              border: 1px solid #F1F5F9;
+              background: #F8FAFC;
+              border: 1px solid #E2E8F0;
               padding: 10px 14px;
               border-radius: 8px;
             }
@@ -734,12 +748,12 @@ export const RetailerPayoutReport: React.FC = () => {
             .item-val {
               font-size: 13px;
               font-weight: 700;
-              color: #FFFFFF;
+              color: #0F172A;
               word-break: break-all;
             }
             .item-val-mono {
               font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-              color: #1E293B;
+              color: #0F172A;
             }
             .breakdown-table {
               width: 100%;
@@ -755,7 +769,7 @@ export const RetailerPayoutReport: React.FC = () => {
               padding: 10px 14px;
               font-size: 11px;
               font-weight: 800;
-              color: #64748B;
+              color: #475569;
               text-transform: uppercase;
               border-bottom: 1px solid #E2E8F0;
             }
@@ -767,11 +781,11 @@ export const RetailerPayoutReport: React.FC = () => {
               border-bottom: 1px solid #F1F5F9;
             }
             .breakdown-table .total-row td {
-              background: #FEF3C7;
+              background: ${brandPrimary}10;
               font-weight: 900;
-              color: #92400E;
+              color: ${brandPrimary};
               font-size: 14px;
-              border-top: 2px solid #FDE68A;
+              border-top: 2px solid ${brandPrimary}40;
             }
             .footer-info {
               margin-top: 28px;
@@ -823,7 +837,7 @@ export const RetailerPayoutReport: React.FC = () => {
               </div>
               <div style="text-align: right;">
                 <div class="retailer-title">Outlet ID</div>
-                <div style="font-size: 13px; font-weight: 800; font-family: monospace; color: #FFFFFF;">${retailerCode}</div>
+                <div style="font-size: 13px; font-weight: 800; font-family: monospace; color: ${brandPrimary};">${retailerCode || "N/A"}</div>
                 <div style="font-size: 11px; color: #64748B;">${retailerCity}</div>
               </div>
             </div>
@@ -952,7 +966,7 @@ export const RetailerPayoutReport: React.FC = () => {
         width: "100%",
         maxWidth: "100%",
         bgcolor: "transparent",
-        color: "#FFFFFF",
+        color: "#0F172A",
         pt: { xs: 1, md: 1.5 },
         pb: { xs: 16, md: 6 },
         overflowX: "hidden",
@@ -971,16 +985,15 @@ export const RetailerPayoutReport: React.FC = () => {
             <Stack direction="row" alignItems="center" spacing={1.5}>
               <Box
                 sx={{
-                  width: 36,
-                  height: 36,
+                  width: 38,
+                  height: 38,
                   borderRadius: "10px",
-                  bgcolor: "rgba(59, 130, 246, 0.15)",
-                  border: "1px solid rgba(96, 165, 250, 0.3)",
+                  bgcolor: `${brandPrimary}15`,
+                  border: `1px solid ${brandPrimary}30`,
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
-                  color: "#60A5FA",
-                  boxShadow: "0 0 15px rgba(59, 130, 246, 0.15)",
+                  color: brandPrimary,
                 }}
               >
                 <SendIcon sx={{ fontSize: 18 }} />
@@ -988,13 +1001,11 @@ export const RetailerPayoutReport: React.FC = () => {
               <Typography
                 variant="h5"
                 sx={{
-                  fontWeight: 900,
+                  fontWeight: 800,
                   fontSize: { xs: "20px", sm: "24px", md: "26px" },
                   letterSpacing: "-0.5px",
                   lineHeight: 1.2,
-                  background: "linear-gradient(135deg, #FEF08A 0%, #FBBF24 50%, #F59E0B 100%)",
-                  WebkitBackgroundClip: "text",
-                  WebkitTextFillColor: "transparent",
+                  color: "#0F172A",
                 }}
               >
                 Payout Report
@@ -1003,7 +1014,7 @@ export const RetailerPayoutReport: React.FC = () => {
 
             <Typography
               sx={{
-                color: "rgba(255, 255, 255, 0.65)",
+                color: "#64748B",
                 fontSize: { xs: "12px", md: "13.5px" },
                 fontWeight: 500,
                 mt: 0.5,
@@ -1019,24 +1030,24 @@ export const RetailerPayoutReport: React.FC = () => {
               label={activePreset === "TODAY" ? "Today's View" : activePreset.replace("_", " ")}
               size="small"
               sx={{
-                height: "26px",
-                fontSize: "11.5px",
-                fontWeight: 800,
-                bgcolor: "rgba(245, 158, 11, 0.15)",
-                color: "#FDE68A",
-                border: "1px solid rgba(254, 240, 138, 0.3)",
+                height: "28px",
+                fontSize: "12px",
+                fontWeight: 700,
+                bgcolor: `${brandPrimary}10`,
+                color: brandPrimary,
+                border: `1px solid ${brandPrimary}30`,
               }}
             />
             <Chip
               label={`${totalRecords} Payouts`}
               size="small"
               sx={{
-                height: "26px",
-                fontSize: "11.5px",
+                height: "28px",
+                fontSize: "12px",
                 fontWeight: 700,
-                bgcolor: "rgba(255, 255, 255, 0.05)",
-                color: "#292329",
-                border: "1px solid rgba(255, 255, 255, 0.12)",
+                bgcolor: "#F1F5F9",
+                color: "#334155",
+                border: "1px solid #CBD5E1",
               }}
             />
             {lastUpdatedTime && (
@@ -1044,12 +1055,12 @@ export const RetailerPayoutReport: React.FC = () => {
                 label={`Updated: ${lastUpdatedTime}`}
                 size="small"
                 sx={{
-                  height: "26px",
+                  height: "28px",
                   fontSize: "11px",
                   fontWeight: 600,
-                  bgcolor: "rgba(255, 255, 255, 0.03)",
-                  color: "#625B60",
-                  border: "1px solid #E8E2E5",
+                  bgcolor: "#F8FAFC",
+                  color: "#64748B",
+                  border: "1px solid #E2E8F0",
                   display: { xs: "none", sm: "inline-flex" },
                 }}
               />
@@ -1071,46 +1082,44 @@ export const RetailerPayoutReport: React.FC = () => {
         <Paper
           elevation={0}
           sx={{
-            p: 2,
+            p: 2.2,
             borderRadius: "14px",
             bgcolor: "#FFFFFF",
-            backdropFilter: "blur(20px)",
-            border: "1px solid rgba(254, 240, 138, 0.25)",
-            boxShadow: "0 8px 32px rgba(0, 0, 0, 0.35), 0 0 20px rgba(245, 158, 11, 0.08)",
+            border: "1px solid #E2E8F0",
+            boxShadow: "0 2px 8px rgba(0, 0, 0, 0.04)",
             transition: "all 0.2s ease-in-out",
             "&:hover": {
               transform: "translateY(-2px)",
-              borderColor: "rgba(254, 240, 138, 0.5)",
+              boxShadow: "0 6px 16px rgba(0, 0, 0, 0.06)",
+              borderColor: "#CBD5E1",
             },
           }}
         >
-          <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1 }}>
-            <Typography sx={{ color: "#A20A3A", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.8px" }}>
+          <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1.2 }}>
+            <Typography sx={{ color: "#475569", fontWeight: 700, fontSize: "11.5px", textTransform: "uppercase", letterSpacing: "0.6px" }}>
               TRANSFER VOLUME
             </Typography>
-            <Box sx={{ width: 28, height: 28, borderRadius: "8px", bgcolor: "rgba(245, 158, 11, 0.15)", display: "flex", alignItems: "center", justifyContent: "center", color: "#A20A3A" }}>
-              <TrendingUpIcon sx={{ fontSize: 16 }} />
+            <Box sx={{ width: 32, height: 32, borderRadius: "8px", bgcolor: `${brandPrimary}15`, display: "flex", alignItems: "center", justifyContent: "center", color: brandPrimary }}>
+              <TrendingUpIcon sx={{ fontSize: 18 }} />
             </Box>
           </Stack>
 
           {isLoading ? (
-            <Skeleton variant="text" width="65%" height={36} sx={{ bgcolor: "rgba(255,255,255,0.08)" }} />
+            <Skeleton variant="text" width="65%" height={36} sx={{ bgcolor: "#F1F5F9" }} />
           ) : (
             <Typography
               sx={{
-                fontWeight: 900,
+                fontWeight: 800,
                 fontSize: { xs: "20px", md: "24px" },
-                lineHeight: 1.1,
-                background: "linear-gradient(135deg, #FEF08A 0%, #FBBF24 50%, #F59E0B 100%)",
-                WebkitBackgroundClip: "text",
-                WebkitTextFillColor: "transparent",
-                mb: 0.3,
+                lineHeight: 1.2,
+                color: "#0F172A",
+                mb: 0.4,
               }}
             >
               ₹{(summary?.todays_transfer_amount ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </Typography>
           )}
-          <Typography sx={{ color: "rgba(255, 255, 255, 0.65)", fontSize: "11.5px", fontWeight: 600 }}>
+          <Typography sx={{ color: "#64748B", fontSize: "12px", fontWeight: 500 }}>
             {summary?.todays_transactions ?? totalRecords ?? 0} Payout Orders
           </Typography>
         </Paper>
@@ -1119,36 +1128,36 @@ export const RetailerPayoutReport: React.FC = () => {
         <Paper
           elevation={0}
           sx={{
-            p: 2,
+            p: 2.2,
             borderRadius: "14px",
             bgcolor: "#FFFFFF",
-            backdropFilter: "blur(20px)",
-            border: "1px solid rgba(239, 68, 68, 0.3)",
-            boxShadow: "0 8px 32px rgba(0, 0, 0, 0.35), 0 0 20px rgba(239, 68, 68, 0.08)",
+            border: "1px solid #E2E8F0",
+            boxShadow: "0 2px 8px rgba(0, 0, 0, 0.04)",
             transition: "all 0.2s ease-in-out",
             "&:hover": {
               transform: "translateY(-2px)",
-              borderColor: "rgba(239, 68, 68, 0.6)",
+              boxShadow: "0 6px 16px rgba(0, 0, 0, 0.06)",
+              borderColor: "#FECACA",
             },
           }}
         >
-          <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1 }}>
-            <Typography sx={{ color: "#F87171", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.8px" }}>
+          <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1.2 }}>
+            <Typography sx={{ color: "#475569", fontWeight: 700, fontSize: "11.5px", textTransform: "uppercase", letterSpacing: "0.6px" }}>
               WALLET DEBIT
             </Typography>
-            <Box sx={{ width: 28, height: 28, borderRadius: "8px", bgcolor: "rgba(239, 68, 68, 0.15)", display: "flex", alignItems: "center", justifyContent: "center", color: "#F87171" }}>
-              <ArrowUpwardIcon sx={{ fontSize: 16 }} />
+            <Box sx={{ width: 32, height: 32, borderRadius: "8px", bgcolor: "#FEE2E2", display: "flex", alignItems: "center", justifyContent: "center", color: "#DC2626" }}>
+              <ArrowUpwardIcon sx={{ fontSize: 18 }} />
             </Box>
           </Stack>
 
           {isLoading ? (
-            <Skeleton variant="text" width="65%" height={36} sx={{ bgcolor: "rgba(255,255,255,0.08)" }} />
+            <Skeleton variant="text" width="65%" height={36} sx={{ bgcolor: "#F1F5F9" }} />
           ) : (
-            <Typography sx={{ fontWeight: 900, fontSize: { xs: "20px", md: "24px" }, lineHeight: 1.1, color: "#F87171", mb: 0.3 }}>
+            <Typography sx={{ fontWeight: 800, fontSize: { xs: "20px", md: "24px" }, lineHeight: 1.2, color: "#DC2626", mb: 0.4 }}>
               -₹{(summary?.todays_wallet_debit ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </Typography>
           )}
-          <Typography sx={{ color: "rgba(255, 255, 255, 0.65)", fontSize: "11.5px", fontWeight: 600 }}>
+          <Typography sx={{ color: "#64748B", fontSize: "12px", fontWeight: 500 }}>
             Amount + Fees + Taxes
           </Typography>
         </Paper>
@@ -1157,36 +1166,36 @@ export const RetailerPayoutReport: React.FC = () => {
         <Paper
           elevation={0}
           sx={{
-            p: 2,
+            p: 2.2,
             borderRadius: "14px",
             bgcolor: "#FFFFFF",
-            backdropFilter: "blur(20px)",
-            border: "1px solid rgba(16, 185, 129, 0.3)",
-            boxShadow: "0 8px 32px rgba(0, 0, 0, 0.35), 0 0 20px rgba(16, 185, 129, 0.08)",
+            border: "1px solid #E2E8F0",
+            boxShadow: "0 2px 8px rgba(0, 0, 0, 0.04)",
             transition: "all 0.2s ease-in-out",
             "&:hover": {
               transform: "translateY(-2px)",
-              borderColor: "rgba(16, 185, 129, 0.6)",
+              boxShadow: "0 6px 16px rgba(0, 0, 0, 0.06)",
+              borderColor: "#A7F3D0",
             },
           }}
         >
-          <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1 }}>
-            <Typography sx={{ color: "#34D399", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.8px" }}>
+          <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1.2 }}>
+            <Typography sx={{ color: "#475569", fontWeight: 700, fontSize: "11.5px", textTransform: "uppercase", letterSpacing: "0.6px" }}>
               SUCCESSFUL
             </Typography>
-            <Box sx={{ width: 28, height: 28, borderRadius: "8px", bgcolor: "rgba(16, 185, 129, 0.15)", display: "flex", alignItems: "center", justifyContent: "center", color: "#34D399" }}>
-              <CheckCircleIcon sx={{ fontSize: 16 }} />
+            <Box sx={{ width: 32, height: 32, borderRadius: "8px", bgcolor: "#DCFCE7", display: "flex", alignItems: "center", justifyContent: "center", color: "#16A34A" }}>
+              <CheckCircleIcon sx={{ fontSize: 18 }} />
             </Box>
           </Stack>
 
           {isLoading ? (
-            <Skeleton variant="text" width="65%" height={36} sx={{ bgcolor: "rgba(255,255,255,0.08)" }} />
+            <Skeleton variant="text" width="65%" height={36} sx={{ bgcolor: "#F1F5F9" }} />
           ) : (
-            <Typography sx={{ fontWeight: 900, fontSize: { xs: "20px", md: "24px" }, lineHeight: 1.1, color: "#34D399", mb: 0.3 }}>
+            <Typography sx={{ fontWeight: 800, fontSize: { xs: "20px", md: "24px" }, lineHeight: 1.2, color: "#16A34A", mb: 0.4 }}>
               {summary?.successful_transactions ?? 0}
             </Typography>
           )}
-          <Typography sx={{ color: "rgba(255, 255, 255, 0.65)", fontSize: "11.5px", fontWeight: 600 }}>
+          <Typography sx={{ color: "#64748B", fontSize: "12px", fontWeight: 500 }}>
             ₹{(summary?.successful_amount ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })} Settled
           </Typography>
         </Paper>
@@ -1195,36 +1204,36 @@ export const RetailerPayoutReport: React.FC = () => {
         <Paper
           elevation={0}
           sx={{
-            p: 2,
+            p: 2.2,
             borderRadius: "14px",
             bgcolor: "#FFFFFF",
-            backdropFilter: "blur(20px)",
-            border: "1px solid rgba(96, 165, 250, 0.3)",
-            boxShadow: "0 8px 32px rgba(0, 0, 0, 0.35), 0 0 20px rgba(96, 165, 250, 0.08)",
+            border: "1px solid #E2E8F0",
+            boxShadow: "0 2px 8px rgba(0, 0, 0, 0.04)",
             transition: "all 0.2s ease-in-out",
             "&:hover": {
               transform: "translateY(-2px)",
-              borderColor: "rgba(96, 165, 250, 0.6)",
+              boxShadow: "0 6px 16px rgba(0, 0, 0, 0.06)",
+              borderColor: `${brandPrimary}50`,
             },
           }}
         >
-          <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1 }}>
-            <Typography sx={{ color: "#60A5FA", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.8px" }}>
+          <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1.2 }}>
+            <Typography sx={{ color: "#475569", fontWeight: 700, fontSize: "11.5px", textTransform: "uppercase", letterSpacing: "0.6px" }}>
               DISPATCH RATE
             </Typography>
-            <Box sx={{ width: 28, height: 28, borderRadius: "8px", bgcolor: "rgba(59, 130, 246, 0.15)", display: "flex", alignItems: "center", justifyContent: "center", color: "#60A5FA" }}>
-              <TrendingUpIcon sx={{ fontSize: 16 }} />
+            <Box sx={{ width: 32, height: 32, borderRadius: "8px", bgcolor: `${brandPrimary}15`, display: "flex", alignItems: "center", justifyContent: "center", color: brandPrimary }}>
+              <TrendingUpIcon sx={{ fontSize: 18 }} />
             </Box>
           </Stack>
 
           {isLoading ? (
-            <Skeleton variant="text" width="65%" height={36} sx={{ bgcolor: "rgba(255,255,255,0.08)" }} />
+            <Skeleton variant="text" width="65%" height={36} sx={{ bgcolor: "#F1F5F9" }} />
           ) : (
-            <Typography sx={{ fontWeight: 900, fontSize: { xs: "20px", md: "24px" }, lineHeight: 1.1, color: "#60A5FA", mb: 0.3 }}>
+            <Typography sx={{ fontWeight: 800, fontSize: { xs: "20px", md: "24px" }, lineHeight: 1.2, color: brandPrimary, mb: 0.4 }}>
               {successPercent}%
             </Typography>
           )}
-          <Typography sx={{ color: "rgba(255, 255, 255, 0.65)", fontSize: "11.5px", fontWeight: 600 }}>
+          <Typography sx={{ color: "#64748B", fontSize: "12px", fontWeight: 500 }}>
             {summary?.pending_transactions ?? 0} Pending · {summary?.failed_transactions ?? 0} Failed
           </Typography>
         </Paper>
@@ -1234,13 +1243,12 @@ export const RetailerPayoutReport: React.FC = () => {
       <Paper
         elevation={0}
         sx={{
-          p: 1.2,
+          p: 1.5,
           px: { xs: 1.5, sm: 2 },
-          borderRadius: "12px",
+          borderRadius: "14px",
           bgcolor: "#FFFFFF",
-          backdropFilter: "blur(20px)",
-          border: "1px solid #E8E2E5",
-          boxShadow: "0 4px 20px rgba(41, 35, 41, 0.05)",
+          border: "1px solid #E2E8F0",
+          boxShadow: "0 2px 8px rgba(0, 0, 0, 0.04)",
           mb: 2,
           display: "flex",
           flexDirection: { xs: "column", lg: "row" },
@@ -1250,9 +1258,9 @@ export const RetailerPayoutReport: React.FC = () => {
         }}
       >
         <Stack direction="row" alignItems="center" spacing={1} sx={{ overflowX: "auto", maxWidth: "100%", width: "100%", pb: { xs: 0.5, lg: 0 } }}>
-          <Stack direction="row" alignItems="center" spacing={0.8} sx={{ color: "#A20A3A", mr: 1, flexShrink: 0 }}>
+          <Stack direction="row" alignItems="center" spacing={0.8} sx={{ color: brandPrimary, mr: 1, flexShrink: 0 }}>
             <CalendarMonthIcon sx={{ fontSize: 18 }} />
-            <Typography sx={{ fontSize: "12.5px", fontWeight: 800, color: "#A20A3A", whiteSpace: "nowrap" }}>
+            <Typography sx={{ fontSize: "12px", fontWeight: 800, color: "#0F172A", whiteSpace: "nowrap", textTransform: "uppercase", letterSpacing: "0.5px" }}>
               Date Range:
             </Typography>
           </Stack>
@@ -1280,24 +1288,23 @@ export const RetailerPayoutReport: React.FC = () => {
                   }
                 }}
                 sx={{
-                  px: 1.6,
-                  py: 0.5,
+                  px: 1.8,
+                  py: 0.55,
                   minWidth: "auto",
-                  borderRadius: "8px",
+                  borderRadius: "999px",
                   fontSize: "12px",
-                  fontWeight: isSelected ? 800 : 600,
+                  fontWeight: isSelected ? 700 : 600,
                   textTransform: "none",
                   whiteSpace: "nowrap",
                   flexShrink: 0,
-                  bgcolor: isSelected ? undefined : "rgba(255, 255, 255, 0.05)",
-                  background: isSelected ? "linear-gradient(135deg, #FEF08A 0%, #FBBF24 50%, #F59E0B 100%)" : "none",
-                  color: isSelected ? "#FFFFFF" : "rgba(255, 255, 255, 0.8)",
-                  border: isSelected ? "1px solid #FEF08A" : "1px solid rgba(255, 255, 255, 0.12)",
-                  boxShadow: isSelected ? "0 0 12px rgba(245, 158, 11, 0.35)" : "none",
+                  bgcolor: isSelected ? brandPrimary : "#F8FAFC",
+                  color: isSelected ? "#FFFFFF" : "#475569",
+                  border: isSelected ? `1px solid ${brandPrimary}` : "1px solid #E2E8F0",
+                  boxShadow: isSelected ? `0 2px 8px ${brandPrimary}40` : "none",
                   "&:hover": {
-                    bgcolor: isSelected ? undefined : "rgba(255, 255, 255, 0.1)",
-                    borderColor: isSelected ? "#FEF08A" : "rgba(254, 240, 138, 0.35)",
-                    color: isSelected ? "#FFFFFF" : "#F8FAFC",
+                    bgcolor: isSelected ? brandPrimary : "#F1F5F9",
+                    borderColor: isSelected ? brandPrimary : "#CBD5E1",
+                    color: isSelected ? "#FFFFFF" : "#0F172A",
                   },
                 }}
               >
@@ -1307,8 +1314,8 @@ export const RetailerPayoutReport: React.FC = () => {
           })}
         </Stack>
 
-        <Typography sx={{ fontSize: "11.5px", color: "rgba(255, 255, 255, 0.65)", fontWeight: 600, flexShrink: 0, whiteSpace: "nowrap" }}>
-          Showing records for <strong style={{ color: "#FDE68A" }}>{formatDisplayDateRange(fromDate, toDate, activePreset)}</strong> ⚡
+        <Typography sx={{ fontSize: "12px", color: "#64748B", fontWeight: 500, flexShrink: 0, whiteSpace: "nowrap" }}>
+          Showing records for <strong style={{ color: "#0F172A" }}>{formatDisplayDateRange(fromDate, toDate, activePreset)}</strong>
         </Typography>
       </Paper>
 
@@ -1316,13 +1323,12 @@ export const RetailerPayoutReport: React.FC = () => {
       <Paper
         elevation={0}
         sx={{
-          p: 1.2,
+          p: 1.5,
           px: { xs: 1.5, sm: 2 },
-          borderRadius: "12px",
+          borderRadius: "14px",
           bgcolor: "#FFFFFF",
-          backdropFilter: "blur(20px)",
-          border: "1px solid #E8E2E5",
-          boxShadow: "0 4px 20px rgba(41, 35, 41, 0.05)",
+          border: "1px solid #E2E8F0",
+          boxShadow: "0 2px 8px rgba(0, 0, 0, 0.04)",
           mb: 2,
           display: "flex",
           flexDirection: { xs: "column", lg: "row" },
@@ -1342,32 +1348,36 @@ export const RetailerPayoutReport: React.FC = () => {
               setGlobalSearch(e.target.value);
               setPage(0);
             }}
-            InputProps={{
-              startAdornment: (
-                <InputAdornment position="start">
-                  <SearchIcon sx={{ color: "#A20A3A", fontSize: 18 }} />
-                </InputAdornment>
-              ),
-              endAdornment: globalSearch ? (
-                <InputAdornment position="end">
-                  <IconButton size="small" onClick={() => setGlobalSearch("")} sx={{ color: "rgba(255,255,255,0.6)" }}>
-                    <ClearIcon sx={{ fontSize: 16 }} />
-                  </IconButton>
-                </InputAdornment>
-              ) : null,
-              sx: {
-                bgcolor: "rgba(8, 11, 17, 0.85)",
-                color: "#292329",
-                borderRadius: "8px",
-                fontSize: "12.5px",
-                height: "38px",
-                border: "1px solid rgba(255, 255, 255, 0.14)",
+            sx={{
+              "& .MuiOutlinedInput-root": {
+                bgcolor: "#F8FAFC",
+                color: "#0F172A",
+                borderRadius: "10px",
+                fontSize: "13px",
+                height: "40px",
+                border: "1px solid #CBD5E1",
                 "& fieldset": { border: "none" },
-                "&:hover": { borderColor: "rgba(254, 240, 138, 0.4)" },
+                "&:hover": { borderColor: "#94A3B8" },
                 "&.Mui-focused": {
-                  bordercolor: "#A20A3A",
-                  boxShadow: "0 0 14px rgba(245, 158, 11, 0.25)",
+                  borderColor: brandPrimary,
+                  boxShadow: `0 0 0 3px ${brandPrimary}20`,
                 },
+              },
+            }}
+            slotProps={{
+              input: {
+                startAdornment: (
+                  <InputAdornment position="start">
+                    <SearchIcon sx={{ color: brandPrimary, fontSize: 18 }} />
+                  </InputAdornment>
+                ),
+                endAdornment: globalSearch ? (
+                  <InputAdornment position="end">
+                    <IconButton size="small" onClick={() => setGlobalSearch("")} sx={{ color: "#64748B" }}>
+                      <ClearIcon sx={{ fontSize: 16 }} />
+                    </IconButton>
+                  </InputAdornment>
+                ) : null,
               },
             }}
           />
@@ -1380,17 +1390,17 @@ export const RetailerPayoutReport: React.FC = () => {
             size="small"
             variant="outlined"
             onClick={(e) => setFilterAnchorEl(e.currentTarget)}
-            startIcon={<FilterListIcon sx={{ fontSize: 16, color: statusFilter !== "ALL" || paymentModeFilter !== "ALL" ? "#FBBF24" : "rgba(255,255,255,0.7)" }} />}
+            startIcon={<FilterListIcon sx={{ fontSize: 16, color: brandPrimary }} />}
             sx={{
-              height: "38px",
-              fontSize: "12px",
+              height: "40px",
+              fontSize: "12.5px",
               fontWeight: 700,
               textTransform: "none",
               borderRadius: "8px",
-              color: statusFilter !== "ALL" || paymentModeFilter !== "ALL" ? "#FBBF24" : "#F8FAFC",
-              borderColor: statusFilter !== "ALL" || paymentModeFilter !== "ALL" ? "#FBBF24" : "rgba(255, 255, 255, 0.14)",
-              bgcolor: statusFilter !== "ALL" || paymentModeFilter !== "ALL" ? "rgba(245, 158, 11, 0.18)" : "rgba(8, 11, 17, 0.85)",
-              "&:hover": { bgcolor: "rgba(255, 255, 255, 0.08)", borderColor: "rgba(254, 240, 138, 0.35)" },
+              color: statusFilter !== "ALL" || paymentModeFilter !== "ALL" ? brandPrimary : "#0F172A",
+              borderColor: statusFilter !== "ALL" || paymentModeFilter !== "ALL" ? brandPrimary : "#CBD5E1",
+              bgcolor: statusFilter !== "ALL" || paymentModeFilter !== "ALL" ? `${brandPrimary}12` : "#F8FAFC",
+              "&:hover": { bgcolor: "#F1F5F9", borderColor: brandPrimary },
             }}
           >
             Filter {statusFilter !== "ALL" || paymentModeFilter !== "ALL" ? "•" : ""}
@@ -1401,17 +1411,17 @@ export const RetailerPayoutReport: React.FC = () => {
             size="small"
             variant="outlined"
             onClick={(e) => setDensityAnchorEl(e.currentTarget)}
-            startIcon={<TableRowsIcon sx={{ fontSize: 16, color: "#A20A3A" }} />}
+            startIcon={<TableRowsIcon sx={{ fontSize: 16, color: brandPrimary }} />}
             sx={{
-              height: "38px",
-              fontSize: "12px",
+              height: "40px",
+              fontSize: "12.5px",
               fontWeight: 700,
               textTransform: "none",
               borderRadius: "8px",
-              color: "#292329",
-              borderColor: "rgba(255, 255, 255, 0.14)",
-              bgcolor: "rgba(8, 11, 17, 0.85)",
-              "&:hover": { bgcolor: "rgba(255, 255, 255, 0.08)", borderColor: "rgba(254, 240, 138, 0.35)" },
+              color: "#0F172A",
+              borderColor: "#CBD5E1",
+              bgcolor: "#F8FAFC",
+              "&:hover": { bgcolor: "#F1F5F9", borderColor: brandPrimary },
             }}
           >
             {density === "compact" ? "Compact" : density === "comfortable" ? "Comfortable" : "Medium"}
@@ -1422,17 +1432,17 @@ export const RetailerPayoutReport: React.FC = () => {
             size="small"
             variant="outlined"
             onClick={(e) => setColumnsAnchorEl(e.currentTarget)}
-            startIcon={<ViewColumnIcon sx={{ fontSize: 16, color: "#A20A3A" }} />}
+            startIcon={<ViewColumnIcon sx={{ fontSize: 16, color: brandPrimary }} />}
             sx={{
-              height: "38px",
-              fontSize: "12px",
+              height: "40px",
+              fontSize: "12.5px",
               fontWeight: 700,
               textTransform: "none",
               borderRadius: "8px",
-              color: "#292329",
-              borderColor: "rgba(255, 255, 255, 0.14)",
-              bgcolor: "rgba(8, 11, 17, 0.85)",
-              "&:hover": { bgcolor: "rgba(255, 255, 255, 0.08)", borderColor: "rgba(254, 240, 138, 0.35)" },
+              color: "#0F172A",
+              borderColor: "#CBD5E1",
+              bgcolor: "#F8FAFC",
+              "&:hover": { bgcolor: "#F1F5F9", borderColor: brandPrimary },
             }}
           >
             Columns
@@ -1443,18 +1453,18 @@ export const RetailerPayoutReport: React.FC = () => {
             size="small"
             variant="outlined"
             onClick={(e) => setExportAnchorEl(e.currentTarget)}
-            startIcon={<FileDownloadIcon sx={{ fontSize: 16, color: "#A20A3A" }} />}
-            endIcon={<ArrowDropDownIcon sx={{ fontSize: 16, color: "rgba(255,255,255,0.7)" }} />}
+            startIcon={<FileDownloadIcon sx={{ fontSize: 16, color: brandPrimary }} />}
+            endIcon={<ArrowDropDownIcon sx={{ fontSize: 16, color: "#64748B" }} />}
             sx={{
-              height: "38px",
-              fontSize: "12px",
+              height: "40px",
+              fontSize: "12.5px",
               fontWeight: 700,
               textTransform: "none",
               borderRadius: "8px",
-              color: "#292329",
-              borderColor: "rgba(255, 255, 255, 0.14)",
-              bgcolor: "rgba(8, 11, 17, 0.85)",
-              "&:hover": { bgcolor: "rgba(255, 255, 255, 0.08)", borderColor: "rgba(254, 240, 138, 0.35)" },
+              color: "#0F172A",
+              borderColor: "#CBD5E1",
+              bgcolor: "#F8FAFC",
+              "&:hover": { bgcolor: "#F1F5F9", borderColor: brandPrimary },
             }}
           >
             Export
@@ -1470,13 +1480,13 @@ export const RetailerPayoutReport: React.FC = () => {
               }}
               disabled={isLoading || isRefreshing}
               sx={{
-                width: 38,
-                height: 38,
+                width: 40,
+                height: 40,
                 borderRadius: "8px",
-                border: "1px solid rgba(255, 255, 255, 0.14)",
-                bgcolor: "rgba(8, 11, 17, 0.85)",
-                color: "#A20A3A",
-                "&:hover": { bgcolor: "rgba(245, 158, 11, 0.15)", borderColor: "rgba(254, 240, 138, 0.35)" },
+                border: "1px solid #CBD5E1",
+                bgcolor: "#F8FAFC",
+                color: brandPrimary,
+                "&:hover": { bgcolor: `${brandPrimary}12`, borderColor: brandPrimary },
               }}
             >
               <RefreshIcon sx={{ fontSize: 18, animation: isRefreshing || isLoading ? "spin 0.8s linear infinite" : "none" }} />
@@ -1489,13 +1499,13 @@ export const RetailerPayoutReport: React.FC = () => {
               size="small"
               onClick={() => setAutoRefresh(!autoRefresh)}
               sx={{
-                width: 38,
-                height: 38,
+                width: 40,
+                height: 40,
                 borderRadius: "8px",
-                border: autoRefresh ? "1px solid #FBBF24" : "1px solid rgba(255, 255, 255, 0.14)",
-                bgcolor: autoRefresh ? "rgba(245, 158, 11, 0.2)" : "rgba(8, 11, 17, 0.85)",
-                color: autoRefresh ? "#FBBF24" : "rgba(255, 255, 255, 0.6)",
-                "&:hover": { bgcolor: "rgba(245, 158, 11, 0.15)", borderColor: "rgba(254, 240, 138, 0.35)" },
+                border: autoRefresh ? `1px solid ${brandPrimary}` : "1px solid #CBD5E1",
+                bgcolor: autoRefresh ? `${brandPrimary}12` : "#F8FAFC",
+                color: autoRefresh ? brandPrimary : "#475569",
+                "&:hover": { bgcolor: `${brandPrimary}12`, borderColor: brandPrimary },
               }}
             >
               <AccessTimeIcon sx={{ fontSize: 18 }} />
@@ -1508,13 +1518,13 @@ export const RetailerPayoutReport: React.FC = () => {
               size="small"
               onClick={toggleFullscreen}
               sx={{
-                width: 38,
-                height: 38,
+                width: 40,
+                height: 40,
                 borderRadius: "8px",
-                border: "1px solid rgba(255, 255, 255, 0.14)",
-                bgcolor: "rgba(8, 11, 17, 0.85)",
-                color: "rgba(255, 255, 255, 0.6)",
-                "&:hover": { bgcolor: "rgba(255, 255, 255, 0.08)", borderColor: "rgba(254, 240, 138, 0.35)", color: "#292329" },
+                border: "1px solid #CBD5E1",
+                bgcolor: "#F8FAFC",
+                color: "#475569",
+                "&:hover": { bgcolor: "#F1F5F9", borderColor: brandPrimary, color: brandPrimary },
               }}
             >
               {isFullscreen ? <FullscreenExitIcon sx={{ fontSize: 18 }} /> : <FullscreenIcon sx={{ fontSize: 18 }} />}
@@ -1522,8 +1532,8 @@ export const RetailerPayoutReport: React.FC = () => {
           </Tooltip>
 
           {/* Record Count */}
-          <Typography sx={{ fontSize: "12px", color: "rgba(255, 255, 255, 0.65)", fontWeight: 700, pl: 1, whiteSpace: "nowrap" }}>
-            Showing <strong style={{ color: "#292329" }}>{totalRecords}</strong> records
+          <Typography sx={{ fontSize: "12px", color: "#64748B", fontWeight: 600, pl: 1, whiteSpace: "nowrap" }}>
+            Showing <strong style={{ color: "#0F172A" }}>{totalRecords}</strong> records
           </Typography>
         </Stack>
       </Paper>
@@ -1533,15 +1543,15 @@ export const RetailerPayoutReport: React.FC = () => {
         anchorEl={densityAnchorEl}
         open={Boolean(densityAnchorEl)}
         onClose={() => setDensityAnchorEl(null)}
-        slotProps={{ paper: { sx: { borderRadius: "10px", width: 150, p: 0.5, bgcolor: "#FFFFFF", border: "1px solid rgba(254, 240, 138, 0.25)", color: "#292329" } } }}
+        slotProps={{ paper: { sx: { borderRadius: "10px", width: 150, p: 0.5, bgcolor: "#FFFFFF", border: "1px solid #E2E8F0", boxShadow: "0 10px 25px rgba(15, 23, 42, 0.1)", color: "#0F172A" } } }}
       >
-        <MenuItem onClick={() => { setDensity("compact"); setDensityAnchorEl(null); }} sx={{ fontSize: "12px", fontWeight: density === "compact" ? 800 : 500, color: density === "compact" ? "#FBBF24" : "#F8FAFC" }}>
+        <MenuItem onClick={() => { setDensity("compact"); setDensityAnchorEl(null); }} sx={{ fontSize: "12.5px", fontWeight: density === "compact" ? 700 : 500, color: density === "compact" ? brandPrimary : "#0F172A" }}>
           Compact
         </MenuItem>
-        <MenuItem onClick={() => { setDensity("medium"); setDensityAnchorEl(null); }} sx={{ fontSize: "12px", fontWeight: density === "medium" ? 800 : 500, color: density === "medium" ? "#FBBF24" : "#F8FAFC" }}>
+        <MenuItem onClick={() => { setDensity("medium"); setDensityAnchorEl(null); }} sx={{ fontSize: "12.5px", fontWeight: density === "medium" ? 700 : 500, color: density === "medium" ? brandPrimary : "#0F172A" }}>
           Medium
         </MenuItem>
-        <MenuItem onClick={() => { setDensity("comfortable"); setDensityAnchorEl(null); }} sx={{ fontSize: "12px", fontWeight: density === "comfortable" ? 800 : 500, color: density === "comfortable" ? "#FBBF24" : "#F8FAFC" }}>
+        <MenuItem onClick={() => { setDensity("comfortable"); setDensityAnchorEl(null); }} sx={{ fontSize: "12.5px", fontWeight: density === "comfortable" ? 700 : 500, color: density === "comfortable" ? brandPrimary : "#0F172A" }}>
           Comfortable
         </MenuItem>
       </Menu>
@@ -1551,12 +1561,12 @@ export const RetailerPayoutReport: React.FC = () => {
         anchorEl={columnsAnchorEl}
         open={Boolean(columnsAnchorEl)}
         onClose={() => setColumnsAnchorEl(null)}
-        slotProps={{ paper: { sx: { borderRadius: "10px", width: 220, p: 1, bgcolor: "#FFFFFF", border: "1px solid rgba(254, 240, 138, 0.25)", maxHeight: 360, color: "#292329" } } }}
+        slotProps={{ paper: { sx: { borderRadius: "10px", width: 220, p: 1, bgcolor: "#FFFFFF", border: "1px solid #E2E8F0", boxShadow: "0 10px 25px rgba(15, 23, 42, 0.1)", maxHeight: 360, color: "#0F172A" } } }}
       >
-        <Typography sx={{ fontSize: "11px", fontWeight: 800, color: "#A20A3A", textTransform: "uppercase", px: 1, mb: 0.5 }}>
+        <Typography sx={{ fontSize: "11px", fontWeight: 800, color: brandPrimary, textTransform: "uppercase", px: 1, mb: 0.5 }}>
           Toggle Columns
         </Typography>
-        <Divider sx={{ my: 0.5, borderColor: "#E8E2E5" }} />
+        <Divider sx={{ my: 0.5, borderColor: "#E2E8F0" }} />
         {[
           { id: "s_no", label: "S.No" },
           { id: "txn_id", label: "Txn ID & Ref ID" },
@@ -1573,10 +1583,10 @@ export const RetailerPayoutReport: React.FC = () => {
           <MenuItem
             key={col.id}
             onClick={() => toggleColumn(col.id)}
-            sx={{ fontSize: "12px", py: 0.5, px: 1, display: "flex", alignItems: "center", gap: 1, color: "#292329" }}
+            sx={{ fontSize: "12px", py: 0.5, px: 1, display: "flex", alignItems: "center", gap: 1, color: "#0F172A" }}
           >
-            <Checkbox size="small" checked={!hiddenColumns.has(col.id)} sx={{ p: 0.2, color: "rgba(255,255,255,0.4)", "&.Mui-checked": { color: "#A20A3A" } }} />
-            <Typography sx={{ fontSize: "12px", fontWeight: !hiddenColumns.has(col.id) ? 700 : 400, color: "#292329" }}>
+            <Checkbox size="small" checked={!hiddenColumns.has(col.id)} sx={{ p: 0.2, color: "#94A3B8", "&.Mui-checked": { color: brandPrimary } }} />
+            <Typography sx={{ fontSize: "12px", fontWeight: !hiddenColumns.has(col.id) ? 700 : 400, color: "#0F172A" }}>
               {col.label}
             </Typography>
           </MenuItem>
@@ -1589,14 +1599,14 @@ export const RetailerPayoutReport: React.FC = () => {
         open={Boolean(filterAnchorEl)}
         onClose={() => setFilterAnchorEl(null)}
         anchorOrigin={{ vertical: "bottom", horizontal: "left" }}
-        slotProps={{ paper: { sx: { borderRadius: "12px", width: 280, p: 2, bgcolor: "#FFFFFF", border: "1px solid rgba(254, 240, 138, 0.25)", boxShadow: "0 8px 32px rgba(0,0,0,0.6)", color: "#292329" } } }}
+        slotProps={{ paper: { sx: { borderRadius: "12px", width: 280, p: 2, bgcolor: "#FFFFFF", border: "1px solid #E2E8F0", boxShadow: "0 10px 30px rgba(15, 23, 42, 0.12)", color: "#0F172A" } } }}
       >
-        <Typography sx={{ fontSize: "13px", fontWeight: 800, color: "#292329", mb: 1.5 }}>
+        <Typography sx={{ fontSize: "13px", fontWeight: 800, color: "#0F172A", mb: 1.5 }}>
           Filter Payout Records
         </Typography>
         <Stack spacing={1.5}>
           <Box>
-            <Typography sx={{ fontSize: "11px", fontWeight: 700, color: "#A20A3A", mb: 0.5 }}>STATUS</Typography>
+            <Typography sx={{ fontSize: "11px", fontWeight: 700, color: brandPrimary, mb: 0.5 }}>STATUS</Typography>
             <FormControl fullWidth size="small">
               <Select
                 value={statusFilter}
@@ -1604,23 +1614,25 @@ export const RetailerPayoutReport: React.FC = () => {
                 sx={{
                   height: 36,
                   fontSize: "12px",
-                  bgcolor: "rgba(8, 11, 17, 0.85)",
-                  color: "#292329",
-                  border: "1px solid rgba(255, 255, 255, 0.14)",
+                  fontWeight: 600,
+                  bgcolor: "#F8FAFC",
+                  color: "#0F172A",
+                  border: "1px solid #CBD5E1",
+                  borderRadius: "8px",
                   "& fieldset": { border: "none" },
-                  "& .MuiSvgIcon-root": { color: "#A20A3A" },
+                  "& .MuiSvgIcon-root": { color: brandPrimary },
                 }}
               >
-                <MenuItem value="ALL" sx={{ bgcolor: "#FFFFFF", color: "#292329" }}>All Statuses</MenuItem>
-                <MenuItem value="SUCCESS" sx={{ bgcolor: "#FFFFFF", color: "#34D399" }}>Success</MenuItem>
-                <MenuItem value="PENDING" sx={{ bgcolor: "#FFFFFF", color: "#A20A3A" }}>Pending</MenuItem>
-                <MenuItem value="FAILED" sx={{ bgcolor: "#FFFFFF", color: "#F87171" }}>Failed</MenuItem>
-                <MenuItem value="REVERSED" sx={{ bgcolor: "#FFFFFF", color: "#C084FC" }}>Reversed</MenuItem>
+                <MenuItem value="ALL" sx={{ color: "#0F172A" }}>All Statuses</MenuItem>
+                <MenuItem value="SUCCESS" sx={{ color: "#15803D", fontWeight: 600 }}>Success</MenuItem>
+                <MenuItem value="PENDING" sx={{ color: "#B45309", fontWeight: 600 }}>Pending</MenuItem>
+                <MenuItem value="FAILED" sx={{ color: "#DC2626", fontWeight: 600 }}>Failed</MenuItem>
+                <MenuItem value="REVERSED" sx={{ color: "#7C3AED", fontWeight: 600 }}>Reversed</MenuItem>
               </Select>
             </FormControl>
           </Box>
           <Box>
-            <Typography sx={{ fontSize: "11px", fontWeight: 700, color: "#A20A3A", mb: 0.5 }}>PAYMENT MODE</Typography>
+            <Typography sx={{ fontSize: "11px", fontWeight: 700, color: brandPrimary, mb: 0.5 }}>PAYMENT MODE</Typography>
             <FormControl fullWidth size="small">
               <Select
                 value={paymentModeFilter}
@@ -1628,18 +1640,20 @@ export const RetailerPayoutReport: React.FC = () => {
                 sx={{
                   height: 36,
                   fontSize: "12px",
-                  bgcolor: "rgba(8, 11, 17, 0.85)",
-                  color: "#292329",
-                  border: "1px solid rgba(255, 255, 255, 0.14)",
+                  fontWeight: 600,
+                  bgcolor: "#F8FAFC",
+                  color: "#0F172A",
+                  border: "1px solid #CBD5E1",
+                  borderRadius: "8px",
                   "& fieldset": { border: "none" },
-                  "& .MuiSvgIcon-root": { color: "#A20A3A" },
+                  "& .MuiSvgIcon-root": { color: brandPrimary },
                 }}
               >
-                <MenuItem value="ALL" sx={{ bgcolor: "#FFFFFF", color: "#292329" }}>All Modes</MenuItem>
-                <MenuItem value="IMPS" sx={{ bgcolor: "#FFFFFF", color: "#292329" }}>IMPS</MenuItem>
-                <MenuItem value="NEFT" sx={{ bgcolor: "#FFFFFF", color: "#292329" }}>NEFT</MenuItem>
-                <MenuItem value="RTGS" sx={{ bgcolor: "#FFFFFF", color: "#292329" }}>RTGS</MenuItem>
-                <MenuItem value="UPI" sx={{ bgcolor: "#FFFFFF", color: "#292329" }}>UPI</MenuItem>
+                <MenuItem value="ALL" sx={{ color: "#0F172A" }}>All Modes</MenuItem>
+                <MenuItem value="IMPS" sx={{ color: "#0F172A" }}>IMPS</MenuItem>
+                <MenuItem value="NEFT" sx={{ color: "#0F172A" }}>NEFT</MenuItem>
+                <MenuItem value="RTGS" sx={{ color: "#0F172A" }}>RTGS</MenuItem>
+                <MenuItem value="UPI" sx={{ color: "#0F172A" }}>UPI</MenuItem>
               </Select>
             </FormControl>
           </Box>
@@ -1652,10 +1666,10 @@ export const RetailerPayoutReport: React.FC = () => {
               fontSize: "11.5px",
               fontWeight: 700,
               mt: 0.5,
-              color: "#F87171",
-              borderColor: "rgba(239, 68, 68, 0.35)",
-              bgcolor: "rgba(239, 68, 68, 0.08)",
-              "&:hover": { borderColor: "#EF4444", bgcolor: "rgba(239, 68, 68, 0.18)" },
+              color: "#DC2626",
+              borderColor: "#FECACA",
+              bgcolor: "#FEF2F2",
+              "&:hover": { borderColor: "#EF4444", bgcolor: "#FEE2E2" },
             }}
           >
             Reset Filters
@@ -1674,27 +1688,28 @@ export const RetailerPayoutReport: React.FC = () => {
               p: 1,
               width: 340,
               bgcolor: "#FFFFFF",
-              border: "1px solid rgba(254, 240, 138, 0.25)",
-              color: "#292329",
-              boxShadow: "0 10px 30px rgba(41, 35, 41, 0.08)",
+              border: "1px solid #E2E8F0",
+              color: "#0F172A",
+              boxShadow: "0 10px 30px rgba(15, 23, 42, 0.14)",
             },
           },
         }}
       >
-        <DialogTitle sx={{ fontWeight: 800, fontSize: "15px", color: "#292329" }}>Select Custom Date Range</DialogTitle>
+        <DialogTitle sx={{ fontWeight: 800, fontSize: "15px", color: "#0F172A" }}>Select Custom Date Range</DialogTitle>
         <DialogContent sx={{ display: "flex", flexDirection: "column", gap: 1.5, pt: "8px !important" }}>
           <TextField
             label="From Date"
             type="date"
             size="small"
-            InputLabelProps={{ shrink: true, sx: { color: "rgba(255,255,255,0.7)" } }}
+            InputLabelProps={{ shrink: true, sx: { color: "#475569", fontWeight: 600 } }}
             value={customFrom}
             onChange={(e) => setCustomFrom(e.target.value)}
-            InputProps={{
-              sx: {
-                bgcolor: "rgba(8, 11, 17, 0.85)",
-                color: "#292329",
-                border: "1px solid rgba(255, 255, 255, 0.14)",
+            sx={{
+              "& .MuiOutlinedInput-root": {
+                bgcolor: "#F8FAFC",
+                color: "#0F172A",
+                borderRadius: "8px",
+                border: "1px solid #CBD5E1",
                 "& fieldset": { border: "none" },
               },
             }}
@@ -1703,21 +1718,22 @@ export const RetailerPayoutReport: React.FC = () => {
             label="To Date"
             type="date"
             size="small"
-            InputLabelProps={{ shrink: true, sx: { color: "rgba(255,255,255,0.7)" } }}
+            InputLabelProps={{ shrink: true, sx: { color: "#475569", fontWeight: 600 } }}
             value={customTo}
             onChange={(e) => setCustomTo(e.target.value)}
-            InputProps={{
-              sx: {
-                bgcolor: "rgba(8, 11, 17, 0.85)",
-                color: "#292329",
-                border: "1px solid rgba(255, 255, 255, 0.14)",
+            sx={{
+              "& .MuiOutlinedInput-root": {
+                bgcolor: "#F8FAFC",
+                color: "#0F172A",
+                borderRadius: "8px",
+                border: "1px solid #CBD5E1",
                 "& fieldset": { border: "none" },
               },
             }}
           />
         </DialogContent>
         <DialogActions sx={{ p: 2, pt: 0 }}>
-          <Button onClick={() => setCustomDateOpen(false)} sx={{ textTransform: "none", color: "rgba(255,255,255,0.7)" }}>Cancel</Button>
+          <Button onClick={() => setCustomDateOpen(false)} sx={{ textTransform: "none", color: "#475569", fontWeight: 600 }}>Cancel</Button>
           <Button
             variant="contained"
             onClick={() => {
@@ -1728,10 +1744,11 @@ export const RetailerPayoutReport: React.FC = () => {
               setPage(0);
             }}
             sx={{
-              background: "linear-gradient(135deg, #FEF08A 0%, #FBBF24 50%, #F59E0B 100%)",
+              bgcolor: brandPrimary,
               color: "#FFFFFF",
               textTransform: "none",
-              fontWeight: 800,
+              fontWeight: 700,
+              "&:hover": { bgcolor: brandPrimary, filter: "brightness(0.9)" },
             }}
           >
             Apply Range
@@ -1748,19 +1765,19 @@ export const RetailerPayoutReport: React.FC = () => {
           paper: {
             sx: {
               bgcolor: "#FFFFFF",
-              border: "1px solid rgba(254, 240, 138, 0.25)",
+              border: "1px solid #E2E8F0",
               borderRadius: "10px",
-              boxShadow: "0 10px 30px rgba(0,0,0,0.6)",
+              boxShadow: "0 10px 30px rgba(15, 23, 42, 0.12)",
             },
           },
         }}
       >
-        <MenuItem onClick={() => { handleExportCsv(); setExportAnchorEl(null); }} sx={{ fontSize: "12.5px", color: "#292329", gap: 1.5, py: 1, px: 2 }}>
-          <TableChartIcon sx={{ fontSize: 17, color: "#34D399" }} />
+        <MenuItem onClick={() => { handleExportCsv(); setExportAnchorEl(null); }} sx={{ fontSize: "12.5px", color: "#0F172A", fontWeight: 600, gap: 1.5, py: 1, px: 2 }}>
+          <TableChartIcon sx={{ fontSize: 17, color: "#16A34A" }} />
           Export to CSV / Excel
         </MenuItem>
-        <MenuItem onClick={() => { handleExportPdf(); setExportAnchorEl(null); }} sx={{ fontSize: "12.5px", color: "#292329", gap: 1.5, py: 1, px: 2 }}>
-          <PrintIcon sx={{ fontSize: 17, color: "#60A5FA" }} />
+        <MenuItem onClick={() => { handleExportPdf(); setExportAnchorEl(null); }} sx={{ fontSize: "12.5px", color: "#0F172A", fontWeight: 600, gap: 1.5, py: 1, px: 2 }}>
+          <PrintIcon sx={{ fontSize: 17, color: brandPrimary }} />
           Print / Save as PDF
         </MenuItem>
       </Menu>
@@ -1772,9 +1789,8 @@ export const RetailerPayoutReport: React.FC = () => {
           sx={{
             borderRadius: "14px",
             bgcolor: "#FFFFFF",
-            backdropFilter: "blur(20px)",
-            border: "1px solid #E8E2E5",
-            boxShadow: "0 4px 20px rgba(41, 35, 41, 0.05)",
+            border: "1px solid #E2E8F0",
+            boxShadow: "0 2px 8px rgba(0, 0, 0, 0.04)",
             overflow: "hidden",
             width: "100%",
           }}
@@ -1782,8 +1798,8 @@ export const RetailerPayoutReport: React.FC = () => {
           <TableContainer sx={{ overflowX: "auto" }}>
             <Table sx={{ minWidth: 1050, tableLayout: "auto" }}>
               <TableHead>
-                <TableRow sx={{ bgcolor: "#FAF8F9", borderBottom: "1px solid rgba(254, 240, 138, 0.2)" }}>
-                  <TableCell padding="checkbox" sx={{ py: 1.2, pl: 2, borderBottom: "1px solid rgba(254, 240, 138, 0.2)" }}>
+                <TableRow sx={{ bgcolor: "#F8FAFC", borderBottom: "1px solid #E2E8F0" }}>
+                  <TableCell padding="checkbox" sx={{ py: 1.2, pl: 2, borderBottom: "1px solid #E2E8F0" }}>
                     <Checkbox
                       size="small"
                       checked={items.length > 0 && selectedIds.size === items.length}
@@ -1796,68 +1812,68 @@ export const RetailerPayoutReport: React.FC = () => {
                         }
                       }}
                       sx={{
-                        color: "rgba(255, 255, 255, 0.4)",
-                        "&.Mui-checked": { color: "#A20A3A" },
-                        "&.MuiCheckbox-indeterminate": { color: "#A20A3A" },
+                        color: "#94A3B8",
+                        "&.Mui-checked": { color: brandPrimary },
+                        "&.MuiCheckbox-indeterminate": { color: brandPrimary },
                       }}
                     />
                   </TableCell>
                   {!hiddenColumns.has("s_no") && (
-                    <TableCell sx={{ color: "#A20A3A", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.5px", py: 1.4, borderBottom: "1px solid rgba(254, 240, 138, 0.2)", whiteSpace: "nowrap" }}>
+                    <TableCell sx={{ color: brandPrimary, fontWeight: 800, fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.5px", py: 1.4, borderBottom: "1px solid #E2E8F0", whiteSpace: "nowrap" }}>
                       S.NO
                     </TableCell>
                   )}
                   {!hiddenColumns.has("txn_id") && (
-                    <TableCell sx={{ color: "#A20A3A", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.5px", py: 1.4, borderBottom: "1px solid rgba(254, 240, 138, 0.2)", whiteSpace: "nowrap" }}>
+                    <TableCell sx={{ color: brandPrimary, fontWeight: 800, fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.5px", py: 1.4, borderBottom: "1px solid #E2E8F0", whiteSpace: "nowrap" }}>
                       TXN ID &amp; REF ID ⇅
                     </TableCell>
                   )}
                   {!hiddenColumns.has("amount") && (
-                    <TableCell sx={{ color: "#A20A3A", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.5px", py: 1.4, borderBottom: "1px solid rgba(254, 240, 138, 0.2)", whiteSpace: "nowrap" }}>
+                    <TableCell sx={{ color: brandPrimary, fontWeight: 800, fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.5px", py: 1.4, borderBottom: "1px solid #E2E8F0", whiteSpace: "nowrap" }}>
                       AMOUNT (₹) ⇅
                     </TableCell>
                   )}
                   {!hiddenColumns.has("tax") && (
-                    <TableCell sx={{ color: "#A20A3A", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.5px", py: 1.4, borderBottom: "1px solid rgba(254, 240, 138, 0.2)", whiteSpace: "nowrap" }}>
+                    <TableCell sx={{ color: brandPrimary, fontWeight: 800, fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.5px", py: 1.4, borderBottom: "1px solid #E2E8F0", whiteSpace: "nowrap" }}>
                       TAX &amp; CHARGES
                     </TableCell>
                   )}
                   {!hiddenColumns.has("net_amount") && (
-                    <TableCell sx={{ color: "#A20A3A", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.5px", py: 1.4, borderBottom: "1px solid rgba(254, 240, 138, 0.2)", whiteSpace: "nowrap" }}>
+                    <TableCell sx={{ color: brandPrimary, fontWeight: 800, fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.5px", py: 1.4, borderBottom: "1px solid #E2E8F0", whiteSpace: "nowrap" }}>
                       NET AMOUNT (₹) ⇅
                     </TableCell>
                   )}
                   {!hiddenColumns.has("bene_name") && (
-                    <TableCell sx={{ color: "#A20A3A", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.5px", py: 1.4, borderBottom: "1px solid rgba(254, 240, 138, 0.2)", whiteSpace: "nowrap" }}>
+                    <TableCell sx={{ color: brandPrimary, fontWeight: 800, fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.5px", py: 1.4, borderBottom: "1px solid #E2E8F0", whiteSpace: "nowrap" }}>
                       BENE NAME
                     </TableCell>
                   )}
                   {!hiddenColumns.has("account") && (
-                    <TableCell sx={{ color: "#A20A3A", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.5px", py: 1.4, borderBottom: "1px solid rgba(254, 240, 138, 0.2)", whiteSpace: "nowrap" }}>
+                    <TableCell sx={{ color: brandPrimary, fontWeight: 800, fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.5px", py: 1.4, borderBottom: "1px solid #E2E8F0", whiteSpace: "nowrap" }}>
                       ACCOUNT &amp; BANK
                     </TableCell>
                   )}
                   {!hiddenColumns.has("utr") && (
-                    <TableCell sx={{ color: "#A20A3A", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.5px", py: 1.4, borderBottom: "1px solid rgba(254, 240, 138, 0.2)", whiteSpace: "nowrap" }}>
+                    <TableCell sx={{ color: brandPrimary, fontWeight: 800, fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.5px", py: 1.4, borderBottom: "1px solid #E2E8F0", whiteSpace: "nowrap" }}>
                       UTR ⇅
                     </TableCell>
                   )}
                   {!hiddenColumns.has("status") && (
-                    <TableCell sx={{ color: "#A20A3A", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.5px", py: 1.4, borderBottom: "1px solid rgba(254, 240, 138, 0.2)", whiteSpace: "nowrap" }}>
+                    <TableCell sx={{ color: brandPrimary, fontWeight: 800, fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.5px", py: 1.4, borderBottom: "1px solid #E2E8F0", whiteSpace: "nowrap" }}>
                       STATUS ⇅
                     </TableCell>
                   )}
                   {!hiddenColumns.has("retailer") && (
-                    <TableCell sx={{ color: "#A20A3A", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.5px", py: 1.4, borderBottom: "1px solid rgba(254, 240, 138, 0.2)", whiteSpace: "nowrap" }}>
+                    <TableCell sx={{ color: brandPrimary, fontWeight: 800, fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.5px", py: 1.4, borderBottom: "1px solid #E2E8F0", whiteSpace: "nowrap" }}>
                       RETAILER NAME
                     </TableCell>
                   )}
                   {!hiddenColumns.has("date_time") && (
-                    <TableCell sx={{ color: "#A20A3A", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.5px", py: 1.4, borderBottom: "1px solid rgba(254, 240, 138, 0.2)", whiteSpace: "nowrap" }}>
+                    <TableCell sx={{ color: brandPrimary, fontWeight: 800, fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.5px", py: 1.4, borderBottom: "1px solid #E2E8F0", whiteSpace: "nowrap" }}>
                       DATE &amp; TIME ⇅
                     </TableCell>
                   )}
-                  <TableCell sx={{ color: "#A20A3A", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.5px", py: 1.4, pr: 2, textAlign: "right", borderBottom: "1px solid rgba(254, 240, 138, 0.2)", whiteSpace: "nowrap" }}>
+                  <TableCell sx={{ color: brandPrimary, fontWeight: 800, fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.5px", py: 1.4, pr: 2, textAlign: "right", borderBottom: "1px solid #E2E8F0", whiteSpace: "nowrap" }}>
                     ACTION
                   </TableCell>
                 </TableRow>
@@ -1866,19 +1882,19 @@ export const RetailerPayoutReport: React.FC = () => {
                 {isLoading ? (
                   [1, 2, 3, 4, 5].map((n) => (
                     <TableRow key={n}>
-                      <TableCell colSpan={13} sx={{ py: 2.5, borderColor: "rgba(255,255,255,0.06)" }}>
-                        <Skeleton variant="text" height={26} sx={{ bgcolor: "rgba(255,255,255,0.06)", borderRadius: "4px" }} />
+                      <TableCell colSpan={13} sx={{ py: 2.5, borderColor: "#F1F5F9" }}>
+                        <Skeleton variant="text" height={26} sx={{ bgcolor: "#F1F5F9", borderRadius: "4px" }} />
                       </TableCell>
                     </TableRow>
                   ))
                 ) : items.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={13} align="center" sx={{ py: 8, borderColor: "rgba(255,255,255,0.06)" }}>
-                      <SendIcon sx={{ fontSize: 44, color: "rgba(254, 240, 138, 0.3)", mb: 1 }} />
-                      <Typography sx={{ fontWeight: 800, fontSize: "15px", color: "#292329" }}>
+                    <TableCell colSpan={13} align="center" sx={{ py: 8, borderColor: "#F1F5F9" }}>
+                      <SendIcon sx={{ fontSize: 44, color: "#CBD5E1", mb: 1 }} />
+                      <Typography sx={{ fontWeight: 800, fontSize: "15px", color: "#0F172A" }}>
                         No Payout Records Found
                       </Typography>
-                      <Typography variant="caption" sx={{ color: "rgba(255, 255, 255, 0.55)", display: "block", mt: 0.5 }}>
+                      <Typography variant="caption" sx={{ color: "#64748B", display: "block", mt: 0.5 }}>
                         No transactions match your selected filter criteria.
                       </Typography>
                     </TableCell>
@@ -1911,13 +1927,13 @@ export const RetailerPayoutReport: React.FC = () => {
                         sx={{
                           cursor: "pointer",
                           transition: "all 0.15s ease",
-                          "&:hover": { bgcolor: "rgba(254, 240, 138, 0.04) !important" },
-                          "&.Mui-selected": { bgcolor: "rgba(245, 158, 11, 0.12) !important" },
-                          "& td": { borderColor: "rgba(255, 255, 255, 0.06)", py: pyVal },
+                          "&:hover": { bgcolor: `${brandPrimary}08 !important` },
+                          "&.Mui-selected": { bgcolor: `${brandPrimary}12 !important` },
+                          "& td": { borderColor: "#F1F5F9", py: pyVal },
                         }}
                         onClick={() => openDetailsDrawer(row)}
                       >
-                        <TableCell padding="checkbox" sx={{ py: pyVal, pl: 2, borderBottom: "1px solid rgba(255,255,255,0.06)" }} onClick={(e) => e.stopPropagation()}>
+                        <TableCell padding="checkbox" sx={{ py: pyVal, pl: 2, borderBottom: "1px solid #F1F5F9" }} onClick={(e) => e.stopPropagation()}>
                           <Checkbox
                             size="small"
                             checked={isRowSelected}
@@ -1928,24 +1944,24 @@ export const RetailerPayoutReport: React.FC = () => {
                               setSelectedIds(next);
                             }}
                             sx={{
-                              color: "rgba(255, 255, 255, 0.4)",
-                              "&.Mui-checked": { color: "#A20A3A" },
+                              color: "#94A3B8",
+                              "&.Mui-checked": { color: brandPrimary },
                             }}
                           />
                         </TableCell>
 
                         {/* S.NO */}
                         {!hiddenColumns.has("s_no") && (
-                          <TableCell sx={{ py: pyVal, color: "rgba(255, 255, 255, 0.65)", fontWeight: 700, fontSize: "12px", fontFamily: "monospace", borderBottom: "1px solid rgba(255,255,255,0.06)" }}>
+                          <TableCell sx={{ py: pyVal, color: "#475569", fontWeight: 700, fontSize: "12px", fontFamily: "monospace", borderBottom: "1px solid #F1F5F9" }}>
                             {sNo}
                           </TableCell>
                         )}
 
                         {/* TXN ID & REF ID */}
                         {!hiddenColumns.has("txn_id") && (
-                          <TableCell sx={{ py: pyVal, borderBottom: "1px solid rgba(255,255,255,0.06)" }}>
+                          <TableCell sx={{ py: pyVal, borderBottom: "1px solid #F1F5F9" }}>
                             <Stack direction="row" alignItems="center" spacing={0.6}>
-                              <Typography sx={{ fontWeight: 800, fontSize: "12.5px", color: "#A20A3A", fontFamily: "monospace", whiteSpace: "nowrap" }}>
+                              <Typography sx={{ fontWeight: 800, fontSize: "12.5px", color: brandPrimary, fontFamily: "monospace", whiteSpace: "nowrap" }}>
                                 {txnId}
                               </Typography>
                               <IconButton
@@ -1954,13 +1970,13 @@ export const RetailerPayoutReport: React.FC = () => {
                                   e.stopPropagation();
                                   copyToClipboard(txnId, "Transaction ID");
                                 }}
-                                sx={{ p: 0.2, color: "rgba(254, 240, 138, 0.6)", "&:hover": { color: "#FEF08A" } }}
+                                sx={{ p: 0.2, color: "#64748B", "&:hover": { color: brandPrimary } }}
                               >
                                 <ContentCopyIcon sx={{ fontSize: 13 }} />
                               </IconButton>
                             </Stack>
                             {refId !== "--" && (
-                              <Typography variant="caption" sx={{ color: "rgba(255, 255, 255, 0.55)", fontSize: "11px", display: "block" }}>
+                              <Typography variant="caption" sx={{ color: "#64748B", fontSize: "11px", display: "block" }}>
                                 Ref: {refId}
                               </Typography>
                             )}
@@ -1969,8 +1985,8 @@ export const RetailerPayoutReport: React.FC = () => {
 
                         {/* AMOUNT (₹) */}
                         {!hiddenColumns.has("amount") && (
-                          <TableCell sx={{ py: pyVal, borderBottom: "1px solid rgba(255,255,255,0.06)", whiteSpace: "nowrap" }}>
-                            <Typography sx={{ fontWeight: 900, fontSize: "13px", color: "#292329" }}>
+                          <TableCell sx={{ py: pyVal, borderBottom: "1px solid #F1F5F9", whiteSpace: "nowrap" }}>
+                            <Typography sx={{ fontWeight: 800, fontSize: "13px", color: "#0F172A" }}>
                               ₹{amt.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                             </Typography>
                           </TableCell>
@@ -1978,11 +1994,11 @@ export const RetailerPayoutReport: React.FC = () => {
 
                         {/* TAX & CHARGES */}
                         {!hiddenColumns.has("tax") && (
-                          <TableCell sx={{ py: pyVal, borderBottom: "1px solid rgba(255,255,255,0.06)", whiteSpace: "nowrap" }}>
-                            <Typography sx={{ fontWeight: 600, fontSize: "12px", color: "rgba(255, 255, 255, 0.85)" }}>
+                          <TableCell sx={{ py: pyVal, borderBottom: "1px solid #F1F5F9", whiteSpace: "nowrap" }}>
+                            <Typography sx={{ fontWeight: 700, fontSize: "12px", color: "#0F172A" }}>
                               ₹{(fee + gst).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                             </Typography>
-                            <Typography variant="caption" sx={{ color: "rgba(255, 255, 255, 0.5)", fontSize: "10.5px", display: "block" }}>
+                            <Typography variant="caption" sx={{ color: "#64748B", fontSize: "10.5px", display: "block" }}>
                               Fee: ₹{fee.toFixed(2)} · GST: ₹{gst.toFixed(2)}
                             </Typography>
                           </TableCell>
@@ -1990,8 +2006,8 @@ export const RetailerPayoutReport: React.FC = () => {
 
                         {/* NET AMOUNT (₹) / WALLET DEBIT */}
                         {!hiddenColumns.has("net_amount") && (
-                          <TableCell sx={{ py: pyVal, borderBottom: "1px solid rgba(255,255,255,0.06)", whiteSpace: "nowrap" }}>
-                            <Typography sx={{ fontWeight: 800, fontSize: "13px", color: "#A20A3A" }}>
+                          <TableCell sx={{ py: pyVal, borderBottom: "1px solid #F1F5F9", whiteSpace: "nowrap" }}>
+                            <Typography sx={{ fontWeight: 800, fontSize: "13px", color: brandPrimary }}>
                               ₹{totalDebit.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                             </Typography>
                           </TableCell>
@@ -1999,8 +2015,8 @@ export const RetailerPayoutReport: React.FC = () => {
 
                         {/* BENE NAME */}
                         {!hiddenColumns.has("bene_name") && (
-                          <TableCell sx={{ py: pyVal, borderBottom: "1px solid rgba(255,255,255,0.06)", whiteSpace: "nowrap" }}>
-                            <Typography sx={{ fontWeight: 700, fontSize: "12.5px", color: "#292329" }}>
+                          <TableCell sx={{ py: pyVal, borderBottom: "1px solid #F1F5F9", whiteSpace: "nowrap" }}>
+                            <Typography sx={{ fontWeight: 700, fontSize: "12.5px", color: "#0F172A" }}>
                               {beneName}
                             </Typography>
                           </TableCell>
@@ -2008,11 +2024,11 @@ export const RetailerPayoutReport: React.FC = () => {
 
                         {/* ACCOUNT & BANK */}
                         {!hiddenColumns.has("account") && (
-                          <TableCell sx={{ py: pyVal, borderBottom: "1px solid rgba(255,255,255,0.06)", whiteSpace: "nowrap" }}>
-                            <Typography sx={{ fontWeight: 700, fontSize: "12px", color: "#292329", fontFamily: "monospace" }}>
+                          <TableCell sx={{ py: pyVal, borderBottom: "1px solid #F1F5F9", whiteSpace: "nowrap" }}>
+                            <Typography sx={{ fontWeight: 700, fontSize: "12px", color: "#0F172A", fontFamily: "monospace" }}>
                               {accNo}
                             </Typography>
-                            <Typography variant="caption" sx={{ color: "rgba(255, 255, 255, 0.6)", fontSize: "11px", display: "block" }}>
+                            <Typography variant="caption" sx={{ color: "#64748B", fontSize: "11px", display: "block" }}>
                               {bankName}
                             </Typography>
                           </TableCell>
@@ -2020,8 +2036,8 @@ export const RetailerPayoutReport: React.FC = () => {
 
                         {/* UTR */}
                         {!hiddenColumns.has("utr") && (
-                          <TableCell sx={{ py: pyVal, borderBottom: "1px solid rgba(255,255,255,0.06)", whiteSpace: "nowrap" }}>
-                            <Typography sx={{ fontWeight: 700, fontSize: "12px", color: utr !== "--" ? "#60A5FA" : "rgba(255, 255, 255, 0.4)", fontFamily: "monospace" }}>
+                          <TableCell sx={{ py: pyVal, borderBottom: "1px solid #F1F5F9", whiteSpace: "nowrap" }}>
+                            <Typography sx={{ fontWeight: 700, fontSize: "12px", color: utr !== "--" ? "#0369A1" : "#94A3B8", fontFamily: "monospace" }}>
                               {utr}
                             </Typography>
                           </TableCell>
@@ -2029,7 +2045,7 @@ export const RetailerPayoutReport: React.FC = () => {
 
                         {/* STATUS */}
                         {!hiddenColumns.has("status") && (
-                          <TableCell sx={{ py: pyVal, borderBottom: "1px solid rgba(255,255,255,0.06)", whiteSpace: "nowrap" }}>
+                          <TableCell sx={{ py: pyVal, borderBottom: "1px solid #F1F5F9", whiteSpace: "nowrap" }}>
                             <Chip
                               label={status}
                               size="small"
@@ -2040,28 +2056,28 @@ export const RetailerPayoutReport: React.FC = () => {
                                 borderRadius: "6px",
                                 bgcolor:
                                   status === "SUCCESS"
-                                    ? "rgba(16, 185, 129, 0.15)"
+                                    ? "#DCFCE7"
                                     : status === "PENDING"
-                                    ? "rgba(245, 158, 11, 0.15)"
+                                    ? "#FEF3C7"
                                     : status === "REVERSED"
-                                    ? "rgba(168, 85, 247, 0.15)"
-                                    : "rgba(239, 68, 68, 0.15)",
+                                    ? "#F3E8FF"
+                                    : "#FEE2E2",
                                 color:
                                   status === "SUCCESS"
-                                    ? "#34D399"
+                                    ? "#15803D"
                                     : status === "PENDING"
-                                    ? "#FBBF24"
+                                    ? "#B45309"
                                     : status === "REVERSED"
-                                    ? "#C084FC"
-                                    : "#F87171",
+                                    ? "#7E22CE"
+                                    : "#B91C1C",
                                 border: `1px solid ${
                                   status === "SUCCESS"
-                                    ? "rgba(16, 185, 129, 0.35)"
+                                    ? "#86EFAC"
                                     : status === "PENDING"
-                                    ? "rgba(245, 158, 11, 0.35)"
+                                    ? "#FDE68A"
                                     : status === "REVERSED"
-                                    ? "rgba(168, 85, 247, 0.35)"
-                                    : "rgba(239, 68, 68, 0.35)"
+                                    ? "#D8B4FE"
+                                    : "#FCA5A5"
                                 }`,
                               }}
                             />
@@ -2070,8 +2086,8 @@ export const RetailerPayoutReport: React.FC = () => {
 
                         {/* RETAILER NAME */}
                         {!hiddenColumns.has("retailer") && (
-                          <TableCell sx={{ py: pyVal, borderBottom: "1px solid rgba(255,255,255,0.06)", whiteSpace: "nowrap" }}>
-                            <Typography sx={{ fontWeight: 700, fontSize: "12px", color: "rgba(255, 255, 255, 0.85)" }}>
+                          <TableCell sx={{ py: pyVal, borderBottom: "1px solid #F1F5F9", whiteSpace: "nowrap" }}>
+                            <Typography sx={{ fontWeight: 600, fontSize: "12px", color: "#334155" }}>
                               {retailerName}
                             </Typography>
                           </TableCell>
@@ -2079,18 +2095,18 @@ export const RetailerPayoutReport: React.FC = () => {
 
                         {/* DATE & TIME */}
                         {!hiddenColumns.has("date_time") && (
-                          <TableCell sx={{ py: pyVal, borderBottom: "1px solid rgba(255,255,255,0.06)", whiteSpace: "nowrap" }}>
-                            <Typography sx={{ fontSize: "12px", color: "#292329", fontWeight: 600 }}>
+                          <TableCell sx={{ py: pyVal, borderBottom: "1px solid #F1F5F9", whiteSpace: "nowrap" }}>
+                            <Typography sx={{ fontSize: "12px", color: "#0F172A", fontWeight: 600 }}>
                               {dt.date}
                             </Typography>
-                            <Typography variant="caption" sx={{ color: "rgba(255, 255, 255, 0.55)", fontSize: "11px", display: "block" }}>
+                            <Typography variant="caption" sx={{ color: "#64748B", fontSize: "11px", display: "block" }}>
                               {dt.time}
                             </Typography>
                           </TableCell>
                         )}
 
                         {/* ACTION */}
-                        <TableCell align="right" sx={{ py: pyVal, pr: 2, borderBottom: "1px solid rgba(255,255,255,0.06)", whiteSpace: "nowrap" }} onClick={(e) => e.stopPropagation()}>
+                        <TableCell align="right" sx={{ py: pyVal, pr: 2, borderBottom: "1px solid #F1F5F9", whiteSpace: "nowrap" }} onClick={(e) => e.stopPropagation()}>
                           <Stack direction="row" spacing={0.5} justifyContent="flex-end">
                             <Tooltip title="View Receipt &amp; Audit Timeline">
                               <IconButton
@@ -2100,10 +2116,10 @@ export const RetailerPayoutReport: React.FC = () => {
                                   width: 32,
                                   height: 32,
                                   borderRadius: "6px",
-                                  bgcolor: "rgba(59, 130, 246, 0.15)",
-                                  color: "#60A5FA",
-                                  border: "1px solid rgba(59, 130, 246, 0.35)",
-                                  "&:hover": { bgcolor: "rgba(59, 130, 246, 0.25)" },
+                                  bgcolor: `${brandPrimary}12`,
+                                  color: brandPrimary,
+                                  border: `1px solid ${brandPrimary}35`,
+                                  "&:hover": { bgcolor: `${brandPrimary}22` },
                                 }}
                               >
                                 <ReceiptIcon sx={{ fontSize: 16 }} />
@@ -2117,10 +2133,10 @@ export const RetailerPayoutReport: React.FC = () => {
                                   width: 32,
                                   height: 32,
                                   borderRadius: "6px",
-                                  bgcolor: "rgba(255, 255, 255, 0.05)",
-                                  color: "#292329",
-                                  border: "1px solid rgba(255, 255, 255, 0.12)",
-                                  "&:hover": { bgcolor: "rgba(255, 255, 255, 0.1)", color: "#A20A3A" },
+                                  bgcolor: "#F8FAFC",
+                                  color: "#334155",
+                                  border: "1px solid #CBD5E1",
+                                  "&:hover": { bgcolor: "#F1F5F9", color: brandPrimary, borderColor: brandPrimary },
                                 }}
                               >
                                 <PrintIcon sx={{ fontSize: 16 }} />
@@ -2149,14 +2165,14 @@ export const RetailerPayoutReport: React.FC = () => {
             }}
             rowsPerPageOptions={[10, 20, 50, 100]}
             sx={{
-              color: "rgba(255, 255, 255, 0.7)",
-              borderTop: "1px solid rgba(254, 240, 138, 0.2)",
-              bgcolor: "#FAF8F9",
-              "& .MuiSvgIcon-root": { color: "#A20A3A" },
+              color: "#475569",
+              borderTop: "1px solid #E2E8F0",
+              bgcolor: "#F8FAFC",
+              "& .MuiSvgIcon-root": { color: brandPrimary },
               "& .MuiTablePagination-select": {
                 bgcolor: "#FFFFFF",
-                color: "#292329",
-                border: "1px solid rgba(255, 255, 255, 0.15)",
+                color: "#0F172A",
+                border: "1px solid #CBD5E1",
                 borderRadius: "6px",
                 py: 0.3,
               },
@@ -2175,10 +2191,10 @@ export const RetailerPayoutReport: React.FC = () => {
                   p: 2,
                   borderRadius: "14px",
                   bgcolor: "#FFFFFF",
-                  border: "1px solid #E8E2E5",
+                  border: "1px solid #E2E8F0",
                 }}
               >
-                <Skeleton variant="rectangular" height={100} sx={{ bgcolor: "rgba(255,255,255,0.06)", borderRadius: "8px" }} />
+                <Skeleton variant="rectangular" height={100} sx={{ bgcolor: "#F1F5F9", borderRadius: "8px" }} />
               </Paper>
             ))}
           </Stack>
@@ -2190,15 +2206,14 @@ export const RetailerPayoutReport: React.FC = () => {
               textAlign: "center",
               borderRadius: "14px",
               bgcolor: "#FFFFFF",
-              backdropFilter: "blur(20px)",
-              border: "1px solid #E8E2E5",
+              border: "1px solid #E2E8F0",
             }}
           >
-            <SendIcon sx={{ fontSize: 40, color: "rgba(254, 240, 138, 0.35)", mb: 1 }} />
-            <Typography sx={{ fontWeight: 800, fontSize: "15px", color: "#292329" }}>
+            <SendIcon sx={{ fontSize: 40, color: "#CBD5E1", mb: 1 }} />
+            <Typography sx={{ fontWeight: 800, fontSize: "15px", color: "#0F172A" }}>
               No Payout Records Found
             </Typography>
-            <Typography variant="caption" sx={{ color: "rgba(255, 255, 255, 0.55)", display: "block", mt: 0.5 }}>
+            <Typography variant="caption" sx={{ color: "#64748B", display: "block", mt: 0.5 }}>
               Try adjusting your date range or filters
             </Typography>
           </Paper>
@@ -2228,13 +2243,12 @@ export const RetailerPayoutReport: React.FC = () => {
                     p: 2,
                     borderRadius: "14px",
                     bgcolor: "#FFFFFF",
-                    backdropFilter: "blur(20px)",
-                    border: "1px solid #E8E2E5",
-                    boxShadow: "0 4px 20px rgba(0, 0, 0, 0.35)",
+                    border: "1px solid #E2E8F0",
+                    boxShadow: "0 2px 8px rgba(0, 0, 0, 0.04)",
                     transition: "all 0.2s",
                     cursor: "pointer",
                     "&:hover": {
-                      borderColor: "rgba(254, 240, 138, 0.45)",
+                      borderColor: brandPrimary,
                       transform: "translateY(-1px)",
                     },
                   }}
@@ -2248,9 +2262,9 @@ export const RetailerPayoutReport: React.FC = () => {
                           height: "22px",
                           fontSize: "10.5px",
                           fontWeight: 800,
-                          bgcolor: "rgba(59, 130, 246, 0.15)",
-                          color: "#60A5FA",
-                          border: "1px solid rgba(59, 130, 246, 0.35)",
+                          bgcolor: `${brandPrimary}12`,
+                          color: brandPrimary,
+                          border: `1px solid ${brandPrimary}30`,
                         }}
                       />
                       <Chip
@@ -2262,41 +2276,41 @@ export const RetailerPayoutReport: React.FC = () => {
                           fontWeight: 800,
                           bgcolor:
                             status === "SUCCESS"
-                              ? "rgba(16, 185, 129, 0.15)"
+                              ? "#DCFCE7"
                               : status === "PENDING"
-                              ? "rgba(245, 158, 11, 0.15)"
+                              ? "#FEF3C7"
                               : status === "REVERSED"
-                              ? "rgba(168, 85, 247, 0.15)"
-                              : "rgba(239, 68, 68, 0.15)",
+                              ? "#F3E8FF"
+                              : "#FEE2E2",
                           color:
                             status === "SUCCESS"
-                              ? "#34D399"
+                              ? "#15803D"
                               : status === "PENDING"
-                              ? "#FBBF24"
+                              ? "#B45309"
                               : status === "REVERSED"
-                              ? "#C084FC"
-                              : "#F87171",
+                              ? "#7E22CE"
+                              : "#B91C1C",
                           border: `1px solid ${
                             status === "SUCCESS"
-                              ? "rgba(16, 185, 129, 0.35)"
+                              ? "#86EFAC"
                               : status === "PENDING"
-                              ? "rgba(245, 158, 11, 0.35)"
+                              ? "#FDE68A"
                               : status === "REVERSED"
-                              ? "rgba(168, 85, 247, 0.35)"
-                              : "rgba(239, 68, 68, 0.35)"
+                              ? "#D8B4FE"
+                              : "#FCA5A5"
                           }`,
                         }}
                       />
                     </Stack>
 
-                    <Typography sx={{ fontSize: "16px", fontWeight: 900, color: "#292329" }}>
+                    <Typography sx={{ fontSize: "16px", fontWeight: 900, color: "#0F172A" }}>
                       ₹{amt.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                     </Typography>
                   </Stack>
 
-                  <Box sx={{ bgcolor: "rgba(8, 11, 17, 0.65)", p: 1.2, borderRadius: "8px", mb: 1.2, border: "1px solid rgba(255,255,255,0.06)" }}>
+                  <Box sx={{ bgcolor: "#F8FAFC", p: 1.2, borderRadius: "8px", mb: 1.2, border: "1px solid #E2E8F0" }}>
                     <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 0.4 }}>
-                      <Typography variant="caption" sx={{ color: "rgba(255,255,255,0.5)", fontSize: "10.5px", fontWeight: 700 }}>
+                      <Typography variant="caption" sx={{ color: "#64748B", fontSize: "10.5px", fontWeight: 700 }}>
                         TXN ID
                       </Typography>
                       <Stack direction="row" alignItems="center" spacing={0.5}>
@@ -2305,7 +2319,7 @@ export const RetailerPayoutReport: React.FC = () => {
                             fontSize: "12px",
                             fontWeight: 700,
                             fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
-                            color: "#A20A3A",
+                            color: brandPrimary,
                           }}
                         >
                           {txnId}
@@ -2316,7 +2330,7 @@ export const RetailerPayoutReport: React.FC = () => {
                             e.stopPropagation();
                             copyToClipboard(txnId, "TXN ID");
                           }}
-                          sx={{ p: 0.2, color: "rgba(254, 240, 138, 0.6)" }}
+                          sx={{ p: 0.2, color: "#64748B" }}
                         >
                           <ContentCopyIcon sx={{ fontSize: 13 }} />
                         </IconButton>
@@ -2325,7 +2339,7 @@ export const RetailerPayoutReport: React.FC = () => {
 
                     {utr !== "--" && (
                       <Stack direction="row" alignItems="center" justifyContent="space-between">
-                        <Typography variant="caption" sx={{ color: "rgba(255,255,255,0.5)", fontSize: "10.5px", fontWeight: 700 }}>
+                        <Typography variant="caption" sx={{ color: "#64748B", fontSize: "10.5px", fontWeight: 700 }}>
                           UTR / REF
                         </Typography>
                         <Stack direction="row" alignItems="center" spacing={0.5}>
@@ -2333,7 +2347,7 @@ export const RetailerPayoutReport: React.FC = () => {
                             sx={{
                               fontSize: "11px",
                               fontWeight: 600,
-                              color: "#625B60",
+                              color: "#0369A1",
                               maxWidth: "200px",
                               overflow: "hidden",
                               textOverflow: "ellipsis",
@@ -2348,7 +2362,7 @@ export const RetailerPayoutReport: React.FC = () => {
                               e.stopPropagation();
                               copyToClipboard(utr, "UTR");
                             }}
-                            sx={{ p: 0.2, color: "rgba(255,255,255,0.4)" }}
+                            sx={{ p: 0.2, color: "#64748B" }}
                           >
                             <ContentCopyIcon sx={{ fontSize: 13 }} />
                           </IconButton>
@@ -2359,10 +2373,10 @@ export const RetailerPayoutReport: React.FC = () => {
 
                   <Stack direction="row" alignItems="center" justifyContent="space-between">
                     <Box>
-                      <Typography sx={{ fontSize: "12px", fontWeight: 700, color: "#292329" }}>
+                      <Typography sx={{ fontSize: "12.5px", fontWeight: 700, color: "#0F172A" }}>
                         {beneName}
                       </Typography>
-                      <Typography variant="caption" sx={{ color: "rgba(255,255,255,0.6)", fontSize: "11px" }}>
+                      <Typography variant="caption" sx={{ color: "#64748B", fontSize: "11px" }}>
                         {dt.date} · {dt.time}
                       </Typography>
                     </Box>
@@ -2372,10 +2386,10 @@ export const RetailerPayoutReport: React.FC = () => {
                       onClick={(e) => toggleExpandCard(txnId, e)}
                       endIcon={isExpanded ? <ExpandLessIcon sx={{ fontSize: 16 }} /> : <ExpandMoreIcon sx={{ fontSize: 16 }} />}
                       sx={{
-                        fontSize: "11px",
+                        fontSize: "11.5px",
                         fontWeight: 700,
                         textTransform: "none",
-                        color: "#60A5FA",
+                        color: brandPrimary,
                         p: 0,
                         minWidth: "auto",
                       }}
@@ -2385,29 +2399,29 @@ export const RetailerPayoutReport: React.FC = () => {
                   </Stack>
 
                   <Collapse in={isExpanded} timeout="auto" unmountOnExit>
-                    <Divider sx={{ my: 1.2, borderColor: "#E8E2E5" }} />
+                    <Divider sx={{ my: 1.2, borderColor: "#E2E8F0" }} />
                     <Box sx={{ display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: 1, fontSize: "11px" }}>
                       <Box>
-                        <Typography variant="caption" sx={{ color: "rgba(255,255,255,0.5)", fontSize: "10px" }}>Account Number</Typography>
-                        <Typography sx={{ fontWeight: 700, color: "#292329", fontSize: "12px" }}>
+                        <Typography variant="caption" sx={{ color: "#64748B", fontSize: "10px" }}>Account Number</Typography>
+                        <Typography sx={{ fontWeight: 700, color: "#0F172A", fontSize: "12px" }}>
                           {accNo}
                         </Typography>
                       </Box>
                       <Box>
-                        <Typography variant="caption" sx={{ color: "rgba(255,255,255,0.5)", fontSize: "10px" }}>Total Wallet Debit</Typography>
-                        <Typography sx={{ fontWeight: 800, color: "#A20A3A", fontSize: "12px" }}>
+                        <Typography variant="caption" sx={{ color: "#64748B", fontSize: "10px" }}>Total Wallet Debit</Typography>
+                        <Typography sx={{ fontWeight: 800, color: brandPrimary, fontSize: "12px" }}>
                           ₹{totalDebit.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                         </Typography>
                       </Box>
                       <Box>
-                        <Typography variant="caption" sx={{ color: "rgba(255,255,255,0.5)", fontSize: "10px" }}>Bank Name</Typography>
-                        <Typography sx={{ fontWeight: 600, color: "rgba(255,255,255,0.85)", fontSize: "11.5px" }}>
+                        <Typography variant="caption" sx={{ color: "#64748B", fontSize: "10px" }}>Bank Name</Typography>
+                        <Typography sx={{ fontWeight: 600, color: "#334155", fontSize: "11.5px" }}>
                           {bankName || "--"}
                         </Typography>
                       </Box>
                       <Box>
-                        <Typography variant="caption" sx={{ color: "rgba(255,255,255,0.5)", fontSize: "10px" }}>Charges &amp; GST</Typography>
-                        <Typography sx={{ fontWeight: 600, color: "rgba(255,255,255,0.85)", fontSize: "11.5px" }}>
+                        <Typography variant="caption" sx={{ color: "#64748B", fontSize: "10px" }}>Charges &amp; GST</Typography>
+                        <Typography sx={{ fontWeight: 600, color: "#334155", fontSize: "11.5px" }}>
                           ₹{(fee + gst).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                         </Typography>
                       </Box>
@@ -2422,7 +2436,7 @@ export const RetailerPayoutReport: React.FC = () => {
         {/* Mobile Pagination */}
         {totalRecords > 0 && (
           <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", mt: 2.5, px: 1 }}>
-            <Typography variant="caption" sx={{ color: "rgba(255,255,255,0.6)", fontSize: "12px", fontWeight: 600 }}>
+            <Typography variant="caption" sx={{ color: "#475569", fontSize: "12px", fontWeight: 600 }}>
               Showing {items.length} of {totalRecords}
             </Typography>
             <Stack direction="row" spacing={1}>
@@ -2434,10 +2448,10 @@ export const RetailerPayoutReport: React.FC = () => {
                   textTransform: "none",
                   fontSize: "12px",
                   fontWeight: 700,
-                  bgcolor: "rgba(255,255,255,0.05)",
-                  color: "#292329",
+                  bgcolor: "#FFFFFF",
+                  color: "#0F172A",
                   borderRadius: "8px",
-                  border: "1px solid rgba(255,255,255,0.1)",
+                  border: "1px solid #CBD5E1",
                 }}
               >
                 Previous
@@ -2450,9 +2464,10 @@ export const RetailerPayoutReport: React.FC = () => {
                   textTransform: "none",
                   fontSize: "12px",
                   fontWeight: 700,
-                  background: "linear-gradient(135deg, #FEF08A 0%, #FBBF24 50%, #F59E0B 100%)",
+                  bgcolor: brandPrimary,
                   color: "#FFFFFF",
                   borderRadius: "8px",
+                  "&:hover": { bgcolor: brandPrimary, filter: "brightness(0.9)" },
                 }}
               >
                 Next
@@ -2477,9 +2492,9 @@ export const RetailerPayoutReport: React.FC = () => {
             width: { xs: "100%", sm: 540, md: 580 },
             maxWidth: "100vw",
             bgcolor: "#FFFFFF",
-            color: "#292329",
-            borderLeft: { sm: "1px solid rgba(254, 240, 138, 0.25)" },
-            boxShadow: "-8px 0 36px rgba(41, 35, 41, 0.06)",
+            color: "#0F172A",
+            borderLeft: { sm: "1px solid #E2E8F0" },
+            boxShadow: "-8px 0 36px rgba(15, 23, 42, 0.14)",
             p: 0,
             display: "flex",
             flexDirection: "column",
@@ -2491,8 +2506,8 @@ export const RetailerPayoutReport: React.FC = () => {
           backdrop: {
             sx: {
               zIndex: 1400,
-              bgcolor: "#FFFFFF",
-              backdropFilter: "blur(6px)",
+              bgcolor: "rgba(15, 23, 42, 0.45)",
+              backdropFilter: "blur(4px)",
             },
           },
         }}
@@ -2517,47 +2532,46 @@ export const RetailerPayoutReport: React.FC = () => {
           const beneId = (selectedTxn as any).beneficiary_id || (selectedTxn as any).bene_id || "--";
           const failureMsg = selectedTxn.remarks || selectedTxn.narration || selectedTxn.comments || (selectedTxn as any).failure_reason || (selectedTxn as any).message || "";
 
-          // Status colors for dark theme
           const statusColor =
             status === "SUCCESS"
-              ? "#34D399"
+              ? "#15803D"
               : status === "PENDING"
-              ? "#FBBF24"
+              ? "#B45309"
               : status === "REVERSED"
-              ? "#C084FC"
-              : "#F87171";
+              ? "#7E22CE"
+              : "#B91C1C";
 
           const statusBg =
             status === "SUCCESS"
-              ? "rgba(16, 185, 129, 0.15)"
+              ? "#DCFCE7"
               : status === "PENDING"
-              ? "rgba(245, 158, 11, 0.15)"
+              ? "#FEF3C7"
               : status === "REVERSED"
-              ? "rgba(168, 85, 247, 0.15)"
-              : "rgba(239, 68, 68, 0.15)";
+              ? "#F3E8FF"
+              : "#FEE2E2";
 
           const statusBorder =
             status === "SUCCESS"
-              ? "rgba(16, 185, 129, 0.35)"
+              ? "#86EFAC"
               : status === "PENDING"
-              ? "rgba(245, 158, 11, 0.35)"
+              ? "#FDE68A"
               : status === "REVERSED"
-              ? "rgba(168, 85, 247, 0.35)"
-              : "rgba(239, 68, 68, 0.35)";
+              ? "#D8B4FE"
+              : "#FCA5A5";
 
           return (
-            <Box sx={{ display: "flex", flexDirection: "column", height: "100%", width: "100%", position: "relative", bgcolor: "#FFFFFF" }}>
-              {/* ── 1. FIXED DEEP NAVY HEADER ── */}
+            <Box sx={{ display: "flex", flexDirection: "column", height: "100%", width: "100%", position: "relative", bgcolor: "#F8FAFC" }}>
+              {/* ── 1. FIXED COMPANY-BRANDED HEADER ── */}
               <Box
                 sx={{
                   position: "sticky",
                   top: 0,
                   zIndex: 20,
                   p: { xs: 2, sm: 2.5 },
-                  bgcolor: "#FFFFFF",
+                  bgcolor: brandPrimary,
                   color: "#FFFFFF",
-                  borderBottom: "1px solid rgba(254, 240, 138, 0.2)",
-                  boxShadow: "0 2px 10px rgba(0, 0, 0, 0.4)",
+                  borderBottom: "1px solid rgba(255, 255, 255, 0.16)",
+                  boxShadow: "0 2px 10px rgba(15, 23, 42, 0.14)",
                 }}
               >
                 <Box sx={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 2 }}>
@@ -2576,15 +2590,15 @@ export const RetailerPayoutReport: React.FC = () => {
                         objectFit: "contain",
                         bgcolor: "#FFFFFF",
                         p: 0.5,
-                        boxShadow: "0 2px 8px rgba(0,0,0,0.3)",
+                        boxShadow: "0 2px 8px rgba(0,0,0,0.18)",
                       }}
                     />
                     <Box>
                       <Typography sx={{ fontWeight: 800, fontSize: "16.5px", color: "#FFFFFF", lineHeight: 1.2 }}>
                         Payout Transaction Details
                       </Typography>
-                      <Typography sx={{ fontSize: "12.5px", color: "rgba(255, 255, 255, 0.65)", mt: 0.4 }}>
-                        Retailer: <strong style={{ color: "#FDE68A" }}>{outlet?.name || outlet?.ownerName || selectedTxn.retailer || `${branding.display_name || "Portal"} Merchant`}</strong>
+                      <Typography sx={{ fontSize: "12.5px", color: "rgba(255, 255, 255, 0.85)", mt: 0.4 }}>
+                        Retailer: <strong style={{ color: "#FFFFFF" }}>{outlet?.name || outlet?.ownerName || selectedTxn.retailer || `${branding.display_name || "Portal"} Merchant`}</strong>
                         {outlet?.code ? ` · ID: ${outlet.code}` : ""}
                       </Typography>
                     </Box>
@@ -2620,11 +2634,11 @@ export const RetailerPayoutReport: React.FC = () => {
                         width: 34,
                         height: 34,
                         borderRadius: "8px",
-                        bgcolor: "rgba(255, 255, 255, 0.08)",
+                        bgcolor: "rgba(255, 255, 255, 0.16)",
                         color: "#FFFFFF",
                         "&:hover": {
-                          bgcolor: "rgba(239, 68, 68, 0.25)",
-                          color: "#FCA5A5",
+                          bgcolor: "rgba(255, 255, 255, 0.28)",
+                          color: "#FFFFFF",
                         },
                       }}
                     >
@@ -2641,11 +2655,11 @@ export const RetailerPayoutReport: React.FC = () => {
                   overflowY: "auto",
                   p: { xs: 2, sm: 3 },
                   pb: "160px",
-                  bgcolor: "#FFFFFF",
+                  bgcolor: "#F8FAFC",
                   "&::-webkit-scrollbar": { width: "6px" },
-                  "&::-webkit-scrollbar-track": { background: "#FFFFFF" },
-                  "&::-webkit-scrollbar-thumb": { background: "#334155", borderRadius: "4px" },
-                  "&::-webkit-scrollbar-thumb:hover": { background: "#475569" },
+                  "&::-webkit-scrollbar-track": { background: "#F1F5F9" },
+                  "&::-webkit-scrollbar-thumb": { background: "#CBD5E1", borderRadius: "4px" },
+                  "&::-webkit-scrollbar-thumb:hover": { background: "#94A3B8" },
                 }}
               >
                 {/* 2A. TRANSACTION HERO AREA */}
@@ -2653,9 +2667,9 @@ export const RetailerPayoutReport: React.FC = () => {
                   sx={{
                     bgcolor: "#FFFFFF",
                     borderRadius: "14px",
-                    border: "1px solid #E8E2E5",
+                    border: "1px solid #E2E8F0",
                     p: { xs: 2.2, sm: 2.8 },
-                    boxShadow: "0 4px 20px rgba(0, 0, 0, 0.35)",
+                    boxShadow: "0 2px 10px rgba(15, 23, 42, 0.04)",
                     mb: 3,
                     textAlign: "center",
                   }}
@@ -2664,7 +2678,7 @@ export const RetailerPayoutReport: React.FC = () => {
                     sx={{
                       fontSize: "12px",
                       fontWeight: 800,
-                      color: "rgba(255, 255, 255, 0.6)",
+                      color: "#64748B",
                       textTransform: "uppercase",
                       letterSpacing: "1px",
                       mb: 0.6,
@@ -2677,7 +2691,7 @@ export const RetailerPayoutReport: React.FC = () => {
                     sx={{
                       fontSize: { xs: "34px", sm: "40px" },
                       fontWeight: 900,
-                      color: "#292329",
+                      color: "#0F172A",
                       lineHeight: 1.1,
                       mb: 0.8,
                     }}
@@ -2689,9 +2703,9 @@ export const RetailerPayoutReport: React.FC = () => {
                     label={`${mode} · Instant Transfer`}
                     size="small"
                     sx={{
-                      bgcolor: "rgba(59, 130, 246, 0.15)",
-                      color: "#60A5FA",
-                      border: "1px solid rgba(59, 130, 246, 0.35)",
+                      bgcolor: `${brandPrimary}12`,
+                      color: brandPrimary,
+                      border: `1px solid ${brandPrimary}30`,
                       fontWeight: 800,
                       fontSize: "12px",
                       height: "26px",
@@ -2699,33 +2713,33 @@ export const RetailerPayoutReport: React.FC = () => {
                     }}
                   />
 
-                  <Divider sx={{ mb: 2, borderColor: "#E8E2E5" }} />
+                  <Divider sx={{ mb: 2, borderColor: "#E2E8F0" }} />
 
                   {/* Horizontal Accounting Summary */}
                   <Box sx={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 1.5, textAlign: "center" }}>
-                    <Box sx={{ p: 1.2, borderRadius: "10px", bgcolor: "rgba(8, 11, 17, 0.65)", border: "1px solid #E8E2E5" }}>
-                      <Typography sx={{ fontSize: "11px", fontWeight: 700, color: "rgba(255, 255, 255, 0.5)", textTransform: "uppercase" }}>
+                    <Box sx={{ p: 1.2, borderRadius: "10px", bgcolor: "#F8FAFC", border: "1px solid #E2E8F0" }}>
+                      <Typography sx={{ fontSize: "11px", fontWeight: 700, color: "#64748B", textTransform: "uppercase" }}>
                         SERVICE CHARGE
                       </Typography>
-                      <Typography sx={{ fontSize: "14.5px", fontWeight: 800, color: "#292329", mt: 0.4 }}>
+                      <Typography sx={{ fontSize: "14.5px", fontWeight: 800, color: "#0F172A", mt: 0.4 }}>
                         ₹{fee.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                       </Typography>
                     </Box>
 
-                    <Box sx={{ p: 1.2, borderRadius: "10px", bgcolor: "rgba(8, 11, 17, 0.65)", border: "1px solid #E8E2E5" }}>
-                      <Typography sx={{ fontSize: "11px", fontWeight: 700, color: "rgba(255, 255, 255, 0.5)", textTransform: "uppercase" }}>
+                    <Box sx={{ p: 1.2, borderRadius: "10px", bgcolor: "#F8FAFC", border: "1px solid #E2E8F0" }}>
+                      <Typography sx={{ fontSize: "11px", fontWeight: 700, color: "#64748B", textTransform: "uppercase" }}>
                         GST
                       </Typography>
-                      <Typography sx={{ fontSize: "14.5px", fontWeight: 800, color: "#292329", mt: 0.4 }}>
+                      <Typography sx={{ fontSize: "14.5px", fontWeight: 800, color: "#0F172A", mt: 0.4 }}>
                         ₹{gst.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                       </Typography>
                     </Box>
 
-                    <Box sx={{ p: 1.2, borderRadius: "10px", bgcolor: "rgba(245, 158, 11, 0.12)", border: "1px solid rgba(254, 240, 138, 0.3)" }}>
-                      <Typography sx={{ fontSize: "11px", fontWeight: 800, color: "#FDE68A", textTransform: "uppercase" }}>
+                    <Box sx={{ p: 1.2, borderRadius: "10px", bgcolor: `${brandPrimary}0D`, border: `1px solid ${brandPrimary}30` }}>
+                      <Typography sx={{ fontSize: "11px", fontWeight: 800, color: "#475569", textTransform: "uppercase" }}>
                         TOTAL WALLET DEBIT
                       </Typography>
-                      <Typography sx={{ fontSize: "15px", fontWeight: 900, color: "#A20A3A", mt: 0.4 }}>
+                      <Typography sx={{ fontSize: "15px", fontWeight: 900, color: brandPrimary, mt: 0.4 }}>
                         ₹{totalDebit.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                       </Typography>
                     </Box>
@@ -2734,33 +2748,33 @@ export const RetailerPayoutReport: React.FC = () => {
 
                 {/* 2B. TRANSACTION INFORMATION TABLE */}
                 <Box sx={{ mb: 3 }}>
-                  <Typography sx={{ fontSize: "14px", fontWeight: 800, color: "#A20A3A", mb: 1.2, textTransform: "uppercase", letterSpacing: "0.5px" }}>
+                  <Typography sx={{ fontSize: "13px", fontWeight: 800, color: brandPrimary, mb: 1.2, textTransform: "uppercase", letterSpacing: "0.5px" }}>
                     TRANSACTION INFORMATION
                   </Typography>
 
-                  <Box sx={{ bgcolor: "#FFFFFF", borderRadius: "12px", border: "1px solid #E8E2E5", overflow: "hidden" }}>
+                  <Box sx={{ bgcolor: "#FFFFFF", borderRadius: "12px", border: "1px solid #E2E8F0", overflow: "hidden" }}>
                     {/* Transaction ID */}
-                    <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid rgba(255, 255, 255, 0.06)" }}>
-                      <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "rgba(255, 255, 255, 0.6)" }}>Transaction ID</Typography>
+                    <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid #F1F5F9" }}>
+                      <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "#64748B" }}>Transaction ID</Typography>
                       <Stack direction="row" alignItems="center" spacing={0.8}>
-                        <Typography sx={{ fontSize: "13.5px", fontWeight: 700, color: "#A20A3A", fontFamily: "ui-monospace, monospace" }}>
+                        <Typography sx={{ fontSize: "13.5px", fontWeight: 700, color: brandPrimary, fontFamily: "ui-monospace, monospace" }}>
                           {txnId}
                         </Typography>
-                        <IconButton size="small" onClick={() => copyToClipboard(txnId, "Transaction ID")} sx={{ color: "rgba(254, 240, 138, 0.6)", p: 0.3 }}>
+                        <IconButton size="small" onClick={() => copyToClipboard(txnId, "Transaction ID")} sx={{ color: "#64748B", p: 0.3, "&:hover": { color: brandPrimary } }}>
                           <ContentCopyIcon sx={{ fontSize: 14 }} />
                         </IconButton>
                       </Stack>
                     </Box>
 
                     {/* Bank UTR Number */}
-                    <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid rgba(255, 255, 255, 0.06)" }}>
-                      <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "rgba(255, 255, 255, 0.6)" }}>Bank UTR Number</Typography>
+                    <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid #F1F5F9" }}>
+                      <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "#64748B" }}>Bank UTR Number</Typography>
                       <Stack direction="row" alignItems="center" spacing={0.8}>
-                        <Typography sx={{ fontSize: "13.5px", fontWeight: 700, color: utr !== "--" ? "#60A5FA" : "rgba(255, 255, 255, 0.4)", fontFamily: "ui-monospace, monospace" }}>
+                        <Typography sx={{ fontSize: "13.5px", fontWeight: 700, color: utr !== "--" ? "#0369A1" : "#94A3B8", fontFamily: "ui-monospace, monospace" }}>
                           {utr}
                         </Typography>
                         {utr !== "--" && (
-                          <IconButton size="small" onClick={() => copyToClipboard(utr, "Bank UTR")} sx={{ color: "#60A5FA", p: 0.3 }}>
+                          <IconButton size="small" onClick={() => copyToClipboard(utr, "Bank UTR")} sx={{ color: "#0369A1", p: 0.3 }}>
                             <ContentCopyIcon sx={{ fontSize: 14 }} />
                           </IconButton>
                         )}
@@ -2768,32 +2782,32 @@ export const RetailerPayoutReport: React.FC = () => {
                     </Box>
 
                     {/* Date & Time */}
-                    <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid rgba(255, 255, 255, 0.06)" }}>
-                      <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "rgba(255, 255, 255, 0.6)" }}>Transaction Date &amp; Time</Typography>
-                      <Typography sx={{ fontSize: "13.5px", fontWeight: 700, color: "#292329" }}>
+                    <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid #F1F5F9" }}>
+                      <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "#64748B" }}>Transaction Date &amp; Time</Typography>
+                      <Typography sx={{ fontSize: "13.5px", fontWeight: 700, color: "#0F172A" }}>
                         {dt.date} · {dt.time}
                       </Typography>
                     </Box>
 
                     {/* Payout Amount */}
-                    <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid rgba(255, 255, 255, 0.06)" }}>
-                      <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "rgba(255, 255, 255, 0.6)" }}>Payout Amount</Typography>
-                      <Typography sx={{ fontSize: "14.5px", fontWeight: 800, color: "#292329" }}>
+                    <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid #F1F5F9" }}>
+                      <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "#64748B" }}>Payout Amount</Typography>
+                      <Typography sx={{ fontSize: "14.5px", fontWeight: 800, color: "#0F172A" }}>
                         ₹{amt.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                       </Typography>
                     </Box>
 
                     {/* Payment Mode */}
-                    <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid rgba(255, 255, 255, 0.06)" }}>
-                      <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "rgba(255, 255, 255, 0.6)" }}>Payment Mode</Typography>
-                      <Typography sx={{ fontSize: "13.5px", fontWeight: 700, color: "#60A5FA" }}>
+                    <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid #F1F5F9" }}>
+                      <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "#64748B" }}>Payment Mode</Typography>
+                      <Typography sx={{ fontSize: "13.5px", fontWeight: 700, color: brandPrimary }}>
                         {mode} (Instant Bank Transfer)
                       </Typography>
                     </Box>
 
                     {/* Transaction Status */}
-                    <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between", ...(refNumber !== "--" ? { borderBottom: "1px solid rgba(255, 255, 255, 0.06)" } : {}) }}>
-                      <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "rgba(255, 255, 255, 0.6)" }}>Transaction Status</Typography>
+                    <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between", ...(refNumber !== "--" ? { borderBottom: "1px solid #F1F5F9" } : {}) }}>
+                      <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "#64748B" }}>Transaction Status</Typography>
                       <Box
                         sx={{
                           display: "inline-flex",
@@ -2817,8 +2831,8 @@ export const RetailerPayoutReport: React.FC = () => {
                     {/* Reference Number if present */}
                     {refNumber !== "--" && (
                       <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                        <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "rgba(255, 255, 255, 0.6)" }}>Reference Number</Typography>
-                        <Typography sx={{ fontSize: "13.5px", fontWeight: 700, color: "#292329", fontFamily: "ui-monospace, monospace" }}>
+                        <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "#64748B" }}>Reference Number</Typography>
+                        <Typography sx={{ fontSize: "13.5px", fontWeight: 700, color: "#0F172A", fontFamily: "ui-monospace, monospace" }}>
                           {refNumber}
                         </Typography>
                       </Box>
@@ -2828,28 +2842,28 @@ export const RetailerPayoutReport: React.FC = () => {
 
                 {/* 2C. BENEFICIARY DETAILS */}
                 <Box sx={{ mb: 3 }}>
-                  <Typography sx={{ fontSize: "14px", fontWeight: 800, color: "#A20A3A", mb: 1.2, textTransform: "uppercase", letterSpacing: "0.5px" }}>
+                  <Typography sx={{ fontSize: "13px", fontWeight: 800, color: brandPrimary, mb: 1.2, textTransform: "uppercase", letterSpacing: "0.5px" }}>
                     BENEFICIARY DETAILS
                   </Typography>
 
-                  <Box sx={{ bgcolor: "#FFFFFF", borderRadius: "12px", border: "1px solid #E8E2E5", overflow: "hidden" }}>
+                  <Box sx={{ bgcolor: "#FFFFFF", borderRadius: "12px", border: "1px solid #E2E8F0", overflow: "hidden" }}>
                     {/* Beneficiary Name */}
-                    <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid rgba(255, 255, 255, 0.06)" }}>
-                      <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "rgba(255, 255, 255, 0.6)" }}>Beneficiary Name</Typography>
-                      <Typography sx={{ fontSize: "14px", fontWeight: 800, color: "#292329" }}>
+                    <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid #F1F5F9" }}>
+                      <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "#64748B" }}>Beneficiary Name</Typography>
+                      <Typography sx={{ fontSize: "14px", fontWeight: 800, color: "#0F172A" }}>
                         {beneName}
                       </Typography>
                     </Box>
 
                     {/* Account Number */}
-                    <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid rgba(255, 255, 255, 0.06)" }}>
-                      <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "rgba(255, 255, 255, 0.6)" }}>Account Number</Typography>
+                    <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid #F1F5F9" }}>
+                      <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "#64748B" }}>Account Number</Typography>
                       <Stack direction="row" alignItems="center" spacing={0.8}>
-                        <Typography sx={{ fontSize: "13.5px", fontWeight: 700, color: "#292329", fontFamily: "ui-monospace, monospace" }}>
+                        <Typography sx={{ fontSize: "13.5px", fontWeight: 700, color: "#0F172A", fontFamily: "ui-monospace, monospace" }}>
                           {accNo}
                         </Typography>
                         {accNo !== "--" && (
-                          <IconButton size="small" onClick={() => copyToClipboard(accNo, "Account Number")} sx={{ color: "rgba(254, 240, 138, 0.6)", p: 0.3 }}>
+                          <IconButton size="small" onClick={() => copyToClipboard(accNo, "Account Number")} sx={{ color: "#64748B", p: 0.3, "&:hover": { color: brandPrimary } }}>
                             <ContentCopyIcon sx={{ fontSize: 14 }} />
                           </IconButton>
                         )}
@@ -2857,14 +2871,14 @@ export const RetailerPayoutReport: React.FC = () => {
                     </Box>
 
                     {/* IFSC Code */}
-                    <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid rgba(255, 255, 255, 0.06)" }}>
-                      <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "rgba(255, 255, 255, 0.6)" }}>IFSC Code</Typography>
+                    <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid #F1F5F9" }}>
+                      <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "#64748B" }}>IFSC Code</Typography>
                       <Stack direction="row" alignItems="center" spacing={0.8}>
-                        <Typography sx={{ fontSize: "13.5px", fontWeight: 700, color: "#60A5FA", fontFamily: "ui-monospace, monospace" }}>
+                        <Typography sx={{ fontSize: "13.5px", fontWeight: 700, color: "#0369A1", fontFamily: "ui-monospace, monospace" }}>
                           {ifsc}
                         </Typography>
                         {ifsc !== "--" && (
-                          <IconButton size="small" onClick={() => copyToClipboard(ifsc, "IFSC")} sx={{ color: "#60A5FA", p: 0.3 }}>
+                          <IconButton size="small" onClick={() => copyToClipboard(ifsc, "IFSC")} sx={{ color: "#0369A1", p: 0.3 }}>
                             <ContentCopyIcon sx={{ fontSize: 14 }} />
                           </IconButton>
                         )}
@@ -2872,18 +2886,18 @@ export const RetailerPayoutReport: React.FC = () => {
                     </Box>
 
                     {/* Bank Name */}
-                    <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between", ...(beneMobile !== "--" || beneId !== "--" ? { borderBottom: "1px solid rgba(255, 255, 255, 0.06)" } : {}) }}>
-                      <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "rgba(255, 255, 255, 0.6)" }}>Bank Name</Typography>
-                      <Typography sx={{ fontSize: "13.5px", fontWeight: 700, color: "#292329" }}>
+                    <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between", ...(beneMobile !== "--" || beneId !== "--" ? { borderBottom: "1px solid #F1F5F9" } : {}) }}>
+                      <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "#64748B" }}>Bank Name</Typography>
+                      <Typography sx={{ fontSize: "13.5px", fontWeight: 700, color: "#0F172A" }}>
                         {bankName}
                       </Typography>
                     </Box>
 
                     {/* Beneficiary Mobile if present */}
                     {beneMobile !== "--" && (
-                      <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between", ...(beneId !== "--" ? { borderBottom: "1px solid rgba(255, 255, 255, 0.06)" } : {}) }}>
-                        <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "rgba(255, 255, 255, 0.6)" }}>Beneficiary Mobile</Typography>
-                        <Typography sx={{ fontSize: "13.5px", fontWeight: 700, color: "#292329" }}>
+                      <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between", ...(beneId !== "--" ? { borderBottom: "1px solid #F1F5F9" } : {}) }}>
+                        <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "#64748B" }}>Beneficiary Mobile</Typography>
+                        <Typography sx={{ fontSize: "13.5px", fontWeight: 700, color: "#0F172A" }}>
                           {beneMobile}
                         </Typography>
                       </Box>
@@ -2892,8 +2906,8 @@ export const RetailerPayoutReport: React.FC = () => {
                     {/* Beneficiary ID if present */}
                     {beneId !== "--" && (
                       <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                        <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "rgba(255, 255, 255, 0.6)" }}>Beneficiary ID</Typography>
-                        <Typography sx={{ fontSize: "13.5px", fontWeight: 700, color: "#292329", fontFamily: "ui-monospace, monospace" }}>
+                        <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "#64748B" }}>Beneficiary ID</Typography>
+                        <Typography sx={{ fontSize: "13.5px", fontWeight: 700, color: "#0F172A", fontFamily: "ui-monospace, monospace" }}>
                           {beneId}
                         </Typography>
                       </Box>
@@ -2903,49 +2917,49 @@ export const RetailerPayoutReport: React.FC = () => {
 
                 {/* 2D. WALLET ACCOUNTING */}
                 <Box sx={{ mb: 3 }}>
-                  <Typography sx={{ fontSize: "14px", fontWeight: 800, color: "#A20A3A", mb: 1.2, textTransform: "uppercase", letterSpacing: "0.5px" }}>
+                  <Typography sx={{ fontSize: "13px", fontWeight: 800, color: brandPrimary, mb: 1.2, textTransform: "uppercase", letterSpacing: "0.5px" }}>
                     WALLET ACCOUNTING
                   </Typography>
 
-                  <Box sx={{ bgcolor: "#FFFFFF", borderRadius: "12px", border: "1px solid #E8E2E5", overflow: "hidden" }}>
-                    <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid rgba(255, 255, 255, 0.06)" }}>
-                      <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "rgba(255, 255, 255, 0.6)" }}>Payout Amount</Typography>
-                      <Typography sx={{ fontSize: "14px", fontWeight: 700, color: "#292329" }}>
+                  <Box sx={{ bgcolor: "#FFFFFF", borderRadius: "12px", border: "1px solid #E2E8F0", overflow: "hidden" }}>
+                    <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid #F1F5F9" }}>
+                      <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "#64748B" }}>Payout Amount</Typography>
+                      <Typography sx={{ fontSize: "14px", fontWeight: 700, color: "#0F172A" }}>
                         ₹{amt.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                       </Typography>
                     </Box>
 
-                    <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid rgba(255, 255, 255, 0.06)" }}>
-                      <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "rgba(255, 255, 255, 0.6)" }}>Service Charge</Typography>
-                      <Typography sx={{ fontSize: "14px", fontWeight: 700, color: "#292329" }}>
+                    <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid #F1F5F9" }}>
+                      <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "#64748B" }}>Service Charge</Typography>
+                      <Typography sx={{ fontSize: "14px", fontWeight: 700, color: "#0F172A" }}>
                         ₹{fee.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                       </Typography>
                     </Box>
 
-                    <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid rgba(255, 255, 255, 0.06)" }}>
-                      <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "rgba(255, 255, 255, 0.6)" }}>GST (18%)</Typography>
-                      <Typography sx={{ fontSize: "14px", fontWeight: 700, color: "#292329" }}>
+                    <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid #F1F5F9" }}>
+                      <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "#64748B" }}>GST (18%)</Typography>
+                      <Typography sx={{ fontSize: "14px", fontWeight: 700, color: "#0F172A" }}>
                         ₹{gst.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                       </Typography>
                     </Box>
 
                     {/* Total Debit Row */}
-                    <Box sx={{ px: 2.2, py: 1.6, display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid rgba(254, 240, 138, 0.25)", bgcolor: "rgba(245, 158, 11, 0.12)" }}>
-                      <Typography sx={{ fontSize: "13.5px", fontWeight: 800, color: "#FDE68A" }}>Total Wallet Debit</Typography>
-                      <Typography sx={{ fontSize: "15px", fontWeight: 900, color: "#A20A3A" }}>
+                    <Box sx={{ px: 2.2, py: 1.6, display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: `1px solid ${brandPrimary}25`, bgcolor: `${brandPrimary}0D` }}>
+                      <Typography sx={{ fontSize: "13.5px", fontWeight: 800, color: "#0F172A" }}>Total Wallet Debit</Typography>
+                      <Typography sx={{ fontSize: "15px", fontWeight: 900, color: brandPrimary }}>
                         ₹{totalDebit.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                       </Typography>
                     </Box>
 
                     {/* CR / DR Accounting Rows */}
-                    <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid rgba(255, 255, 255, 0.06)" }}>
-                      <Typography sx={{ fontSize: "13.5px", fontWeight: 700, color: "#34D399" }}>CR (Credit)</Typography>
-                      <Typography sx={{ fontSize: "14px", fontWeight: 800, color: "#34D399" }}>₹0.00</Typography>
+                    <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid #F1F5F9" }}>
+                      <Typography sx={{ fontSize: "13.5px", fontWeight: 700, color: "#15803D" }}>CR (Credit)</Typography>
+                      <Typography sx={{ fontSize: "14px", fontWeight: 800, color: "#15803D" }}>₹0.00</Typography>
                     </Box>
 
                     <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                      <Typography sx={{ fontSize: "13.5px", fontWeight: 700, color: "#F87171" }}>DR (Debit)</Typography>
-                      <Typography sx={{ fontSize: "14px", fontWeight: 800, color: "#F87171" }}>
+                      <Typography sx={{ fontSize: "13.5px", fontWeight: 700, color: "#DC2626" }}>DR (Debit)</Typography>
+                      <Typography sx={{ fontSize: "14px", fontWeight: 800, color: "#DC2626" }}>
                         ₹{totalDebit.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                       </Typography>
                     </Box>
@@ -2954,34 +2968,34 @@ export const RetailerPayoutReport: React.FC = () => {
 
                 {/* 2E. TRANSACTION AUDIT TIMELINE */}
                 <Box sx={{ mb: 3 }}>
-                  <Typography sx={{ fontSize: "14px", fontWeight: 800, color: "#A20A3A", mb: 1.2, textTransform: "uppercase", letterSpacing: "0.5px" }}>
+                  <Typography sx={{ fontSize: "13px", fontWeight: 800, color: brandPrimary, mb: 1.2, textTransform: "uppercase", letterSpacing: "0.5px" }}>
                     TRANSACTION AUDIT TIMELINE
                   </Typography>
 
-                  <Box sx={{ bgcolor: "#FFFFFF", borderRadius: "12px", border: "1px solid #E8E2E5", p: 2.5 }}>
+                  <Box sx={{ bgcolor: "#FFFFFF", borderRadius: "12px", border: "1px solid #E2E8F0", p: 2.5 }}>
                     <Box sx={{ position: "relative", pl: 3.5 }}>
                       {/* Vertical line connecting nodes */}
-                      <Box sx={{ position: "absolute", left: 11, top: 8, bottom: 8, width: 2, bgcolor: "rgba(255, 255, 255, 0.15)" }} />
+                      <Box sx={{ position: "absolute", left: 11, top: 8, bottom: 8, width: 2, bgcolor: "#CBD5E1" }} />
 
                       {/* Node 1: Request Created */}
                       <Box sx={{ position: "relative", mb: 2.5 }}>
-                        <Box sx={{ position: "absolute", left: -28, top: 4, width: 10, height: 10, borderRadius: "50%", bgcolor: "#34D399", border: "2px solid #FFFFFF", boxShadow: "0 0 0 2px rgba(16, 185, 129, 0.4)" }} />
-                        <Typography sx={{ fontSize: "13.5px", fontWeight: 700, color: "#292329" }}>Request Created</Typography>
-                        <Typography sx={{ fontSize: "12px", color: "rgba(255, 255, 255, 0.55)", mt: 0.2 }}>{dt.date} · {dt.time}</Typography>
+                        <Box sx={{ position: "absolute", left: -28, top: 4, width: 10, height: 10, borderRadius: "50%", bgcolor: "#16A34A", border: "2px solid #FFFFFF", boxShadow: "0 0 0 2px #BBF7D0" }} />
+                        <Typography sx={{ fontSize: "13.5px", fontWeight: 700, color: "#0F172A" }}>Request Created</Typography>
+                        <Typography sx={{ fontSize: "12px", color: "#64748B", mt: 0.2 }}>{dt.date} · {dt.time}</Typography>
                       </Box>
 
                       {/* Node 2: Processing */}
                       <Box sx={{ position: "relative", mb: 2.5 }}>
-                        <Box sx={{ position: "absolute", left: -28, top: 4, width: 10, height: 10, borderRadius: "50%", bgcolor: status === "PENDING" ? "#FBBF24" : "#34D399", border: "2px solid #FFFFFF", boxShadow: `0 0 0 2px ${status === "PENDING" ? "rgba(245, 158, 11, 0.4)" : "rgba(16, 185, 129, 0.4)"}` }} />
-                        <Typography sx={{ fontSize: "13.5px", fontWeight: 700, color: "#292329" }}>Switch Processing &amp; Validation</Typography>
-                        <Typography sx={{ fontSize: "12px", color: "rgba(255, 255, 255, 0.55)", mt: 0.2 }}>Mode: {mode} · Route: Direct Bank IMPS Switch</Typography>
+                        <Box sx={{ position: "absolute", left: -28, top: 4, width: 10, height: 10, borderRadius: "50%", bgcolor: status === "PENDING" ? "#D97706" : "#16A34A", border: "2px solid #FFFFFF", boxShadow: `0 0 0 2px ${status === "PENDING" ? "#FDE68A" : "#BBF7D0"}` }} />
+                        <Typography sx={{ fontSize: "13.5px", fontWeight: 700, color: "#0F172A" }}>Switch Processing &amp; Validation</Typography>
+                        <Typography sx={{ fontSize: "12px", color: "#64748B", mt: 0.2 }}>Mode: {mode} · Route: Direct Bank IMPS Switch</Typography>
                       </Box>
 
                       {/* Node 3: Bank Response / UTR */}
                       <Box sx={{ position: "relative", mb: 2.5 }}>
-                        <Box sx={{ position: "absolute", left: -28, top: 4, width: 10, height: 10, borderRadius: "50%", bgcolor: utr !== "--" ? "#34D399" : status === "PENDING" ? "#FBBF24" : "#F87171", border: "2px solid #FFFFFF", boxShadow: `0 0 0 2px ${utr !== "--" ? "rgba(16, 185, 129, 0.4)" : status === "PENDING" ? "rgba(245, 158, 11, 0.4)" : "rgba(239, 68, 68, 0.4)"}` }} />
-                        <Typography sx={{ fontSize: "13.5px", fontWeight: 700, color: "#292329" }}>Bank Response &amp; Settlement</Typography>
-                        <Typography sx={{ fontSize: "12px", color: "rgba(255, 255, 255, 0.55)", mt: 0.2 }}>
+                        <Box sx={{ position: "absolute", left: -28, top: 4, width: 10, height: 10, borderRadius: "50%", bgcolor: utr !== "--" ? "#16A34A" : status === "PENDING" ? "#D97706" : "#DC2626", border: "2px solid #FFFFFF", boxShadow: `0 0 0 2px ${utr !== "--" ? "#BBF7D0" : status === "PENDING" ? "#FDE68A" : "#FECACA"}` }} />
+                        <Typography sx={{ fontSize: "13.5px", fontWeight: 700, color: "#0F172A" }}>Bank Response &amp; Settlement</Typography>
+                        <Typography sx={{ fontSize: "12px", color: "#64748B", mt: 0.2 }}>
                           {utr !== "--" ? `Bank UTR: ${utr}` : "Awaiting Bank Settlement Acknowledgement"}
                         </Typography>
                       </Box>
@@ -2992,7 +3006,7 @@ export const RetailerPayoutReport: React.FC = () => {
                         <Typography sx={{ fontSize: "13.5px", fontWeight: 800, color: statusColor }}>
                           {status === "SUCCESS" ? "Transaction Completed Successfully" : status === "PENDING" ? "Transaction Processing / Pending" : `Transaction ${status}`}
                         </Typography>
-                        <Typography sx={{ fontSize: "12px", color: "rgba(255, 255, 255, 0.55)", mt: 0.2 }}>
+                        <Typography sx={{ fontSize: "12px", color: "#64748B", mt: 0.2 }}>
                           Reference: {refNumber !== "--" ? refNumber : txnId}
                         </Typography>
                       </Box>
@@ -3000,11 +3014,11 @@ export const RetailerPayoutReport: React.FC = () => {
 
                     {/* Failure / remarks notice if present */}
                     {failureMsg && (
-                      <Box sx={{ mt: 2.5, p: 1.5, borderRadius: "8px", bgcolor: "rgba(239, 68, 68, 0.12)", border: "1px solid rgba(239, 68, 68, 0.35)" }}>
-                        <Typography sx={{ color: "#F87171", fontSize: "12px", fontWeight: 700, mb: 0.3 }}>
+                      <Box sx={{ mt: 2.5, p: 1.5, borderRadius: "8px", bgcolor: "#FEF2F2", border: "1px solid #FECACA" }}>
+                        <Typography sx={{ color: "#DC2626", fontSize: "12px", fontWeight: 700, mb: 0.3 }}>
                           Response / Failure Remarks
                         </Typography>
-                        <Typography sx={{ color: "#FCA5A5", fontSize: "13px", fontWeight: 500, wordBreak: "break-word" }}>
+                        <Typography sx={{ color: "#7F1D1D", fontSize: "13px", fontWeight: 500, wordBreak: "break-word" }}>
                           {failureMsg}
                         </Typography>
                       </Box>
@@ -3014,28 +3028,28 @@ export const RetailerPayoutReport: React.FC = () => {
 
                 {/* 2F. REFERENCE DETAILS */}
                 <Box sx={{ mb: 2 }}>
-                  <Typography sx={{ fontSize: "14px", fontWeight: 800, color: "#A20A3A", mb: 1.2, textTransform: "uppercase", letterSpacing: "0.5px" }}>
+                  <Typography sx={{ fontSize: "13px", fontWeight: 800, color: brandPrimary, mb: 1.2, textTransform: "uppercase", letterSpacing: "0.5px" }}>
                     REFERENCE DETAILS
                   </Typography>
 
-                  <Box sx={{ bgcolor: "#FFFFFF", borderRadius: "12px", border: "1px solid #E8E2E5", overflow: "hidden" }}>
-                    <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid rgba(255, 255, 255, 0.06)" }}>
-                      <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "rgba(255, 255, 255, 0.6)" }}>Vendor Reference</Typography>
-                      <Typography sx={{ fontSize: "13px", fontWeight: 600, color: "rgba(255, 255, 255, 0.8)", fontFamily: "ui-monospace, monospace" }}>
+                  <Box sx={{ bgcolor: "#FFFFFF", borderRadius: "12px", border: "1px solid #E2E8F0", overflow: "hidden" }}>
+                    <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid #F1F5F9" }}>
+                      <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "#64748B" }}>Vendor Reference</Typography>
+                      <Typography sx={{ fontSize: "13px", fontWeight: 600, color: "#0F172A", fontFamily: "ui-monospace, monospace" }}>
                         {refNumber !== "--" ? refNumber : "—"}
                       </Typography>
                     </Box>
 
-                    <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid rgba(255, 255, 255, 0.06)" }}>
-                      <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "rgba(255, 255, 255, 0.6)" }}>Bank Reference / UTR</Typography>
-                      <Typography sx={{ fontSize: "13px", fontWeight: 700, color: utr !== "--" ? "#60A5FA" : "rgba(255, 255, 255, 0.5)", fontFamily: "ui-monospace, monospace" }}>
+                    <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid #F1F5F9" }}>
+                      <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "#64748B" }}>Bank Reference / UTR</Typography>
+                      <Typography sx={{ fontSize: "13px", fontWeight: 700, color: utr !== "--" ? "#0369A1" : "#64748B", fontFamily: "ui-monospace, monospace" }}>
                         {utr !== "--" ? utr : "—"}
                       </Typography>
                     </Box>
 
                     <Box sx={{ px: 2.2, py: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                      <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "rgba(255, 255, 255, 0.6)" }}>Response Message</Typography>
-                      <Typography sx={{ fontSize: "13px", fontWeight: 600, color: "rgba(255, 255, 255, 0.85)" }}>
+                      <Typography sx={{ fontSize: "13.5px", fontWeight: 600, color: "#64748B" }}>Response Message</Typography>
+                      <Typography sx={{ fontSize: "13px", fontWeight: 600, color: "#0F172A" }}>
                         {failureMsg ? failureMsg : status === "SUCCESS" ? "Transaction Processed Successfully" : status === "PENDING" ? "Request under banking switch process" : "—"}
                       </Typography>
                     </Box>
@@ -3051,8 +3065,8 @@ export const RetailerPayoutReport: React.FC = () => {
                   zIndex: 20,
                   p: { xs: 2, sm: 2.5 },
                   bgcolor: "#FFFFFF",
-                  borderTop: "1px solid rgba(254, 240, 138, 0.2)",
-                  boxShadow: "0 -4px 16px rgba(41, 35, 41, 0.06)",
+                  borderTop: "1px solid #E2E8F0",
+                  boxShadow: "0 -4px 16px rgba(15, 23, 42, 0.06)",
                 }}
               >
                 <Stack spacing={1.2}>
@@ -3065,15 +3079,16 @@ export const RetailerPayoutReport: React.FC = () => {
                     sx={{
                       height: "46px",
                       fontSize: "14px",
-                      fontWeight: 900,
+                      fontWeight: 800,
                       textTransform: "none",
                       borderRadius: "10px",
                       color: "#FFFFFF",
-                      background: "linear-gradient(135deg, #FEF08A 0%, #FBBF24 50%, #F59E0B 100%)",
-                      boxShadow: "0 4px 14px rgba(245, 158, 11, 0.35)",
+                      bgcolor: brandPrimary,
+                      boxShadow: `0 4px 14px ${brandPrimary}40`,
                       "&:hover": {
-                        background: "linear-gradient(135deg, #FFFBEB 0%, #FDE047 50%, #F59E0B 100%)",
-                        boxShadow: "0 6px 18px rgba(245, 158, 11, 0.5)",
+                        bgcolor: brandPrimary,
+                        filter: "brightness(0.92)",
+                        boxShadow: `0 6px 18px ${brandPrimary}55`,
                       },
                     }}
                   >
@@ -3091,12 +3106,12 @@ export const RetailerPayoutReport: React.FC = () => {
                       fontWeight: 700,
                       textTransform: "none",
                       borderRadius: "10px",
-                      color: "#292329",
-                      borderColor: "rgba(255, 255, 255, 0.15)",
-                      bgcolor: "rgba(255, 255, 255, 0.05)",
+                      color: "#334155",
+                      borderColor: "#CBD5E1",
+                      bgcolor: "#F8FAFC",
                       "&:hover": {
-                        borderColor: "rgba(254, 240, 138, 0.4)",
-                        bgcolor: "rgba(255, 255, 255, 0.1)",
+                        borderColor: brandPrimary,
+                        bgcolor: "#F1F5F9",
                       },
                     }}
                   >
@@ -3120,12 +3135,12 @@ export const RetailerPayoutReport: React.FC = () => {
           onClose={() => setSnackbarOpen(false)}
           severity="success"
           sx={{
-            bgcolor: "#FFFFFF",
-            color: "#FEF08A",
-            border: "1px solid rgba(254, 240, 138, 0.3)",
+            bgcolor: "#0F172A",
+            color: "#FFFFFF",
+            border: `1px solid ${brandPrimary}`,
             fontWeight: 700,
             fontSize: "12.5px",
-            "& .MuiAlert-icon": { color: "#A20A3A" },
+            "& .MuiAlert-icon": { color: "#4ADE80" },
           }}
         >
           {snackbarMsg}

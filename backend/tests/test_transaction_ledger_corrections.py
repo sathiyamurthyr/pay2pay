@@ -636,7 +636,7 @@ async def test_transactions_report_standardization_for_legacy_and_split_entries(
 
         async def execute(self, stmt, params=None):
             sql_str = str(stmt)
-            if "FROM public.get_transactions_report" in sql_str:
+            if "FROM public.get_transactions_report" in sql_str or ("FROM unified_txns" in sql_str and "ORDER BY" in sql_str):
                 res = MagicMock()
                 rows = [
                     {

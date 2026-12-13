@@ -127,6 +127,7 @@ export interface TransactionReportItem {
   date?: string;
   time?: string;
   status: string;
+  is_mock?: boolean;
   raw_status?: string;
   company?: string;
   retailer?: string;
@@ -141,8 +142,28 @@ export interface TransactionReportItem {
 const SERVICE_BADGES: Record<string, { label: string; bg: string; text: string; border: string }> = {
   PAYOUT: { label: "Payout", bg: "#EFF6FF", text: "#1D4ED8", border: "#BFDBFE" },
   Payout: { label: "Payout", bg: "#EFF6FF", text: "#1D4ED8", border: "#BFDBFE" },
+  PAYOUT_TEST: { label: "Payout (Test)", bg: "#EFF6FF", text: "#1D4ED8", border: "#BFDBFE" },
+  "Payout (Test)": { label: "Payout (Test)", bg: "#EFF6FF", text: "#1D4ED8", border: "#BFDBFE" },
   "Payout Reversal": { label: "Payout Reversal", bg: "#F5F3FF", text: "#6D28D9", border: "#DDD6FE" },
+  "Payout Reversal (Test)": { label: "Payout Reversal (Test)", bg: "#F5F3FF", text: "#6D28D9", border: "#DDD6FE" },
   PAYOUT_REVERSAL: { label: "Payout Reversal", bg: "#F5F3FF", text: "#6D28D9", border: "#DDD6FE" },
+  PAYIN: { label: "PayIn Top-Up", bg: "#F0FDF4", text: "#15803D", border: "#BBF7D0" },
+  PAYIN_TEST: { label: "PayIn Top-Up (Test)", bg: "#F0FDF4", text: "#15803D", border: "#BBF7D0" },
+  "PayIn Top-Up (Test)": { label: "PayIn Top-Up (Test)", bg: "#F0FDF4", text: "#15803D", border: "#BBF7D0" },
+  CREDIT_CARD: { label: "Credit Card Payment", bg: "#FDF2F8", text: "#BE185D", border: "#FBCFE8" },
+  "Credit Card Payment": { label: "Credit Card Payment", bg: "#FDF2F8", text: "#BE185D", border: "#FBCFE8" },
+  CC_BILL_PAY_TEST: { label: "Credit Card Payment (Test)", bg: "#FDF2F8", text: "#BE185D", border: "#FBCFE8" },
+  "Credit Card Payment (Test)": { label: "Credit Card Payment (Test)", bg: "#FDF2F8", text: "#BE185D", border: "#FBCFE8" },
+  CC_BILL_PAY_BULK_TEST: { label: "Credit Card Bulk Payment (Test)", bg: "#FDF2F8", text: "#BE185D", border: "#FBCFE8" },
+  "Credit Card Bulk Payment (Test)": { label: "Credit Card Bulk Payment (Test)", bg: "#FDF2F8", text: "#BE185D", border: "#FBCFE8" },
+  QR_CODE: { label: "QR Code Payment", bg: "#F5F3FF", text: "#6D28D9", border: "#DDD6FE" },
+  "QR Code Payment": { label: "QR Code Payment", bg: "#F5F3FF", text: "#6D28D9", border: "#DDD6FE" },
+  QR_TEST: { label: "QR Code Payment (Test)", bg: "#F5F3FF", text: "#6D28D9", border: "#DDD6FE" },
+  "QR Code Payment (Test)": { label: "QR Code Payment (Test)", bg: "#F5F3FF", text: "#6D28D9", border: "#DDD6FE" },
+  MOCK_COMMISSION: { label: "Commission Credit (Test)", bg: "#ECFDF5", text: "#047857", border: "#A7F3D0" },
+  "Commission Credit (Test)": { label: "Commission Credit (Test)", bg: "#ECFDF5", text: "#047857", border: "#A7F3D0" },
+  MOCK_GST: { label: "GST Charge (Test)", bg: "#FFF7ED", text: "#C2410C", border: "#FED7AA" },
+  "GST Charge (Test)": { label: "GST Charge (Test)", bg: "#FFF7ED", text: "#C2410C", border: "#FED7AA" },
   DMT: { label: "DMT Transfer", bg: "#ECFDF5", text: "#047857", border: "#A7F3D0" },
   "DMT Transfer": { label: "DMT Transfer", bg: "#ECFDF5", text: "#047857", border: "#A7F3D0" },
   "DMT Reversal": { label: "DMT Reversal", bg: "#F5F3FF", text: "#6D28D9", border: "#DDD6FE" },
@@ -1715,7 +1736,10 @@ export const RetailerTransactionReport: React.FC = () => {
                 }}
               >
                 <MenuItem value="ALL" sx={{ fontSize: "12.5px" }}>All Services</MenuItem>
+                <MenuItem value="PAYIN" sx={{ fontSize: "12.5px" }}>PayIn (Add Money)</MenuItem>
                 <MenuItem value="PAYOUT" sx={{ fontSize: "12.5px" }}>Payout</MenuItem>
+                <MenuItem value="CREDIT_CARD" sx={{ fontSize: "12.5px" }}>Credit Card</MenuItem>
+                <MenuItem value="QR_CODE" sx={{ fontSize: "12.5px" }}>QR Code</MenuItem>
                 <MenuItem value="BENE_VERIFY" sx={{ fontSize: "12.5px" }}>Bene Verify</MenuItem>
                 <MenuItem value="DMT" sx={{ fontSize: "12.5px" }}>DMT Transfer</MenuItem>
                 <MenuItem value="AEPS" sx={{ fontSize: "12.5px" }}>AEPS</MenuItem>
@@ -2044,6 +2068,20 @@ export const RetailerTransactionReport: React.FC = () => {
                                   bgcolor: "#F5F3FF",
                                   color: "#6D28D9",
                                   border: "1px solid #DDD6FE",
+                                }}
+                              />
+                            )}
+                            {(row.is_mock || String(row.wallet || "").toUpperCase() === "TEST_WALLET") && (
+                              <Chip
+                                label="TEST"
+                                size="small"
+                                sx={{
+                                  height: "16px",
+                                  fontSize: "9px",
+                                  fontWeight: 800,
+                                  bgcolor: "#FEF3C7",
+                                  color: "#B45309",
+                                  border: "1px solid #FDE68A",
                                 }}
                               />
                             )}
