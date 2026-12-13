@@ -247,6 +247,7 @@ async def test_header_wallet_vs_ledger_reconciliation_and_isolation(recon_db):
         assert hdata["test_wallet_balance"] == 98058.71
         assert hdata["wallet_reconciliation"]["main_wallet"]["latest_ledger_closing_balance"] == 9644.30
         assert hdata["wallet_reconciliation"]["main_wallet"]["is_reconciled"] is True
+        assert hdata["wallet_reconciliation"]["test_wallet"]["has_db_wallet"] is True
         assert hdata["wallet_reconciliation"]["test_wallet"]["latest_ledger_closing_balance"] == 98058.71
         assert hdata["wallet_reconciliation"]["mixed_wallet_difference"] == 88414.41
 

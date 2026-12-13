@@ -129,8 +129,10 @@ class WalletReconciliationService:
         user_ref_id: Optional[int] = None,
         user_type_ref_id: Optional[int] = 2,
     ) -> Optional[float]:
-        """Reads isolated DEV/TEST wallet (`mobile_recharge_mock_wallet`) balance."""
-        if not await _tbl_exists(db, "mobile_recharge_mock_wallet"):
+        """Reads isolated DEV/TEST wallet (`mobile_recharge_mock_wallets`) balance."""
+        tbl_name = "mobile_recharge_mock_wallets"
+        pk_col = "mobile_recharge_mock_wallets_ref_id"
+        if not await _tbl_exists(db, tbl_name):
             return None
         if user_ref_id is None:
             return None
@@ -146,9 +148,9 @@ class WalletReconciliationService:
 
         sql = f"""
             SELECT balance
-            FROM mobile_recharge_mock_wallet
+            FROM {tbl_name}
             WHERE {' AND '.join(conds)}
-            ORDER BY mobile_recharge_mock_wallet_ref_id ASC
+            ORDER BY {pk_col} ASC
             LIMIT 1
         """
         try:
