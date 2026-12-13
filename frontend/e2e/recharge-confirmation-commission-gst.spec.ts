@@ -167,7 +167,8 @@ async function setupRechargeMocks(
     const amt = Number(body.amount || 0);
     const comm = Number(opts.commissionValue.toFixed(2));
     const commGst = Number(((comm * opts.gstPercent) / 100).toFixed(2));
-    const netDebit = Number((amt - comm + commGst).toFixed(2));
+    const totalDr = Number((amt + commGst).toFixed(2));
+    const netDebit = Number((totalDr - comm).toFixed(2));
     await route.fulfill({
       status: 200,
       contentType: "application/json",
@@ -184,6 +185,8 @@ async function setupRechargeMocks(
           gst_percent: opts.gstPercent,
           gst_amount: commGst,
           initial_debit_amount: amt,
+          total_debit_entries: totalDr,
+          total_credit_entries: comm,
           total_debit_amount: netDebit,
           net_debit_amount: netDebit,
         },
@@ -194,7 +197,8 @@ async function setupRechargeMocks(
   await page.route("**/api/v1/mobile-recharge/postpaid/fetch-bill", async (route: any) => {
     const comm = Number(opts.commissionValue.toFixed(2));
     const commGst = Number(((comm * opts.gstPercent) / 100).toFixed(2));
-    const netDebit = Number((200 - comm + commGst).toFixed(2));
+    const totalDr = Number((200 + commGst).toFixed(2));
+    const netDebit = Number((totalDr - comm).toFixed(2));
     await route.fulfill({
       status: 200,
       contentType: "application/json",
@@ -220,6 +224,8 @@ async function setupRechargeMocks(
           gst_amount: commGst,
           commission_amount: comm,
           initial_debit_amount: 200,
+          total_debit_entries: totalDr,
+          total_credit_entries: comm,
           total_debit_amount: netDebit,
           net_debit_amount: netDebit,
           expires_at: "2026-12-13T12:00:00Z",
@@ -255,7 +261,9 @@ test.describe("Recharge Confirmation Page - GST on Commission", () => {
     await expect(confirmModal.getByText("+₹1.00")).toBeVisible();
     await expect(confirmModal.getByText("GST on Commission (18%)")).toBeVisible();
     await expect(confirmModal.getByText("₹0.18")).toBeVisible();
-    await expect(confirmModal.getByText("₹199.18")).toBeVisible();
+    await expect(confirmModal.getByTestId("confirm-total-debit-entries")).toHaveText("₹200.18");
+    await expect(confirmModal.getByTestId("confirm-total-credit-entries")).toHaveText("₹1.00");
+    await expect(confirmModal.getByTestId("confirm-net-wallet-debit")).toHaveText("₹199.18");
 
     await confirmModal.getByRole("button", { name: "Close confirmation modal" }).click();
 

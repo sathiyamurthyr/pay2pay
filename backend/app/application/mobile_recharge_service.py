@@ -722,7 +722,11 @@ class MobileRechargeService:
         )
         total_gst = (fee_gst + commission_gst).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         initial_debit = (principal_amount + service_fee + fee_gst).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        net_debit = (initial_debit - commission + commission_gst).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        total_debit_entries = (principal_amount + service_fee + fee_gst + commission_gst).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        total_credit_entries = commission.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        net_debit = (total_debit_entries - total_credit_entries).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
         return selected, {
             "recharge_amount": principal_amount,
@@ -736,6 +740,8 @@ class MobileRechargeService:
             "company_commission_amount": c_comm,
             "company_gst_amount": c_gst,
             "initial_debit_amount": initial_debit,
+            "total_debit_entries": total_debit_entries,
+            "total_credit_entries": total_credit_entries,
             "total_debit_amount": net_debit,
             "net_debit_amount": net_debit,
         }
@@ -1865,6 +1871,8 @@ class MobileRechargeService:
             "gst_amount": float(bf.gst_amount),
             "commission_amount": float(bf.commission_amount),
             "initial_debit_amount": float(amounts["initial_debit_amount"]),
+            "total_debit_entries": float(amounts["total_debit_entries"]),
+            "total_credit_entries": float(amounts["total_credit_entries"]),
             "total_debit_amount": float(bf.total_debit_amount),
             "net_debit_amount": float(amounts["net_debit_amount"]),
             "is_mock": bool(bf.is_mock),
@@ -1916,6 +1924,8 @@ class MobileRechargeService:
             "gst_percent": float(gst_pct),
             "gst_amount": float(amounts["gst_amount"]),
             "initial_debit_amount": float(amounts["initial_debit_amount"]),
+            "total_debit_entries": float(amounts["total_debit_entries"]),
+            "total_credit_entries": float(amounts["total_credit_entries"]),
             "total_debit_amount": float(amounts["total_debit_amount"]),
             "net_debit_amount": float(amounts["net_debit_amount"]),
         }
@@ -4766,6 +4776,9 @@ class MobileRechargeService:
             "vendor_gst_amount": float(getattr(t, "vendor_gst_amount", 0) or 0),
             "company_commission_amount": float(getattr(t, "company_commission_amount", 0) or 0),
             "company_gst_amount": float(getattr(t, "company_gst_amount", 0) or 0),
+            "total_debit_entries": round(float(t.recharge_amount or 0) + fee_val + gst_val, 2),
+            "total_credit_entries": round(comm_val, 2),
+            "net_wallet_debit": round(float(t.total_debit_amount or 0), 2),
             "total_debit_amount": float(t.total_debit_amount),
             "opening_balance": float(t.opening_balance) if t.opening_balance is not None else None,
             "closing_balance": float(t.closing_balance) if t.closing_balance is not None else None,

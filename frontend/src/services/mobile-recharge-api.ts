@@ -85,6 +85,8 @@ export interface PostpaidBillFetchData {
   gst_amount: number;
   commission_amount: number;
   initial_debit_amount?: number;
+  total_debit_entries?: number;
+  total_credit_entries?: number;
   total_debit_amount: number;
   net_debit_amount?: number;
   expires_at: string;
@@ -101,6 +103,8 @@ export interface MobileRechargeQuote {
   gst_percent: number;
   gst_amount: number;
   initial_debit_amount: number;
+  total_debit_entries?: number;
+  total_credit_entries?: number;
   total_debit_amount: number;
   net_debit_amount: number;
 }
@@ -158,6 +162,9 @@ export interface MobileRechargeTransaction {
   vendor_gst_amount?: number;
   company_commission_amount?: number;
   company_gst_amount?: number;
+  total_debit_entries?: number;
+  total_credit_entries?: number;
+  net_wallet_debit?: number;
   total_debit_amount: number;
   opening_balance?: number | null;
   closing_balance?: number | null;

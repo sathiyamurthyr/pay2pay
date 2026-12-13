@@ -67,7 +67,7 @@ function statusBadgeClass(status: string): string {
 
 export default function MobileRechargePage() {
   const branding = useCompanyBranding();
-  const { setWalletBalance, syncBalance } = useRetailerStore();
+  const { wallet, setWalletBalance, syncBalance } = useRetailerStore();
 
   const [activeTab, setActiveTab] = useState<"PREPAID" | "POSTPAID">("PREPAID");
   const [loadingCatalog, setLoadingCatalog] = useState(true);
@@ -398,6 +398,8 @@ export default function MobileRechargePage() {
         commissionGst: 0,
         gstPercent: Number(activePrepaidRule?.gst_percent ?? 18),
         gst: 0,
+        totalDebitEntries: 0,
+        totalCreditEntries: 0,
         totalDebit: 0,
       };
     }
@@ -406,14 +408,25 @@ export default function MobileRechargePage() {
       prepaidQuote.operator_code === prepaidOp &&
       Math.abs(Number(prepaidQuote.principal_amount) - amt) < 0.005
     ) {
+      const qPrincipal = Number(prepaidQuote.principal_amount);
+      const qFee = Number(prepaidQuote.service_fee || 0);
+      const qFeeGst = Number(prepaidQuote.fee_gst_amount || 0);
+      const qComm = Number(prepaidQuote.commission_amount || 0);
+      const qCommGst = Number(prepaidQuote.commission_gst_amount || 0);
+      const qTotalDr = Number(
+        prepaidQuote.total_debit_entries ?? round2(qPrincipal + qFee + qFeeGst + qCommGst)
+      );
+      const qTotalCr = Number(prepaidQuote.total_credit_entries ?? qComm);
       return {
-        amount: Number(prepaidQuote.principal_amount),
-        fee: Number(prepaidQuote.service_fee || 0),
-        feeGst: Number(prepaidQuote.fee_gst_amount || 0),
-        commission: Number(prepaidQuote.commission_amount || 0),
-        commissionGst: Number(prepaidQuote.commission_gst_amount || 0),
+        amount: qPrincipal,
+        fee: qFee,
+        feeGst: qFeeGst,
+        commission: qComm,
+        commissionGst: qCommGst,
         gstPercent: Number(prepaidQuote.gst_percent ?? activePrepaidRule?.gst_percent ?? 18),
         gst: Number(prepaidQuote.gst_amount || 0),
+        totalDebitEntries: qTotalDr,
+        totalCreditEntries: qTotalCr,
         totalDebit: Number(prepaidQuote.net_debit_amount ?? prepaidQuote.total_debit_amount ?? 0),
       };
     }
@@ -441,7 +454,9 @@ export default function MobileRechargePage() {
     const feeGst = feeRounded > 0 ? round2((feeRounded * gstPercent) / 100) : 0;
     const commissionGst = commRounded > 0 ? round2((commRounded * gstPercent) / 100) : 0;
     const totalGst = round2(feeGst + commissionGst);
-    const netDebit = round2(amt + feeRounded + feeGst - commRounded + commissionGst);
+    const totalDebitEntries = round2(amt + feeRounded + feeGst + commissionGst);
+    const totalCreditEntries = commRounded;
+    const netDebit = round2(totalDebitEntries - totalCreditEntries);
     return {
       amount: round2(amt),
       fee: feeRounded,
@@ -450,6 +465,8 @@ export default function MobileRechargePage() {
       commissionGst,
       gstPercent,
       gst: totalGst,
+      totalDebitEntries,
+      totalCreditEntries,
       totalDebit: netDebit,
     };
   }, [selectedPrepaidAmount, activePrepaidRule, prepaidQuote, prepaidOp]);
@@ -467,6 +484,8 @@ export default function MobileRechargePage() {
         commission: 0,
         commissionGst: 0,
         gstPercent,
+        totalDebitEntries: 0,
+        totalCreditEntries: 0,
         totalDebit: 0,
       };
     }
@@ -485,11 +504,15 @@ export default function MobileRechargePage() {
         : comm > 0
           ? round2((comm * gstPercent) / 100)
           : 0;
+    const totalDebitEntries = round2(
+      Number(fetchedBill.total_debit_entries ?? amt + fee + feeGst + commissionGst)
+    );
+    const totalCreditEntries = round2(Number(fetchedBill.total_credit_entries ?? comm));
     const totalDebit = round2(
       Number(
         fetchedBill.net_debit_amount ??
           fetchedBill.total_debit_amount ??
-          amt + fee + feeGst - comm + commissionGst
+          totalDebitEntries - totalCreditEntries
       )
     );
     return {
@@ -499,6 +522,8 @@ export default function MobileRechargePage() {
       commission: comm,
       commissionGst,
       gstPercent,
+      totalDebitEntries,
+      totalCreditEntries,
       totalDebit,
     };
   }, [fetchedBill, activePostpaidRule]);
@@ -594,7 +619,7 @@ export default function MobileRechargePage() {
     }
   };
 
-  const openConfirmModal = () => {
+  const openConfirmModal = async () => {
     setErrorBanner(null);
     if (activeTab === "PREPAID") {
       const cleanPrepaidMob = prepaidMobile.trim();
@@ -621,6 +646,24 @@ export default function MobileRechargePage() {
       if (prepaidPreview.amount <= 0) {
         setErrorBanner("Select a valid recharge plan.");
         return;
+      }
+      if (
+        !prepaidQuote ||
+        prepaidQuote.operator_code !== prepaidOp ||
+        Math.abs(Number(prepaidQuote.principal_amount) - selectedPrepaidAmount) >= 0.005
+      ) {
+        try {
+          const qRes = await mobileRechargeApi.getQuote({
+            service_mode: "PREPAID",
+            operator_code: prepaidOp,
+            amount: selectedPrepaidAmount,
+          });
+          if (qRes?.quote) {
+            setPrepaidQuote(qRes.quote);
+          }
+        } catch {
+          // Rule-based fallback calculation remains aligned if quote endpoint is briefly unavailable
+        }
       }
     } else if (!fetchedBill) {
       setErrorBanner("Fetch the postpaid bill first before initiating payment.");
@@ -1227,7 +1270,19 @@ export default function MobileRechargePage() {
                       </p>
                     </div>
                     <div>
-                      <p className="text-slate-500">Total Wallet Debit</p>
+                      <p className="text-slate-500">Total Debit Entries (DR)</p>
+                      <p className="font-bold text-slate-900 text-sm">
+                        {formatInr(postpaidPreview.totalDebitEntries)}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-slate-500">Total Credit Entries (CR)</p>
+                      <p className="font-bold text-emerald-700 text-sm">
+                        {formatInr(postpaidPreview.totalCreditEntries)}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-slate-500">Net Wallet Debit</p>
                       <p className="font-extrabold text-[var(--company-primary,#A20A3A)] text-sm">
                         {formatInr(postpaidPreview.totalDebit)}
                       </p>
@@ -1303,25 +1358,44 @@ export default function MobileRechargePage() {
                 )}
               </div>
               <div className="flex justify-between py-1.5 border-b border-slate-100">
-                <span className="text-slate-600">Principal Amount</span>
+                <span className="text-slate-600 flex items-center gap-1.5">
+                  <span>Principal Amount</span>
+                  <span className="px-1 py-0.5 rounded text-[9px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                    DR
+                  </span>
+                </span>
                 <span className="font-bold text-slate-900">
                   {formatInr(
                     activeTab === "PREPAID" ? prepaidPreview.amount : postpaidPreview.amount
                   )}
                 </span>
               </div>
+              {(activeTab === "PREPAID"
+                ? prepaidPreview.fee + prepaidPreview.feeGst
+                : postpaidPreview.fee + postpaidPreview.feeGst) > 0 && (
+                <div className="flex justify-between py-1.5 border-b border-slate-100">
+                  <span className="text-slate-600 flex items-center gap-1.5">
+                    <span>Service Fee &amp; GST</span>
+                    <span className="px-1 py-0.5 rounded text-[9px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                      DR
+                    </span>
+                  </span>
+                  <span className="font-semibold text-rose-700">
+                    {formatInr(
+                      activeTab === "PREPAID"
+                        ? prepaidPreview.fee + prepaidPreview.feeGst
+                        : postpaidPreview.fee + postpaidPreview.feeGst
+                    )}
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between py-1.5 border-b border-slate-100">
-                <span className="text-slate-600">Service Fee &amp; GST</span>
-                <span className="font-semibold text-slate-900">
-                  {formatInr(
-                    activeTab === "PREPAID"
-                      ? prepaidPreview.fee + prepaidPreview.feeGst
-                      : postpaidPreview.fee + postpaidPreview.feeGst
-                  )}
+                <span className="text-slate-600 flex items-center gap-1.5">
+                  <span>Retailer Commission (on Success)</span>
+                  <span className="px-1 py-0.5 rounded text-[9px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                    CR
+                  </span>
                 </span>
-              </div>
-              <div className="flex justify-between py-1.5 border-b border-slate-100">
-                <span className="text-slate-600">Retailer Commission (on Success)</span>
                 <span className="font-bold text-emerald-700">
                   +{formatInr(
                     activeTab === "PREPAID"
@@ -1331,12 +1405,17 @@ export default function MobileRechargePage() {
                 </span>
               </div>
               <div className="flex justify-between py-1.5 border-b border-slate-100">
-                <span className="text-slate-600">
-                  GST on Commission (
-                  {activeTab === "PREPAID"
-                    ? prepaidPreview.gstPercent
-                    : postpaidPreview.gstPercent}
-                  %)
+                <span className="text-slate-600 flex items-center gap-1.5">
+                  <span>
+                    GST on Commission (
+                    {activeTab === "PREPAID"
+                      ? prepaidPreview.gstPercent
+                      : postpaidPreview.gstPercent}
+                    %)
+                  </span>
+                  <span className="px-1 py-0.5 rounded text-[9px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                    DR
+                  </span>
                 </span>
                 <span className="font-semibold text-rose-700">
                   {formatInr(
@@ -1346,8 +1425,38 @@ export default function MobileRechargePage() {
                   )}
                 </span>
               </div>
+              <div className="flex justify-between py-1.5 border-b border-slate-100 bg-slate-50/70 -mx-2 px-2 rounded">
+                <span className="font-semibold text-slate-800 flex items-center gap-1.5">
+                  <span>Total Debit Entries</span>
+                  <span className="px-1 py-0.5 rounded text-[9px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                    DR
+                  </span>
+                </span>
+                <span className="font-bold text-slate-900">
+                  {formatInr(
+                    activeTab === "PREPAID"
+                      ? prepaidPreview.totalDebitEntries
+                      : postpaidPreview.totalDebitEntries
+                  )}
+                </span>
+              </div>
+              <div className="flex justify-between py-1.5 border-b border-slate-100 bg-slate-50/70 -mx-2 px-2 rounded">
+                <span className="font-semibold text-slate-800 flex items-center gap-1.5">
+                  <span>Total Credit Entries</span>
+                  <span className="px-1 py-0.5 rounded text-[9px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                    CR
+                  </span>
+                </span>
+                <span className="font-bold text-emerald-700">
+                  {formatInr(
+                    activeTab === "PREPAID"
+                      ? prepaidPreview.totalCreditEntries
+                      : postpaidPreview.totalCreditEntries
+                  )}
+                </span>
+              </div>
               <div className="flex justify-between pt-1.5">
-                <span className="font-bold text-slate-900">Total Wallet Debit</span>
+                <span className="font-bold text-slate-900">Net Wallet Debit</span>
                 <span className="text-sm font-extrabold text-[var(--company-primary,#A20A3A)]">
                   {formatInr(
                     activeTab === "PREPAID"
@@ -1822,10 +1931,29 @@ export default function MobileRechargePage() {
           gstPercent={
             activeTab === "PREPAID" ? prepaidPreview.gstPercent : postpaidPreview.gstPercent
           }
+          totalDebitEntries={
+            activeTab === "PREPAID"
+              ? prepaidPreview.totalDebitEntries
+              : postpaidPreview.totalDebitEntries
+          }
+          totalCreditEntries={
+            activeTab === "PREPAID"
+              ? prepaidPreview.totalCreditEntries
+              : postpaidPreview.totalCreditEntries
+          }
           walletDebitTotal={
             activeTab === "PREPAID"
               ? prepaidPreview.totalDebit
               : postpaidPreview.totalDebit
+          }
+          walletBalance={
+            isMockMode
+              ? mockWalletBalance
+              : Number.isFinite(wallet?.availableBalance)
+                ? wallet.availableBalance
+                : Number.isFinite(wallet?.mainBalance)
+                  ? wallet.mainBalance
+                  : null
           }
           pinLength={configuredPinLength}
           mpinLocked={Boolean(mpinConfig?.mpin_locked)}

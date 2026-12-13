@@ -390,7 +390,7 @@ async def acct_ctx(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("amount", [11.0, 199.0, 225.0, 349.0, 999.0])
+@pytest.mark.parametrize("amount", [11.0, 15.0, 199.0, 225.0, 349.0, 999.0])
 async def test_prepaid_and_postpaid_live_commission_gst_accounting(acct_ctx, monkeypatch, amount):
     """Verify exact Rs 1.00 commission CR, 18% GST (Rs 0.18) DR, separate ledger rows & net debit for Rs 11, 199, 225, 349, 999."""
     Session, ids = acct_ctx
@@ -499,6 +499,9 @@ async def test_prepaid_and_postpaid_live_commission_gst_accounting(acct_ctx, mon
         assert pre_txn["service_fee"] == pytest.approx(0.0)
         assert pre_txn["commission_amount"] == pytest.approx(1.00)
         assert pre_txn["gst_amount"] == pytest.approx(0.18)
+        assert pre_txn["total_debit_entries"] == pytest.approx(round(amount + 0.18, 2))
+        assert pre_txn["total_credit_entries"] == pytest.approx(1.00)
+        assert pre_txn["net_wallet_debit"] == pytest.approx(expected_net)
         assert pre_txn["total_debit_amount"] == pytest.approx(expected_net)
         assert pre_txn["closing_balance"] == pytest.approx(round(w_start - expected_net, 2))
 
@@ -513,6 +516,9 @@ async def test_prepaid_and_postpaid_live_commission_gst_accounting(acct_ctx, mon
         assert bf["bill_amount"] == pytest.approx(amount)
         assert bf["commission_amount"] == pytest.approx(1.00)
         assert bf["gst_amount"] == pytest.approx(0.18)
+        assert bf["total_debit_entries"] == pytest.approx(round(amount + 0.18, 2))
+        assert bf["total_credit_entries"] == pytest.approx(1.00)
+        assert bf["net_debit_amount"] == pytest.approx(expected_net)
         assert bf["total_debit_amount"] == pytest.approx(expected_net)
 
         w_mid = round(w_start - expected_net, 2)
@@ -845,6 +851,8 @@ async def test_dynamic_quote_and_postpaid_bill_fetch_gst_scales_with_commission(
         assert q["commission_amount"] == pytest.approx(comm_val)
         assert q["commission_gst_amount"] == pytest.approx(expected_gst)
         assert q["gst_percent"] == pytest.approx(18.0)
+        assert q["total_debit_entries"] == pytest.approx(round(200.0 + expected_gst, 2))
+        assert q["total_credit_entries"] == pytest.approx(comm_val)
         assert q["net_debit_amount"] == pytest.approx(expected_net)
         assert q["total_debit_amount"] == pytest.approx(expected_net)
 
@@ -859,4 +867,7 @@ async def test_dynamic_quote_and_postpaid_bill_fetch_gst_scales_with_commission(
         assert bf["commission_amount"] == pytest.approx(comm_val)
         assert bf["commission_gst_amount"] == pytest.approx(expected_gst)
         assert bf["gst_percent"] == pytest.approx(18.0)
+        assert bf["total_debit_entries"] == pytest.approx(round(200.0 + expected_gst, 2))
+        assert bf["total_credit_entries"] == pytest.approx(comm_val)
+        assert bf["net_debit_amount"] == pytest.approx(expected_net)
         assert bf["total_debit_amount"] == pytest.approx(expected_net)

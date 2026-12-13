@@ -34,7 +34,10 @@ export interface ConfirmRechargeModalProps {
   commissionAmount?: number;
   commissionGstAmount?: number;
   gstPercent?: number;
+  totalDebitEntries?: number;
+  totalCreditEntries?: number;
   walletDebitTotal: number;
+  walletBalance?: number | null;
   pinLength: 4 | 6;
   mpinLocked?: boolean;
   submitting: boolean;
@@ -61,7 +64,10 @@ export function ConfirmRechargeModal({
   commissionAmount = 0,
   commissionGstAmount = 0,
   gstPercent = 18,
+  totalDebitEntries,
+  totalCreditEntries,
   walletDebitTotal,
+  walletBalance,
   pinLength,
   mpinLocked = false,
   submitting,
@@ -81,6 +87,11 @@ export function ConfirmRechargeModal({
   const brandName = (companyName || "Near4You").trim();
   const logoSrc = (companyLogoUrl || "/branding/logo.svg").trim();
   const showCompanyLogoImg = Boolean(logoSrc && !companyLogoFailed);
+  const round2 = (v: number) => Math.round((v + Number.EPSILON) * 100) / 100;
+  const computedTotalDr = round2(principalAmount + serviceFeeAndGst + commissionGstAmount);
+  const resolvedTotalDr = round2(totalDebitEntries ?? computedTotalDr);
+  const resolvedTotalCr = round2(totalCreditEntries ?? commissionAmount);
+  const resolvedNetDebit = round2(walletDebitTotal);
 
   // Focus first PIN box on open and clear digits cleanly on unmount
   useEffect(() => {
@@ -368,49 +379,106 @@ export function ConfirmRechargeModal({
                   aria-hidden="true"
                 />
                 <span>Principal Amount</span>
+                <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wide bg-rose-50 text-rose-700 border border-rose-200">
+                  DR
+                </span>
               </span>
               <span className="font-bold text-slate-900 tabular-nums shrink-0">
                 {formatInr(principalAmount)}
               </span>
             </div>
 
-            <div className="py-1.5 sm:py-2 flex items-center justify-between gap-3 text-xs sm:text-[13px] min-w-0">
-              <span className="text-slate-600 font-medium">Service Fee &amp; GST</span>
-              <span className="font-semibold text-slate-900 tabular-nums shrink-0">
-                {formatInr(serviceFeeAndGst)}
-              </span>
-            </div>
+            {serviceFeeAndGst > 0 && (
+              <div className="py-1.5 sm:py-2 flex items-center justify-between gap-3 text-xs sm:text-[13px] min-w-0">
+                <span className="flex items-center gap-1.5 text-slate-600 font-medium">
+                  <span>Service Fee &amp; GST</span>
+                  <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wide bg-rose-50 text-rose-700 border border-rose-200">
+                    DR
+                  </span>
+                </span>
+                <span className="font-semibold text-rose-700 tabular-nums shrink-0">
+                  {formatInr(serviceFeeAndGst)}
+                </span>
+              </div>
+            )}
 
             <div className="py-1.5 sm:py-2 flex items-center justify-between gap-3 text-xs sm:text-[13px] min-w-0">
-              <span className="text-slate-600 font-medium">Retailer Commission (on Success)</span>
+              <span className="flex items-center gap-1.5 text-slate-600 font-medium">
+                <span>Retailer Commission (on Success)</span>
+                <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wide bg-emerald-50 text-emerald-700 border border-emerald-200">
+                  CR
+                </span>
+              </span>
               <span className="font-bold text-emerald-700 tabular-nums shrink-0">
                 +{formatInr(commissionAmount)}
               </span>
             </div>
 
             <div className="py-1.5 sm:py-2 flex items-center justify-between gap-3 text-xs sm:text-[13px] min-w-0">
-              <span className="text-slate-600 font-medium">
-                GST on Commission ({Number.isInteger(gstPercent) ? gstPercent : gstPercent.toFixed(2)}%)
+              <span className="flex items-center gap-1.5 text-slate-600 font-medium">
+                <span>
+                  GST on Commission ({Number.isInteger(gstPercent) ? gstPercent : gstPercent.toFixed(2)}%)
+                </span>
+                <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wide bg-rose-50 text-rose-700 border border-rose-200">
+                  DR
+                </span>
               </span>
               <span className="font-semibold text-rose-700 tabular-nums shrink-0">
                 {formatInr(commissionGstAmount)}
               </span>
             </div>
 
+            <div className="py-1.5 sm:py-2 flex items-center justify-between gap-3 text-xs sm:text-[13px] min-w-0 bg-slate-50/70 -mx-3.5 sm:-mx-4 px-3.5 sm:px-4">
+              <span className="flex items-center gap-1.5 text-slate-800 font-semibold">
+                <span>Total Debit Entries</span>
+                <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wide bg-rose-50 text-rose-700 border border-rose-200">
+                  DR
+                </span>
+              </span>
+              <span
+                className="font-bold text-slate-900 tabular-nums shrink-0"
+                data-testid="confirm-total-debit-entries"
+              >
+                {formatInr(resolvedTotalDr)}
+              </span>
+            </div>
+
+            <div className="py-1.5 sm:py-2 flex items-center justify-between gap-3 text-xs sm:text-[13px] min-w-0 bg-slate-50/70 -mx-3.5 sm:-mx-4 px-3.5 sm:px-4">
+              <span className="flex items-center gap-1.5 text-slate-800 font-semibold">
+                <span>Total Credit Entries</span>
+                <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wide bg-emerald-50 text-emerald-700 border border-emerald-200">
+                  CR
+                </span>
+              </span>
+              <span
+                className="font-bold text-emerald-700 tabular-nums shrink-0"
+                data-testid="confirm-total-credit-entries"
+              >
+                {formatInr(resolvedTotalCr)}
+              </span>
+            </div>
+
             <div className="py-2 sm:py-2.5 flex items-center justify-between gap-3 text-xs sm:text-[13px] min-w-0">
-              <span className="flex items-center gap-2 text-slate-700 font-semibold shrink-0">
+              <span className="flex items-center gap-2 text-slate-800 font-bold shrink-0">
                 <Wallet
                   className="w-4 h-4 shrink-0"
                   style={{ color: "var(--company-primary, #A20A3A)" }}
                   aria-hidden="true"
                 />
-                <span>Total Wallet Debit</span>
+                <span className="flex flex-col leading-tight">
+                  <span>Net Wallet Debit</span>
+                  <span className="text-[10px] font-medium text-slate-500">
+                    Total DR − Total CR
+                    {typeof walletBalance === "number" ? ` · Bal: ${formatInr(walletBalance)}` : ""}
+                  </span>
+                </span>
               </span>
               <span
                 className="text-sm sm:text-[15px] font-extrabold tabular-nums shrink-0"
                 style={{ color: "var(--company-primary, #A20A3A)" }}
+                data-testid="confirm-net-wallet-debit"
               >
-                {formatInr(walletDebitTotal)}
+                {formatInr(resolvedNetDebit)}
               </span>
             </div>
           </div>
