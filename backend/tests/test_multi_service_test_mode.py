@@ -24,6 +24,7 @@ from app.application.bankme_payin_adapter import MockPayInAdapter
 from app.application.bbps_service import bbps_unified_service
 from app.application.commercial_charges_service import CommercialChargesService
 from app.application.enterprise_payout_execution_service import EnterprisePayoutExecutionService
+from app.application.menu_favorite_service import MenuFavoriteService
 from app.application.mobile_recharge_service import MobileRechargeService
 from app.application.payin_dtos import BankMeWebhookPayload, CommonPayInRequest
 from app.application.payin_service import PayInService
@@ -767,6 +768,46 @@ async def test_credit_card_test_mode_fetch_pay_bulk_and_masking(multi_svc_env):
         )
         assert paid_ok["bbps_status"] == "SUCCESS"
         assert paid_ok["is_mock"] is True
+
+        # Regression check: /retailer/cards/pay confirms bill payment via ResolvedFavoriteIdentity
+        # without raising "'ResolvedFavoriteIdentity' object has no attribute 'user_public_id'".
+        resolved_ret = await MenuFavoriteService.resolve_authenticated_identity(
+            db=db,
+            request=None,
+            token_payload={
+                "sub": str(multi_svc_env["ret_uuid"]),
+                "user_type": "RETAILER",
+                "user_type_ref_id": 2,
+                "roles": ["RETAILER"],
+                "company_ref_id": 1,
+                "retailer_ref_id": 101,
+                "retailer_code": multi_svc_env["ret_code"],
+            },
+            current_user=None,
+        )
+        assert resolved_ret.user_public_id == str(multi_svc_env["ret_uuid"])
+        created_card = await RetailerCardService.create_card(
+            db,
+            resolved_ret,
+            card_name="Test Mode Card",
+            mobile_no="9876543210",
+            card_number="4111111111111111",
+            card_type="Visa",
+            bank_name="HDFC BANK",
+            bill_gen_day=10,
+            bill_due_day=25,
+            bill_amount=1200.00,
+        )
+        card_pay = await RetailerCardService.confirm_bill_payments(
+            db,
+            resolved_ret,
+            items=[{"card_ref_id": created_card["card"]["ref_id"]}],
+            confirmed=True,
+            mode="SINGLE",
+        )
+        assert card_pay["status"] == "SUCCESS"
+        assert card_pay["execution_mode"] == "TEST"
+        assert card_pay["is_mock"] is True
 
         # Ensure zero production wallet SP or HTTP calls
         real_w = (await db.execute(select(RetailerWalletModel).where(RetailerWalletModel.retailer_id == multi_svc_env["ret_uuid"]))).scalars().first()

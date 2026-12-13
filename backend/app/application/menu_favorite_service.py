@@ -310,6 +310,7 @@ class ResolvedFavoriteIdentity:
     actor_email: str
     retailer_code: Optional[str] = None
     retailer_name: Optional[str] = None
+    user_public_id: Optional[str] = None
 
 
 SERVICE_REF_ID_MAP: Dict[str, int] = {
@@ -755,6 +756,14 @@ class MenuFavoriteService:
                 user_ref_id = retailer_ref_id
                 actor_email = str(token_payload.get("email") or token_payload.get("mobile") or sub_str)
 
+        resolved_public_id: Optional[str] = None
+        if is_admin and admin_rec and getattr(admin_rec, "public_id", None):
+            resolved_public_id = str(admin_rec.public_id)
+        elif not is_admin and retailer_rec and getattr(retailer_rec, "public_id", None):
+            resolved_public_id = str(retailer_rec.public_id)
+        elif sub_str:
+            resolved_public_id = sub_str
+
         return ResolvedFavoriteIdentity(
             company_ref_id=int(effective_comp_ref),
             user_ref_id=int(user_ref_id),
@@ -767,6 +776,7 @@ class MenuFavoriteService:
             actor_email=actor_email,
             retailer_code=retailer_code,
             retailer_name=retailer_name,
+            user_public_id=resolved_public_id,
         )
 
     @classmethod

@@ -23,6 +23,8 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, status
+
+_STATUS_422 = getattr(status, "HTTP_422_UNPROCESSABLE_CONTENT", 422)
 from sqlalchemy import or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -88,7 +90,7 @@ def normalize_mobile(raw_mobile: str) -> str:
         digits = digits[1:]
     if not re.fullmatch(r"[6-9]\d{9}", digits):
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            status_code=_STATUS_422,
             detail="Please enter a valid 10-digit Indian mobile number.",
         )
     return digits
@@ -115,12 +117,12 @@ def normalize_and_validate_card_number(raw_card_number: str) -> Tuple[str, str, 
     digits = re.sub(r"\D", "", str(raw_card_number or ""))
     if len(digits) < 13 or len(digits) > 19:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            status_code=_STATUS_422,
             detail="Card number must contain between 13 and 19 digits.",
         )
     if not luhn_check(digits):
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            status_code=_STATUS_422,
             detail="Invalid credit card number (checksum verification failed).",
         )
     last4 = digits[-4:]
@@ -152,18 +154,18 @@ def parse_day_of_month(raw_val: Any, field_label: str) -> int:
                 day = datetime.strptime(cleaned[:10], "%Y-%m-%d").day
             except ValueError:
                 raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    status_code=_STATUS_422,
                     detail=f"{field_label} must be a valid day of month (1-31) or YYYY-MM-DD date.",
                 )
     else:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            status_code=_STATUS_422,
             detail=f"{field_label} must be a valid day of month (1-31).",
         )
 
     if day < 1 or day > 31:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            status_code=_STATUS_422,
             detail=f"{field_label} must be between 1 and 31.",
         )
     return day
@@ -254,6 +256,31 @@ def _require_retailer_scope(identity: ResolvedFavoriteIdentity) -> Tuple[int, in
             detail="Authenticated retailer & company context is required for Credit Card Management.",
         )
     return int(identity.company_ref_id), int(identity.retailer_ref_id)
+
+
+def _resolve_actor_uuid(
+    identity: ResolvedFavoriteIdentity,
+    *,
+    company_ref_id: int,
+    retailer_ref_id: int,
+    token_payload: Optional[Dict[str, Any]] = None,
+    db_public_id: Any = None,
+) -> uuid.UUID:
+    """Safely resolves a valid UUID for the authenticated retailer across JWT, DB, and test stubs."""
+    candidates = [
+        db_public_id,
+        (token_payload or {}).get("sub") if isinstance(token_payload, dict) else None,
+        getattr(identity, "user_public_id", None),
+    ]
+    for cand in candidates:
+        if isinstance(cand, uuid.UUID):
+            return cand
+        if cand:
+            try:
+                return uuid.UUID(str(cand))
+            except (ValueError, TypeError):
+                continue
+    return uuid.uuid5(uuid.NAMESPACE_DNS, f"near4you.retailer.{int(company_ref_id)}.{int(retailer_ref_id)}")
 
 
 async def _resolve_tenant_uuid(
@@ -674,7 +701,7 @@ class RetailerCardService:
         clean_name = re.sub(r"\s+", " ", str(card_name or "")).strip()
         if len(clean_name) < 2 or len(clean_name) > 150:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                status_code=_STATUS_422,
                 detail="Cardholder Name must be between 2 and 150 characters.",
             )
 
@@ -714,7 +741,7 @@ class RetailerCardService:
         clean_bank = re.sub(r"\s+", " ", str(bank_name or "")).strip()
         if not clean_bank and not bank_id:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                status_code=_STATUS_422,
                 detail="Bank Name is required.",
             )
         resolved_bank_id = bank_id
@@ -894,25 +921,30 @@ class RetailerCardService:
         clean_biller_id = str(biller_id or "").strip()
         if len(clean_biller_id) < 2:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                status_code=_STATUS_422,
                 detail="Please select a valid Credit Card Biller.",
             )
 
         clean_mobile = str(mobile_no or "").strip()
         if not clean_mobile.isdigit() or len(clean_mobile) != 10:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                status_code=_STATUS_422,
                 detail="Enter a valid 10-digit registered mobile number.",
             )
 
         raw_card = str(card_number or "").replace(" ", "").replace("-", "").strip()
         if not raw_card.isdigit() or not (15 <= len(raw_card) <= 16):
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                status_code=_STATUS_422,
                 detail="Enter a valid 15 or 16-digit credit card number.",
             )
 
-        user_uuid = uuid.UUID(str(token_payload.get("sub") or identity.user_public_id))
+        user_uuid = _resolve_actor_uuid(
+            identity,
+            company_ref_id=company_ref_id,
+            retailer_ref_id=retailer_ref_id,
+            token_payload=token_payload,
+        )
         user_ref_id = int(identity.retailer_ref_id or identity.user_ref_id or 0)
         user_type_ref_id = int(identity.user_type_ref_id or 2)
 
@@ -934,9 +966,9 @@ class RetailerCardService:
         except PermissionError as pe:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(pe))
         except ValueError as ve:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(ve))
+            raise HTTPException(status_code=_STATUS_422, detail=str(ve))
         except RuntimeError as re_err:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(re_err))
+            raise HTTPException(status_code=_STATUS_422, detail=str(re_err))
 
         return await cls.upsert_card_from_bbps_fetch(
             db,
@@ -1184,18 +1216,23 @@ class RetailerCardService:
 
         if not row.encrypted_card_ref or not row.biller_id:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                status_code=_STATUS_422,
                 detail="This saved card does not have a secure BBPS card reference. Please fetch the bill once with your card number to link it.",
             )
 
         decrypted = decrypt_receipt_token(row.encrypted_card_ref)
         if not decrypted or not decrypted.get("card"):
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                status_code=_STATUS_422,
                 detail="Unable to decrypt secure card reference. Please re-verify the card.",
             )
 
-        user_uuid = uuid.UUID(str(token_payload.get("sub") or identity.user_public_id))
+        user_uuid = _resolve_actor_uuid(
+            identity,
+            company_ref_id=company_ref_id,
+            retailer_ref_id=retailer_ref_id,
+            token_payload=token_payload,
+        )
         user_ref_id = int(identity.retailer_ref_id or identity.user_ref_id or 0)
         user_type_ref_id = int(identity.user_type_ref_id or 2)
 
@@ -1216,9 +1253,9 @@ class RetailerCardService:
         except PermissionError as pe:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(pe))
         except ValueError as ve:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(ve))
+            raise HTTPException(status_code=_STATUS_422, detail=str(ve))
         except RuntimeError as re_err:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(re_err))
+            raise HTTPException(status_code=_STATUS_422, detail=str(re_err))
 
         row.latest_bill_number = str(fetched_bill.get("bill_number") or "")[:100] or row.latest_bill_number
         row.latest_bill_date = str(fetched_bill.get("bill_date") or "")[:30] or row.latest_bill_date
@@ -1306,7 +1343,7 @@ class RetailerCardService:
             clean_name = re.sub(r"\s+", " ", card_name).strip()
             if len(clean_name) < 2 or len(clean_name) > 150:
                 raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    status_code=_STATUS_422,
                     detail="Cardholder Name must be between 2 and 150 characters.",
                 )
             row.card_name = clean_name
@@ -1322,7 +1359,7 @@ class RetailerCardService:
         if bill_amount is not None:
             if float(bill_amount) < 0:
                 raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    status_code=_STATUS_422,
                     detail="Bill amount cannot be negative.",
                 )
             row.bill_amount = round(float(bill_amount), 2)
@@ -1580,7 +1617,7 @@ class RetailerCardService:
             bill_amt = raw_amt.quantize(two_places, rounding=ROUND_HALF_UP)
             if bill_amt <= Decimal("0.00"):
                 raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    status_code=_STATUS_422,
                     detail=f"Please enter a valid bill amount (> ₹0) for {row.masked_card_no}.",
                 )
 
@@ -1669,9 +1706,13 @@ class RetailerCardService:
         if cc_mode.is_test_mode:
             scenario = (mock_scenario or "SUCCESS").strip().upper() if (allow_mock_scenario_control and mock_scenario) else "SUCCESS"
             grand_total = float(quote["summary"]["grand_total"])
-            retailer_uuid = uuid.UUID(str(identity.user_public_id)) if identity.user_public_id else uuid.uuid4()
             ret_row = (await db.execute(select(RetailerModel).where(RetailerModel.retailer_ref_id == retailer_ref_id))).scalars().first()
-            retailer_uuid = getattr(ret_row, "public_id", retailer_uuid)
+            retailer_uuid = _resolve_actor_uuid(
+                identity,
+                company_ref_id=company_ref_id,
+                retailer_ref_id=retailer_ref_id,
+                db_public_id=getattr(ret_row, "public_id", None),
+            )
             test_bal = await ServiceTestWalletEngine.get_balance(
                 db,
                 cmp_ref_id=company_ref_id,
