@@ -185,8 +185,9 @@ test.describe("Admin Ledger Transactions Report (/admin/reports/transactions)", 
           data: {
             companies: [{ id: "1", name: "Near4You", code: "N4Y" }],
             user_types: [
-              { user_type_ref_id: 2, code: "RETAILER", name: "Retailer Partner" },
-              { user_type_ref_id: 3, code: "DISTRIBUTOR", name: "Area Distributor" },
+              { user_type_ref_id: 2, code: "RETAILER", name: "Retailer" },
+              { user_type_ref_id: 3, code: "DISTRIBUTOR", name: "Distributor" },
+              { user_type_ref_id: 4, code: "SD", name: "Super Distributor" },
             ],
             services: ["MOBILE_RECHARGE", "PAYIN", "PAYOUT", "CREDIT_CARD", "QR_CODE"],
             vendors: ["CYRUS", "PAYU"],
@@ -283,25 +284,35 @@ test.describe("Admin Ledger Transactions Report (/admin/reports/transactions)", 
     expect(recordedQueries[0].hasAuth).toBe(true);
     expect(recordedQueries[0].cacheBust).toBeTruthy();
 
-    // 2. Verify Grid Density, Company dropdown, and Service dropdown are removed from this page
+    // 2. Verify Grid Density, Company dropdown/column/selector, and Service dropdown are removed from this page
     await expect(page.getByRole("button", { name: /density|grid view/i })).toHaveCount(0);
     await expect(page.getByRole("combobox", { name: /^Company$/i })).toHaveCount(0);
     await expect(page.getByRole("combobox", { name: /^Service$/i })).toHaveCount(0);
     await expect(page.getByText("All Companies")).toHaveCount(0);
     await expect(page.getByText("All Services")).toHaveCount(0);
+    await expect(page.locator("th", { hasText: /^Company$/i })).toHaveCount(0);
+    await expect(page.locator("table").getByText("Near4You")).toHaveCount(0);
+    await expect(page.getByPlaceholder("Search by Txn ID, Ref ID, Narration or User Name...")).toBeVisible();
 
-    // 3. Verify User Type dropdown uses DB name & sends user_type_ref_id
+    // Verify Columns menu does not include Company
+    await page.getByRole("button", { name: /columns/i }).click();
+    await expect(page.getByRole("menuitem", { name: /^Company$/i })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+
+    // 3. Verify User Type dropdown shows ONLY the 3 approved DB roles & sends user_type_ref_id
     await page.getByRole("combobox").filter({ hasText: "All User Types" }).click();
-    await expect(page.getByRole("option", { name: "Retailer Partner" })).toBeVisible();
-    await expect(page.getByRole("option", { name: "Area Distributor" })).toBeVisible();
-    await page.getByRole("option", { name: "Retailer Partner" }).click();
+    await expect(page.getByRole("option")).toHaveCount(4); // All User Types + 3 approved options
+    await expect(page.getByRole("option", { name: "Retailer", exact: true })).toBeVisible();
+    await expect(page.getByRole("option", { name: "Distributor", exact: true })).toBeVisible();
+    await expect(page.getByRole("option", { name: "Super Distributor", exact: true })).toBeVisible();
+    await page.getByRole("option", { name: "Retailer", exact: true }).click();
 
     await expect(page.getByText("TXN-TODAY-DR-001")).toBeVisible();
     await expect(page.getByText("TXN-TODAY-CR-002")).toHaveCount(0);
     expect(recordedQueries.some((q) => q.userTypeRefId === "2")).toBe(true);
 
     // Reset User Type to All User Types and test Status dropdown from DB
-    await page.getByRole("combobox").filter({ hasText: "Retailer Partner" }).click();
+    await page.getByRole("combobox").filter({ hasText: /^Retailer$/ }).click();
     await page.getByRole("option", { name: "All User Types" }).click();
     await page.getByRole("combobox").filter({ hasText: "All Statuses" }).click();
     await expect(page.getByRole("option", { name: "REVERSED" })).toBeVisible();

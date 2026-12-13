@@ -84,7 +84,6 @@ const formatINR = (val: number | undefined | null): string => {
 const TXN_REPORT_COLUMNS: ReportToggleableColumn[] = [
   { id: "date_time", label: "Date / Time" },
   { id: "txn_id", label: "Txn ID" },
-  { id: "company", label: "Company" },
   { id: "user_store", label: "User / Store" },
   { id: "user_type", label: "User Type" },
   { id: "vendor", label: "Vendor" },
@@ -1086,7 +1085,7 @@ export default function AdminTransactionReport() {
           </Grid>
         }
         searchValue={search}
-        searchPlaceholder="Search by Txn ID, Ref ID, Narration, User Name or Company..."
+        searchPlaceholder="Search by Txn ID, Ref ID, Narration or User Name..."
         onSearchChange={setSearch}
         onSearchClear={() => {
           setSearch("");
@@ -1158,11 +1157,6 @@ export default function AdminTransactionReport() {
                 {!hiddenColumns.has("txn_id") && (
                   <TableCell sx={{ bgcolor: "#F9FAFB", color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, minWidth: 150, whiteSpace: "nowrap", borderBottom: "1px solid #E5E7EB" }}>
                     Txn ID
-                  </TableCell>
-                )}
-                {!hiddenColumns.has("company") && (
-                  <TableCell sx={{ bgcolor: "#F9FAFB", color: "#059669", fontWeight: 800, fontSize: "11px", textTransform: "uppercase", py: 1.4, minWidth: 120, whiteSpace: "nowrap", borderBottom: "1px solid #E5E7EB" }}>
-                    Company
                   </TableCell>
                 )}
                 {!hiddenColumns.has("user_store") && (
@@ -1315,24 +1309,6 @@ export default function AdminTransactionReport() {
                               </IconButton>
                             </Tooltip>
                           </Stack>
-                        </TableCell>
-                      )}
-
-                      {/* Company */}
-                      {!hiddenColumns.has("company") && (
-                        <TableCell sx={{ py: rowDensityPadding, borderColor: "#F1F5F9", whiteSpace: "nowrap" }}>
-                          <Chip
-                            label={row.company_name || "—"}
-                            size="small"
-                            sx={{
-                              bgcolor: "rgba(37, 99, 235, 0.08)",
-                              color: "#2563EB",
-                              border: "1px solid rgba(37, 99, 235, 0.2)",
-                              fontWeight: 700,
-                              fontSize: "11px",
-                              height: 22,
-                            }}
-                          />
                         </TableCell>
                       )}
 
@@ -1675,16 +1651,10 @@ export default function AdminTransactionReport() {
             </Typography>
             <Paper elevation={0} sx={{ bgcolor: "#FFFFFF", border: "1px solid #E5E7EB", borderRadius: "12px", p: 2, mb: 2.5 }}>
               <Grid container spacing={1.5}>
-                <Grid item xs={6}>
+                <Grid item xs={12}>
                   <Typography variant="caption" sx={{ color: "#6B7280", fontWeight: 600 }}>Txn ID</Typography>
                   <Typography variant="body2" sx={{ fontFamily: "monospace", fontWeight: 700, color: "#111827", wordBreak: "break-all" }}>
                     {selectedTxn.txn_id}
-                  </Typography>
-                </Grid>
-                <Grid item xs={6}>
-                  <Typography variant="caption" sx={{ color: "#6B7280", fontWeight: 600 }}>Company</Typography>
-                  <Typography variant="body2" sx={{ fontWeight: 700, color: "#111827" }}>
-                    {selectedTxn.company_name} ({selectedTxn.company_code})
                   </Typography>
                 </Grid>
                 <Grid item xs={6}>

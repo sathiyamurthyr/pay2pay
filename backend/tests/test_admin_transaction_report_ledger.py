@@ -109,15 +109,15 @@ async def admin_ledger_env():
             ]
         )
 
-        # User types matching live user_type_ref_id + a SUPER_ADMIN entry that must be filtered for company admins
+        # User types matching live user_type_ref_id + extra roles (ADMIN, CRM, inactive) that must NOT appear
         db.add_all(
             [
                 UserTypeModel(
                     user_type_ref_id=1,
-                    user_type_code="SUPER_ADMIN",
-                    user_type_name="Platform Super Admin",
-                    code="SUPER_ADMIN",
-                    name="Platform Super Admin",
+                    user_type_code="ADMIN",
+                    user_type_name="Administrator",
+                    code="ADMIN",
+                    name="Administrator",
                     is_active=True,
                     is_deleted=False,
                 ),
@@ -136,6 +136,24 @@ async def admin_ledger_env():
                     user_type_name="Area Distributor",
                     code="DISTRIBUTOR",
                     name="Area Distributor",
+                    is_active=True,
+                    is_deleted=False,
+                ),
+                UserTypeModel(
+                    user_type_ref_id=4,
+                    user_type_code="SD",
+                    user_type_name="Super Distributor",
+                    code="SD",
+                    name="Super Distributor",
+                    is_active=True,
+                    is_deleted=False,
+                ),
+                UserTypeModel(
+                    user_type_ref_id=5,
+                    user_type_code="CRM",
+                    user_type_name="Customer Relationship Manager",
+                    code="CRM",
+                    name="Customer Relationship Manager",
                     is_active=True,
                     is_deleted=False,
                 ),
@@ -426,12 +444,15 @@ async def test_filters_load_user_types_and_statuses_from_db(admin_ledger_env):
     assert "no-store" in res.headers.get("cache-control", "")
     data = res.json()["data"]
 
-    # User types must come verbatim from DB user_type table without hardcoded IDs or inactive/superadmin leak
+    # User types must come verbatim from DB user_type table restricted ONLY to Retailer, Distributor, Super Distributor
     user_types = {u["user_type_ref_id"]: u for u in data["user_types"]}
-    assert 1 not in user_types  # SUPER_ADMIN excluded for company admin
-    assert 9 not in user_types  # inactive role excluded
+    assert set(user_types.keys()) == {2, 3, 4}
     assert user_types[2]["name"] == "Retailer Partner"
     assert user_types[3]["name"] == "Area Distributor"
+    assert user_types[4]["name"] == "Super Distributor"
+    assert 1 not in user_types  # ADMIN excluded
+    assert 5 not in user_types  # CRM excluded
+    assert 9 not in user_types  # inactive role excluded
 
     # Statuses must reflect real statuses from transactions table (SUCCESS, PENDING, REVERSED) without inactive hardcoded list
     assert set(data["statuses"]) >= {"SUCCESS", "PENDING", "REVERSED"}

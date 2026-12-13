@@ -561,6 +561,7 @@ async def get_admin_transaction_filter_options(
         companies = [{"id": str(r[0]), "name": r[1], "code": r[2]} for r in comp_res.fetchall()]
 
         # User Types directly from authoritative user_type master (NO hardcoded IDs or names)
+        # Restricted for this report to Retailer, Distributor, and Super Distributor
         ut_sql = """
             SELECT
                 user_type_ref_id,
@@ -569,10 +570,9 @@ async def get_admin_transaction_filter_options(
             FROM user_type
             WHERE COALESCE(is_deleted, FALSE) = FALSE
               AND COALESCE(is_active, TRUE) = TRUE
+              AND UPPER(COALESCE(NULLIF(TRIM(user_type_code), ''), NULLIF(TRIM(code), ''), '')) IN ('RETAILER', 'DISTRIBUTOR', 'SD', 'SUPER_DISTRIBUTOR')
+            ORDER BY user_type_ref_id ASC
         """
-        if not ctx.is_super_admin:
-            ut_sql += " AND UPPER(COALESCE(NULLIF(TRIM(user_type_code), ''), NULLIF(TRIM(code), ''), '')) NOT IN ('SUPER_ADMIN', 'SUPERADMIN', 'PLATFORM_ADMIN')"
-        ut_sql += " ORDER BY user_type_ref_id ASC"
         ut_res = await db.execute(text(ut_sql))
         user_types = [
             {
