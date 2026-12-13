@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.domain_resolver import get_domain_context, DomainCompanyContext
 from app.application.dependencies import CompanyContext, get_company_context
+from app.presentation.api.v1.transaction_report_router import _table_exists
 
 logger = logging.getLogger(__name__)
 
@@ -79,7 +80,10 @@ def build_admin_transactions_query(
     sort_by: str = "created_at",
     sort_order: str = "desc",
     limit: Optional[int] = None,
-    offset: Optional[int] = None
+    offset: Optional[int] = None,
+    include_mock_ledger: bool = True,
+    include_retailer_verifications: bool = True,
+    include_user_type_table: bool = True,
 ) -> Tuple[str, str, Dict[str, Any]]:
     params: Dict[str, Any] = {}
 
@@ -203,19 +207,121 @@ def build_admin_transactions_query(
     sort_col = sort_col_map.get(sort_by.lower(), "u.created_at")
     sort_dir = "ASC" if str(sort_order).lower() == "asc" else "DESC"
 
-    cte_sql = """
+    ut_select_code = (
+        "COALESCE(NULLIF(TRIM(ut.user_type_code), ''), NULLIF(TRIM(ut.code), ''), NULLIF(TRIM(t.user_type), ''), 'RETAILER')"
+        if include_user_type_table
+        else "COALESCE(NULLIF(TRIM(t.user_type), ''), 'RETAILER')"
+    )
+    ut_select_name = (
+        "COALESCE(NULLIF(TRIM(ut.user_type_name), ''), NULLIF(TRIM(ut.name), ''), NULLIF(TRIM(t.user_type), ''), 'Retailer')"
+        if include_user_type_table
+        else "COALESCE(NULLIF(TRIM(t.user_type), ''), 'Retailer')"
+    )
+    ut_ref_select = "COALESCE(t.user_type_ref_id, ut.user_type_ref_id)" if include_user_type_table else "t.user_type_ref_id"
+    ut_join_sql = """
+        LEFT JOIN user_type ut ON (
+            (t.user_type_ref_id IS NOT NULL AND t.user_type_ref_id = ut.user_type_ref_id)
+            OR (t.user_type_ref_id IS NULL AND (UPPER(t.user_type) = UPPER(ut.user_type_code) OR UPPER(t.user_type) = UPPER(ut.code)))
+        )
+    """ if include_user_type_table else ""
+
+    rv_mobile_sql = """
+            COALESCE(
+                (
+                    SELECT rv.mobile_number
+                    FROM retailer_verifications rv
+                    WHERE rv.retailer_id = r.retailer_code OR rv.retailer_id = CAST(r.public_id AS TEXT)
+                    ORDER BY rv.id DESC
+                    LIMIT 1
+                ),
+                '—'
+            )
+    """ if include_retailer_verifications else "'—'"
+
+    mock_union_sql = ""
+    if include_mock_ledger:
+        mock_ut_code = "COALESCE(NULLIF(TRIM(ut.user_type_code), ''), NULLIF(TRIM(ut.code), ''), 'RETAILER')" if include_user_type_table else "'RETAILER'"
+        mock_ut_name = "COALESCE(NULLIF(TRIM(ut.user_type_name), ''), NULLIF(TRIM(ut.name), ''), 'Retailer')" if include_user_type_table else "'Retailer'"
+        mock_ut_join = "LEFT JOIN user_type ut ON ut.user_type_ref_id = ml.user_type_ref_id" if include_user_type_table else ""
+        mock_union_sql = f"""
+        UNION ALL
+        -- 2. Isolated Test Mode Ledger Entries (mobile_recharge_mock_wallet_ledger)
+        SELECT
+            (1000000000 + ml.mobile_recharge_mock_wallet_ledger_ref_id) AS sort_seq,
+            COALESCE(CAST(ml.public_id AS TEXT), 'MOCK-' || CAST(ml.mobile_recharge_mock_wallet_ledger_ref_id AS TEXT)) AS public_id,
+            COALESCE(NULLIF(TRIM(ml.order_id), ''), ml.txn_id) AS txn_id,
+            ml.txn_id AS ref_id,
+            CASE
+                WHEN UPPER(COALESCE(ml.service_name, '')) LIKE 'PAYOUT_TEST%' OR UPPER(COALESCE(ml.service_name, '')) LIKE 'MOCK_PAYOUT%' THEN 'PAYOUT'
+                WHEN UPPER(COALESCE(ml.service_name, '')) LIKE 'CC_BILL_PAY%' THEN 'CREDIT_CARD'
+                WHEN UPPER(COALESCE(ml.service_name, '')) LIKE 'PAYIN_%' THEN 'PAYIN'
+                WHEN UPPER(COALESCE(ml.service_name, '')) LIKE 'QR_%' THEN 'QR_CODE'
+                ELSE UPPER(COALESCE(ml.service_name, 'TEST_TXN'))
+            END AS service_name,
+            'TEST_WALLET' AS wallet_type,
+            TRUE AS is_mock,
+            ml.user_type_ref_id AS user_type_ref_id,
+            {mock_ut_code} AS user_type,
+            {mock_ut_name} AS user_type_name,
+            UPPER(COALESCE(ml.entry_type, 'DEBIT')) AS entry_type,
+            COALESCE(CAST(ml.amount AS FLOAT), 0.0) AS amount,
+            COALESCE(CAST(ml.balance_before AS FLOAT), 0.0) AS balance_before,
+            COALESCE(CAST(ml.balance_after AS FLOAT), 0.0) AS balance_after,
+            CASE WHEN UPPER(COALESCE(ml.entry_type, 'DEBIT')) = 'CREDIT' THEN COALESCE(CAST(ml.amount AS FLOAT), 0.0) ELSE 0.0 END AS cr,
+            CASE WHEN UPPER(COALESCE(ml.entry_type, 'DEBIT')) = 'DEBIT' THEN COALESCE(CAST(ml.amount AS FLOAT), 0.0) ELSE 0.0 END AS dr,
+            CASE
+                WHEN UPPER(COALESCE(ml.mock_scenario, 'SUCCESS')) IN ('FAILED', 'FAIL', 'ERROR', 'TIMEOUT', 'INSUFFICIENT_BALANCE') THEN 'FAILED'
+                WHEN UPPER(COALESCE(ml.mock_scenario, 'SUCCESS')) IN ('PENDING', 'PROCESSING') THEN 'PENDING'
+                WHEN UPPER(COALESCE(ml.mock_scenario, 'SUCCESS')) IN ('REVERSED', 'REVERSAL') THEN 'REVERSED'
+                ELSE 'SUCCESS'
+            END AS status,
+            COALESCE(ml.narration, '[TEST MODE] ' || COALESCE(ml.service_name, '')) AS narration,
+            r.tenant_id AS tenant_id,
+            c.public_id AS company_id,
+            ml.cmp_ref_id AS company_ref_id,
+            COALESCE(c.company_name, '') AS company_name,
+            COALESCE(c.company_code, '') AS company_code,
+            COALESCE(ml.retailer_uuid, r.public_id) AS retailer_id,
+            NULL AS dist_id,
+            NULL AS sd_id,
+            NULL AS rm_id,
+            NULL AS vendor_id,
+            'MOCK_SANDBOX' AS vendor_name,
+            ml.txn_id AS service_ref,
+            ml.txn_id AS vendor_ref,
+            CASE
+                WHEN UPPER(COALESCE(ml.entry_type, '')) = 'CREDIT' AND UPPER(COALESCE(ml.service_name, '')) LIKE '%COMMISSION%' THEN 'COMMISSION'
+                WHEN UPPER(COALESCE(ml.entry_type, '')) = 'CREDIT' AND UPPER(COALESCE(ml.service_name, '')) LIKE '%REVERS%' THEN 'REVERSAL'
+                ELSE 'SERVICE'
+            END AS transaction_source,
+            COALESCE(r.store_name, r.owner_name, 'Retailer') AS user_name,
+            COALESCE(r.retailer_code, CAST(r.public_id AS TEXT), CAST(ml.retailer_uuid AS TEXT), '—') AS user_code,
+            '—' AS user_mobile,
+            COALESCE(CAST(r.public_id AS TEXT), CAST(ml.retailer_uuid AS TEXT), CAST(ml.user_ref_id AS TEXT)) AS user_id,
+            'TEST_MODE_ENGINE' AS created_by,
+            'TEST_MODE_ENGINE' AS updated_by,
+            ml.created_at AS created_at,
+            ml.created_at AS updated_at
+        FROM mobile_recharge_mock_wallet_ledger ml
+        LEFT JOIN company c ON ml.cmp_ref_id = c.company_ref_id
+        LEFT JOIN retailer r ON (r.retailer_ref_id = ml.user_ref_id OR r.public_id = ml.retailer_uuid)
+        {mock_ut_join}
+        """
+
+    cte_sql = f"""
     WITH unified_txns AS (
         -- 1. Core transactions table (Single Source of Truth)
         SELECT
             t.transactions_ref_id AS sort_seq,
-            t.public_id,
+            CAST(t.public_id AS TEXT) AS public_id,
             t.txn_id,
             t.ref_id,
             t.service_name,
             t.wallet_type,
-            COALESCE(t.user_type_ref_id, ut.user_type_ref_id) AS user_type_ref_id,
-            COALESCE(NULLIF(TRIM(ut.user_type_code), ''), NULLIF(TRIM(ut.code), ''), NULLIF(TRIM(t.user_type), ''), 'RETAILER') AS user_type,
-            COALESCE(NULLIF(TRIM(ut.user_type_name), ''), NULLIF(TRIM(ut.name), ''), NULLIF(TRIM(t.user_type), ''), 'Retailer') AS user_type_name,
+            CASE WHEN UPPER(COALESCE(t.wallet_type, '')) = 'TEST_WALLET' THEN TRUE ELSE FALSE END AS is_mock,
+            {ut_ref_select} AS user_type_ref_id,
+            {ut_select_code} AS user_type,
+            {ut_select_name} AS user_type_name,
             t.entry_type,
             COALESCE(CAST(t.amount AS FLOAT), 0.0) AS amount,
             COALESCE(CAST(t.balance_before AS FLOAT), 0.0) AS balance_before,
@@ -250,16 +356,7 @@ def build_admin_transactions_query(
             END AS transaction_source,
             COALESCE(t.retailer_name, r.store_name, r.owner_name, 'Retailer') AS user_name,
             COALESCE(r.retailer_code, CAST(r.public_id AS TEXT), '—') AS user_code,
-            COALESCE(
-                (
-                    SELECT rv.mobile_number
-                    FROM retailer_verifications rv
-                    WHERE rv.retailer_id = r.retailer_code OR rv.retailer_id = CAST(r.public_id AS TEXT)
-                    ORDER BY rv.id DESC
-                    LIMIT 1
-                ),
-                '—'
-            ) AS user_mobile,
+            {rv_mobile_sql} AS user_mobile,
             COALESCE(CAST(r.public_id AS TEXT), CAST(t.retailer_id AS TEXT)) AS user_id,
             COALESCE(CAST(t.created_by AS TEXT), 'SYSTEM') AS created_by,
             COALESCE(CAST(t.updated_by AS TEXT), 'SYSTEM') AS updated_by,
@@ -268,11 +365,9 @@ def build_admin_transactions_query(
         FROM transactions t
         LEFT JOIN company c ON (t.company_id = c.public_id OR (t.company_id IS NULL AND t.company_ref_id = c.company_ref_id))
         LEFT JOIN retailer r ON (t.retailer_id = r.public_id OR (t.retailer_id IS NULL AND t.retailer_ref_id = r.retailer_ref_id))
-        LEFT JOIN user_type ut ON (
-            (t.user_type_ref_id IS NOT NULL AND t.user_type_ref_id = ut.user_type_ref_id)
-            OR (t.user_type_ref_id IS NULL AND (UPPER(t.user_type) = UPPER(ut.user_type_code) OR UPPER(t.user_type) = UPPER(ut.code)))
-        )
+        {ut_join_sql}
         WHERE COALESCE(t.is_deleted, FALSE) = FALSE
+        {mock_union_sql}
     )
     """
 
@@ -348,6 +443,9 @@ async def get_admin_transaction_report(
     if not ctx.is_super_admin:
         effective_company_id = domain_ctx.company_code or (str(domain_ctx.company_id) if domain_ctx.company_id else None)
     offset = (page - 1) * limit
+    has_mock = await _table_exists(db, "mobile_recharge_mock_wallet_ledger")
+    has_rv = await _table_exists(db, "retailer_verifications")
+    has_ut = await _table_exists(db, "user_type")
     final_sql, count_sql, params = build_admin_transactions_query(
         company_id=effective_company_id,
         company_ref_id=effective_company_ref_id,
@@ -367,7 +465,10 @@ async def get_admin_transaction_report(
         sort_by=sort_by,
         sort_order=sort_order,
         limit=limit,
-        offset=offset
+        offset=offset,
+        include_mock_ledger=has_mock,
+        include_retailer_verifications=has_rv,
+        include_user_type_table=has_ut,
     )
 
     try:
@@ -432,6 +533,7 @@ async def get_admin_transaction_report(
                 "vendor_reference": d.get("vendor_ref") or "—",
                 "narration": d.get("narration") or "—",
                 "wallet_type": (d.get("wallet_type") or "MAIN").upper(),
+                "is_mock": bool(d.get("is_mock")) or str(d.get("wallet_type") or "").upper() == "TEST_WALLET",
                 "created_by": d.get("created_by") or "SYSTEM",
             })
 
@@ -486,6 +588,9 @@ async def get_admin_transaction_summary(
     effective_company_ref_id = None if ctx.is_super_admin else getattr(domain_ctx, "cmp_ref_id", ctx.company_ref_id)
     if not ctx.is_super_admin:
         effective_company_id = domain_ctx.company_code or (str(domain_ctx.company_id) if domain_ctx.company_id else None)
+    has_mock = await _table_exists(db, "mobile_recharge_mock_wallet_ledger")
+    has_rv = await _table_exists(db, "retailer_verifications")
+    has_ut = await _table_exists(db, "user_type")
     _, count_sql, params = build_admin_transactions_query(
         company_id=effective_company_id,
         company_ref_id=effective_company_ref_id,
@@ -501,7 +606,10 @@ async def get_admin_transaction_summary(
         to_date=to_date,
         min_amount=min_amount,
         max_amount=max_amount,
-        search=search
+        search=search,
+        include_mock_ledger=has_mock,
+        include_retailer_verifications=has_rv,
+        include_user_type_table=has_ut,
     )
 
     try:
@@ -584,7 +692,7 @@ async def get_admin_transaction_filter_options(
             if r[0] is not None
         ]
 
-        # Services from transactions (scoped by company for non-super-admin)
+        # Services from transactions + isolated mock ledger (scoped by company for non-super-admin)
         if comp_ref is not None:
             svc_res = await db.execute(
                 text("SELECT DISTINCT service_name FROM transactions WHERE company_ref_id = :cid AND service_name IS NOT NULL AND COALESCE(is_deleted, FALSE) = FALSE ORDER BY service_name"),
@@ -592,7 +700,31 @@ async def get_admin_transaction_filter_options(
             )
         else:
             svc_res = await db.execute(text("SELECT DISTINCT service_name FROM transactions WHERE service_name IS NOT NULL AND COALESCE(is_deleted, FALSE) = FALSE ORDER BY service_name"))
-        services = [r[0] for r in svc_res.fetchall() if r[0]]
+        services_set = {str(r[0]).strip().upper() for r in svc_res.fetchall() if r[0]}
+        has_mock_tbl = await _table_exists(db, "mobile_recharge_mock_wallet_ledger")
+        if has_mock_tbl:
+            try:
+                m_svc_sql = """
+                    SELECT DISTINCT CASE
+                        WHEN UPPER(COALESCE(service_name, '')) LIKE 'PAYOUT_TEST%' OR UPPER(COALESCE(service_name, '')) LIKE 'MOCK_PAYOUT%' THEN 'PAYOUT'
+                        WHEN UPPER(COALESCE(service_name, '')) LIKE 'CC_BILL_PAY%' THEN 'CREDIT_CARD'
+                        WHEN UPPER(COALESCE(service_name, '')) LIKE 'PAYIN_%' THEN 'PAYIN'
+                        WHEN UPPER(COALESCE(service_name, '')) LIKE 'QR_%' THEN 'QR_CODE'
+                        ELSE UPPER(COALESCE(service_name, 'TEST_TXN'))
+                    END
+                    FROM mobile_recharge_mock_wallet_ledger
+                    WHERE service_name IS NOT NULL
+                """
+                if comp_ref is not None:
+                    m_svc_res = await db.execute(text(m_svc_sql + " AND cmp_ref_id = :cid"), {"cid": comp_ref})
+                else:
+                    m_svc_res = await db.execute(text(m_svc_sql))
+                for r in m_svc_res.fetchall():
+                    if r[0]:
+                        services_set.add(str(r[0]).strip().upper())
+            except Exception:
+                pass
+        services = sorted(services_set)
 
         # Vendors from transactions
         if comp_ref is not None:
@@ -602,7 +734,10 @@ async def get_admin_transaction_filter_options(
             )
         else:
             ven_res = await db.execute(text("SELECT DISTINCT vendor_name FROM transactions WHERE vendor_name IS NOT NULL AND vendor_name != '' AND COALESCE(is_deleted, FALSE) = FALSE ORDER BY vendor_name"))
-        vendors = [r[0] for r in ven_res.fetchall() if r[0]]
+        vendors_set = {str(r[0]).strip() for r in ven_res.fetchall() if r[0]}
+        if has_mock_tbl:
+            vendors_set.add("MOCK_SANDBOX")
+        vendors = sorted(vendors_set)
 
         # Transaction Sources
         sources = [
@@ -784,6 +919,9 @@ async def export_admin_transactions_csv(
     effective_company_ref_id = None if ctx.is_super_admin else getattr(domain_ctx, "cmp_ref_id", ctx.company_ref_id)
     if not ctx.is_super_admin:
         effective_company_id = domain_ctx.company_code or (str(domain_ctx.company_id) if domain_ctx.company_id else None)
+    has_mock = await _table_exists(db, "mobile_recharge_mock_wallet_ledger")
+    has_rv = await _table_exists(db, "retailer_verifications")
+    has_ut = await _table_exists(db, "user_type")
     final_sql, _, params = build_admin_transactions_query(
         company_id=effective_company_id,
         company_ref_id=effective_company_ref_id,
@@ -803,7 +941,10 @@ async def export_admin_transactions_csv(
         sort_by=sort_by,
         sort_order=sort_order,
         limit=50000,
-        offset=0
+        offset=0,
+        include_mock_ledger=has_mock,
+        include_retailer_verifications=has_rv,
+        include_user_type_table=has_ut,
     )
 
     try:
@@ -907,14 +1048,65 @@ async def get_admin_transaction_detail(
                 r.owner_name,
                 r.retailer_code
             FROM transactions t
-            LEFT JOIN company c ON t.company_id = c.public_id
-            LEFT JOIN retailer r ON t.retailer_id = r.public_id
-            WHERE t.txn_id = :txn_id OR CAST(t.public_id AS TEXT) = :txn_id
-            ORDER BY t.created_at DESC
+            LEFT JOIN company c ON (t.company_id = c.public_id OR (t.company_id IS NULL AND t.company_ref_id = c.company_ref_id))
+            LEFT JOIN retailer r ON (t.retailer_id = r.public_id OR (t.retailer_id IS NULL AND t.retailer_ref_id = r.retailer_ref_id))
+            WHERE t.txn_id = :txn_id OR t.ref_id = :txn_id OR CAST(t.public_id AS TEXT) = :txn_id
+            ORDER BY t.created_at DESC, t.transactions_ref_id DESC
             LIMIT 1
         """), {"txn_id": txn_id})
-        
+
         row = txn_res.fetchone()
+        if not row and await _table_exists(db, "mobile_recharge_mock_wallet_ledger"):
+            mock_res = await db.execute(text("""
+                SELECT
+                    ml.mobile_recharge_mock_wallet_ledger_ref_id,
+                    ml.public_id,
+                    ml.cmp_ref_id,
+                    ml.user_type_ref_id,
+                    ml.user_ref_id,
+                    ml.retailer_uuid,
+                    COALESCE(NULLIF(TRIM(ml.order_id), ''), ml.txn_id) AS txn_id,
+                    ml.txn_id AS ref_id,
+                    CASE
+                        WHEN UPPER(COALESCE(ml.service_name, '')) LIKE 'PAYOUT_TEST%' OR UPPER(COALESCE(ml.service_name, '')) LIKE 'MOCK_PAYOUT%' THEN 'PAYOUT'
+                        WHEN UPPER(COALESCE(ml.service_name, '')) LIKE 'CC_BILL_PAY%' THEN 'CREDIT_CARD'
+                        WHEN UPPER(COALESCE(ml.service_name, '')) LIKE 'PAYIN_%' THEN 'PAYIN'
+                        WHEN UPPER(COALESCE(ml.service_name, '')) LIKE 'QR_%' THEN 'QR_CODE'
+                        ELSE UPPER(COALESCE(ml.service_name, 'TEST_TXN'))
+                    END AS service_name,
+                    'TEST_WALLET' AS wallet_type,
+                    'RETAILER' AS user_type,
+                    ml.entry_type,
+                    ml.amount,
+                    ml.balance_before,
+                    ml.balance_after,
+                    CASE
+                        WHEN UPPER(COALESCE(ml.mock_scenario, 'SUCCESS')) IN ('FAILED', 'FAIL', 'ERROR', 'TIMEOUT', 'INSUFFICIENT_BALANCE') THEN 'FAILED'
+                        WHEN UPPER(COALESCE(ml.mock_scenario, 'SUCCESS')) IN ('PENDING', 'PROCESSING') THEN 'PENDING'
+                        WHEN UPPER(COALESCE(ml.mock_scenario, 'SUCCESS')) IN ('REVERSED', 'REVERSAL') THEN 'REVERSED'
+                        ELSE 'SUCCESS'
+                    END AS status,
+                    ml.narration,
+                    ml.created_at,
+                    'TEST_MODE_ENGINE' AS created_by,
+                    'MOCK_SANDBOX' AS vendor_name,
+                    c.public_id AS company_id,
+                    c.company_name,
+                    c.company_code,
+                    r.store_name,
+                    r.owner_name,
+                    r.retailer_code
+                FROM mobile_recharge_mock_wallet_ledger ml
+                LEFT JOIN company c ON ml.cmp_ref_id = c.company_ref_id
+                LEFT JOIN retailer r ON (r.retailer_ref_id = ml.user_ref_id OR r.public_id = ml.retailer_uuid)
+                WHERE ml.txn_id = :txn_id
+                   OR ml.order_id = :txn_id
+                   OR CAST(ml.public_id AS TEXT) = :txn_id
+                   OR ('MOCK-' || CAST(ml.mobile_recharge_mock_wallet_ledger_ref_id AS TEXT)) = :txn_id
+                ORDER BY ml.created_at DESC, ml.mobile_recharge_mock_wallet_ledger_ref_id DESC
+                LIMIT 1
+            """), {"txn_id": txn_id})
+            row = mock_res.fetchone()
         if not row:
             raise HTTPException(
                 status_code=http_status.HTTP_404_NOT_FOUND,
@@ -922,19 +1114,32 @@ async def get_admin_transaction_detail(
             )
 
         d = dict(row._mapping)
-        if not ctx.is_super_admin and domain_ctx.company_id and d.get("company_id") and str(d.get("company_id")) != str(domain_ctx.company_id):
-            raise HTTPException(status_code=http_status.HTTP_403_FORBIDDEN, detail="Forbidden: Transaction belongs to another company.")
+        if not ctx.is_super_admin:
+            dom_cmp_ref = getattr(domain_ctx, "cmp_ref_id", None) or ctx.company_ref_id
+            row_cmp_ref = d.get("company_ref_id") or d.get("cmp_ref_id")
+            if dom_cmp_ref is not None and row_cmp_ref is not None:
+                if int(row_cmp_ref) != int(dom_cmp_ref):
+                    raise HTTPException(status_code=http_status.HTTP_403_FORBIDDEN, detail="Forbidden: Transaction belongs to another company.")
+            elif domain_ctx.company_id and d.get("company_id"):
+                try:
+                    same_comp = uuid.UUID(str(d.get("company_id"))) == uuid.UUID(str(domain_ctx.company_id))
+                except Exception:
+                    same_comp = str(d.get("company_id")) == str(domain_ctx.company_id)
+                if not same_comp:
+                    raise HTTPException(status_code=http_status.HTTP_403_FORBIDDEN, detail="Forbidden: Transaction belongs to another company.")
         dt_val = d.get("created_at")
         formatted_dt = dt_val.astimezone(IST).strftime("%d-%b-%Y %I:%M:%S %p") if isinstance(dt_val, datetime) else str(dt_val or "")
 
         # Fetch audit logs from transaction_audit_logs if present
-        audit_res = await db.execute(text("""
-            SELECT action, previous_status, new_status, actor_type, actor_id, details, created_at
-            FROM transaction_audit_logs
-            WHERE transaction_reference = :txn_id OR transaction_reference = :ref_id
-            ORDER BY created_at ASC
-        """), {"txn_id": d.get("txn_id"), "ref_id": d.get("ref_id") or d.get("txn_id")})
-        audit_rows = audit_res.fetchall()
+        audit_rows = []
+        if await _table_exists(db, "transaction_audit_logs"):
+            audit_res = await db.execute(text("""
+                SELECT action, previous_status, new_status, actor_type, actor_id, details, created_at
+                FROM transaction_audit_logs
+                WHERE transaction_reference = :txn_id OR transaction_reference = :ref_id
+                ORDER BY created_at ASC
+            """), {"txn_id": d.get("txn_id"), "ref_id": d.get("ref_id") or d.get("txn_id")})
+            audit_rows = audit_res.fetchall()
 
         audit_trail = []
         if audit_rows:
@@ -1036,6 +1241,7 @@ async def get_admin_transaction_detail(
                 "vendor_reference": d.get("ref_id") or "—",
                 "service_reference": d.get("ref_id") or d.get("txn_id") or "—",
                 "wallet_type": (d.get("wallet_type") or "MAIN").upper(),
+                "is_mock": str(d.get("wallet_type") or "").upper() == "TEST_WALLET",
                 "audit_trail": audit_trail
             }
         }

@@ -715,3 +715,236 @@ class ServiceTestWalletEngine:
             narration=narration,
             timestamp=datetime.now(timezone.utc).isoformat(),
         )
+
+    @classmethod
+    async def _apply_payout_split_entries(
+        cls,
+        db: AsyncSession,
+        *,
+        cmp_ref_id: int,
+        user_type_ref_id: int,
+        user_ref_id: int,
+        retailer_uuid: uuid.UUID,
+        retailer_code: Optional[str],
+        order_id: str,
+        entry_type: str,
+        principal_amount: float,
+        service_fee_amount: float,
+        gst_amount: float,
+        mock_scenario: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Shared atomic sequential splitter for Test Mode Payout debits and reversals."""
+        entry_up = entry_type.strip().upper()
+        is_credit = entry_up == "CREDIT"
+        principal_d = _d2(principal_amount)
+        charge_d = _d2(service_fee_amount)
+        gst_d = _d2(gst_amount)
+        total_d = _d2(principal_d + charge_d + gst_d)
+
+        if total_d <= Decimal("0.00"):
+            return {
+                "success": False,
+                "error_code": "INVALID_AMOUNT",
+                "error_message": "Payout total amount must be greater than zero.",
+            }
+
+        prefix = "TREV" if is_credit else "TPAY"
+        dup_ids = [
+            f"{prefix}-PRIN-{order_id}",
+            f"{prefix}-CHG-{order_id}",
+            f"{prefix}-GST-{order_id}",
+            f"{prefix}-{order_id}",
+        ]
+        existing = (
+            await db.execute(
+                select(MobileRechargeMockWalletLedgerModel).where(
+                    MobileRechargeMockWalletLedgerModel.order_id == order_id,
+                    MobileRechargeMockWalletLedgerModel.entry_type == entry_up,
+                    MobileRechargeMockWalletLedgerModel.txn_id.in_(dup_ids),
+                )
+            )
+        ).scalars().first()
+        if existing:
+            return {
+                "success": False,
+                "error_code": "DUPLICATE_REVERSAL" if is_credit else "DUPLICATE_TRANSACTION",
+                "error_message": f"Duplicate payout ledger {entry_up.lower()} detected for {order_id}.",
+                "balance_before": float(existing.balance_before),
+                "balance_after": float(existing.balance_after),
+            }
+
+        wallet = await cls.get_or_init_wallet(
+            db,
+            cmp_ref_id=cmp_ref_id,
+            user_type_ref_id=user_type_ref_id,
+            user_ref_id=user_ref_id,
+            retailer_uuid=retailer_uuid,
+            retailer_code=retailer_code,
+        )
+        before_d = _d2(wallet.balance)
+        if not is_credit and before_d < total_d:
+            return {
+                "success": False,
+                "error_code": "INSUFFICIENT_BALANCE",
+                "error_message": f"Insufficient TEST wallet balance. Required: ₹{total_d:.2f}, Available: ₹{before_d:.2f}",
+                "balance_before": float(before_d),
+                "balance_after": float(before_d),
+            }
+
+        components = [
+            (
+                f"{prefix}-PRIN-{order_id}",
+                "PAYOUT_TEST_REVERSAL" if is_credit else "PAYOUT_TEST",
+                principal_d,
+                principal_d,
+                Decimal("0.00"),
+                Decimal("0.00"),
+                (
+                    f"[TEST MODE] Reversal – Payout Principal Amount (Original TID: {order_id})"
+                    if is_credit
+                    else f"[TEST MODE] Payout Principal Amount (TID: {order_id})"
+                ),
+            ),
+            (
+                f"{prefix}-CHG-{order_id}",
+                "PAYOUT_TEST_CHARGE_REVERSAL" if is_credit else "PAYOUT_TEST_CHARGE",
+                charge_d,
+                Decimal("0.00"),
+                charge_d,
+                Decimal("0.00"),
+                (
+                    f"[TEST MODE] Reversal – Payout Service Charges (Original TID: {order_id})"
+                    if is_credit
+                    else f"[TEST MODE] Payout Service Charges (TID: {order_id})"
+                ),
+            ),
+            (
+                f"{prefix}-GST-{order_id}",
+                "PAYOUT_TEST_GST_REVERSAL" if is_credit else "PAYOUT_TEST_GST",
+                gst_d,
+                Decimal("0.00"),
+                Decimal("0.00"),
+                gst_d,
+                (
+                    f"[TEST MODE] Reversal – GST on Payout Service Charges (Original TID: {order_id})"
+                    if is_credit
+                    else f"[TEST MODE] GST on Payout Service Charges (TID: {order_id})"
+                ),
+            ),
+        ]
+
+        running = before_d
+        posted_entries: List[Dict[str, Any]] = []
+        scen_val = (mock_scenario or "REVERSED") if is_credit else mock_scenario
+        for ledger_txn_id, svc_name, comp_amt, p_val, c_val, g_val, narr in components:
+            if comp_amt <= Decimal("0.00"):
+                continue
+            line_before = running
+            line_after = _d2(running + comp_amt) if is_credit else _d2(running - comp_amt)
+            db.add(
+                MobileRechargeMockWalletLedgerModel(
+                    cmp_ref_id=cmp_ref_id,
+                    user_type_ref_id=user_type_ref_id,
+                    user_ref_id=user_ref_id,
+                    retailer_uuid=retailer_uuid,
+                    order_id=order_id,
+                    txn_id=ledger_txn_id,
+                    entry_type=entry_up,
+                    service_name=svc_name,
+                    amount=float(comp_amt),
+                    principal_amount=float(p_val),
+                    service_fee=float(c_val),
+                    gst_amount=float(g_val),
+                    commission_amount=0.0,
+                    balance_before=float(line_before),
+                    balance_after=float(line_after),
+                    mock_scenario=scen_val,
+                    narration=narr,
+                )
+            )
+            await db.flush()
+            posted_entries.append({
+                "ledger_txn_id": ledger_txn_id,
+                "service_name": svc_name,
+                "description": narr,
+                "entry_type": entry_up,
+                "amount": float(comp_amt),
+                "opening_balance": float(line_before),
+                "closing_balance": float(line_after),
+            })
+            running = line_after
+
+        wallet.balance = float(running)
+        await db.flush()
+        return {
+            "success": True,
+            "order_id": order_id,
+            "balance_before": float(before_d),
+            "balance_after": float(running),
+            "total_amount": float(total_d),
+            "entries": posted_entries,
+        }
+
+    @classmethod
+    async def post_payout_split_entries(
+        cls,
+        db: AsyncSession,
+        *,
+        cmp_ref_id: int,
+        user_type_ref_id: int,
+        user_ref_id: int,
+        retailer_uuid: uuid.UUID,
+        retailer_code: Optional[str],
+        order_id: str,
+        principal_amount: float,
+        service_fee_amount: float,
+        gst_amount: float,
+        mock_scenario: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Post up to 3 separate sequential DEBIT ledger entries for Payout (Principal, Service Charges, GST)."""
+        return await cls._apply_payout_split_entries(
+            db,
+            cmp_ref_id=cmp_ref_id,
+            user_type_ref_id=user_type_ref_id,
+            user_ref_id=user_ref_id,
+            retailer_uuid=retailer_uuid,
+            retailer_code=retailer_code,
+            order_id=order_id,
+            entry_type="DEBIT",
+            principal_amount=principal_amount,
+            service_fee_amount=service_fee_amount,
+            gst_amount=gst_amount,
+            mock_scenario=mock_scenario,
+        )
+
+    @classmethod
+    async def reverse_payout_split_entries(
+        cls,
+        db: AsyncSession,
+        *,
+        cmp_ref_id: int,
+        user_type_ref_id: int,
+        user_ref_id: int,
+        retailer_uuid: uuid.UUID,
+        retailer_code: Optional[str],
+        order_id: str,
+        principal_amount: float,
+        service_fee_amount: float,
+        gst_amount: float,
+        mock_scenario: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Reverse each Payout component separately via distinct CREDIT ledger rows."""
+        return await cls._apply_payout_split_entries(
+            db,
+            cmp_ref_id=cmp_ref_id,
+            user_type_ref_id=user_type_ref_id,
+            user_ref_id=user_ref_id,
+            retailer_uuid=retailer_uuid,
+            retailer_code=retailer_code,
+            order_id=order_id,
+            entry_type="CREDIT",
+            principal_amount=principal_amount,
+            service_fee_amount=service_fee_amount,
+            gst_amount=gst_amount,
+            mock_scenario=mock_scenario,
+        )

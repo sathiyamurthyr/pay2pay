@@ -12,7 +12,10 @@ import re
 from typing import Any, Dict, Optional, Tuple
 
 
-_PREFIX_RE = re.compile(r"^(?:REV-COMM|REV-GST|REV|REFUND|COMM|GST|TDS|MOCK-DR|MOCK-COMM|MOCK-GST|TPAY|TCCB|TCC)-(.+)$", re.IGNORECASE)
+_PREFIX_RE = re.compile(
+    r"^(?:REV-COMM|REV-GST|REV|REFUND|COMM|GST|TDS|MOCK-DR|MOCK-COMM|MOCK-GST|TPAY-PRIN|TPAY-CHG|TPAY-GST|TPAY|TREV-PRIN|TREV-CHG|TREV-GST|TREV|TCCB|TCC)-(.+)$",
+    re.IGNORECASE,
+)
 _TID_IN_TEXT_RE = re.compile(
     r"(?:Original\s*TID|Ref|TID)\s*[:#]\s*([A-Za-z0-9_-]{4,})",
     re.IGNORECASE,
@@ -29,6 +32,13 @@ SERVICE_DISPLAY_MAP: Dict[str, str] = {
     "RECHARGE": "Mobile Recharge",
     "PAYOUT": "Payout",
     "PAYOUT_TEST": "Payout (Test)",
+    "PAYOUT_TEST_CHARGE": "Payout Service Charges (Test)",
+    "PAYOUT_TEST_GST": "GST on Payout Service Charges (Test)",
+    "PAYOUT_TEST_REVERSAL": "Payout Reversal (Test)",
+    "PAYOUT_TEST_CHARGE_REVERSAL": "Payout Charges Reversal (Test)",
+    "PAYOUT_TEST_GST_REVERSAL": "Payout GST Reversal (Test)",
+    "MOCK_PAYOUT": "Payout (Test)",
+    "MOCK_PAYOUT_REVERSAL": "Payout Reversal (Test)",
     "PAYOUT_REVERSAL": "Payout Reversal",
     "PAYOUT_REVERSAL_TEST": "Payout Reversal (Test)",
     "DMT": "DMT Transfer",
@@ -120,15 +130,15 @@ def detect_is_reversal(
 
     if st_up in {"REVERSED", "REFUNDED"}:
         return True
-    if s_up in {"REFUND", "PAYOUT_REVERSAL"}:
+    if s_up in {"REFUND", "PAYOUT_REVERSAL", "PAYOUT_TEST_REVERSAL", "PAYOUT_TEST_CHARGE_REVERSAL", "PAYOUT_TEST_GST_REVERSAL", "MOCK_PAYOUT_REVERSAL"}:
         return True
-    if t_up.startswith("REV-") or t_up.startswith("REFUND-"):
+    if t_up.startswith("REV-") or t_up.startswith("REFUND-") or t_up.startswith("TREV-"):
         return True
-    if r_up.startswith("REV-") or r_up.startswith("REFUND-"):
+    if r_up.startswith("REV-") or r_up.startswith("REFUND-") or r_up.startswith("TREV-"):
         return True
     if "reversal" in n_low or "refund" in n_low:
         return True
-    if s_up == "PAYOUT" and e_up in {"CREDIT", "CR"}:
+    if s_up.startswith("PAYOUT") and e_up in {"CREDIT", "CR"}:
         return True
     return False
 
@@ -485,3 +495,64 @@ def sanitize_vendor_text_for_retailer(text_val: Optional[str]) -> str:
                 return f"{head.strip()}: Service Temporarily Unavailable"
         return "Service Temporarily Unavailable"
     return val
+
+
+def build_payout_ledger_components(
+    *,
+    tx_number: str,
+    opening_balance: float,
+    principal_amount: float,
+    charge_amount: float,
+    gst_amount: float,
+    entry_type: str = "DEBIT",
+) -> list:
+    """
+    Build sequential 3-component Payout ledger entries (Principal, Service Charges, GST)
+    using Decimal rounding so opening/closing balances reconcile step-by-step.
+    """
+    from decimal import Decimal, ROUND_HALF_UP
+
+    def _d2(v: Any) -> Decimal:
+        return Decimal(str(v or 0)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+    is_credit = str(entry_type or "").strip().upper() == "CREDIT"
+    running = _d2(opening_balance)
+    prefix = "REV-" if is_credit else ""
+
+    raw_items = [
+        (
+            f"{prefix}PRIN",
+            "Payout Principal Amount",
+            _d2(principal_amount),
+            f"{'Reversal – ' if is_credit else ''}Payout Principal Amount ({'Original ' if is_credit else ''}TID: {tx_number})",
+        ),
+        (
+            f"{prefix}CHG",
+            "Payout Service Charges",
+            _d2(charge_amount),
+            f"{'Reversal – ' if is_credit else ''}Payout Service Charges ({'Original ' if is_credit else ''}TID: {tx_number})",
+        ),
+        (
+            f"{prefix}GST",
+            "GST on Payout Service Charges",
+            _d2(gst_amount),
+            f"{'Reversal – ' if is_credit else ''}GST on Payout Service Charges ({'Original ' if is_credit else ''}TID: {tx_number})",
+        ),
+    ]
+
+    result = []
+    for suffix, label, amt_d, narration in raw_items:
+        if amt_d <= Decimal("0.00"):
+            continue
+        before = running
+        after = _d2(running + amt_d) if is_credit else _d2(running - amt_d)
+        result.append({
+            "ref_id": f"{tx_number}-{suffix}",
+            "label": label,
+            "narration": narration,
+            "amount": float(amt_d),
+            "balance_before": float(before),
+            "balance_after": float(after),
+        })
+        running = after
+    return result

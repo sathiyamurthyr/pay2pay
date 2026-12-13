@@ -432,7 +432,7 @@ class BulkPePayoutEngine:
                 )
 
             tx_number = f"TEST-PAY-{uuid.uuid4().hex[:10].upper()}"
-            w_adj = await ServiceTestWalletEngine.adjust_balance(
+            split_debit = await ServiceTestWalletEngine.post_payout_split_entries(
                 db,
                 cmp_ref_id=pre_cmp_ref_id,
                 user_type_ref_id=2,
@@ -440,18 +440,18 @@ class BulkPePayoutEngine:
                 retailer_uuid=ret_uuid_for_test,
                 retailer_code=getattr(ret_info_pre, "retailer_code", None),
                 order_id=tx_number,
-                ledger_txn_id=f"TPAY-{tx_number}",
-                entry_type="DEBIT",
-                amount=float(total_debit),
-                service_name="PAYOUT_TEST",
-                narration=f"[TEST MODE] Payout debit {tx_number} (Amt ₹{amount:.2f}, Fee ₹{retailer_charge:.2f}, GST ₹{retailer_gst:.2f})",
-                mock_scenario=effective_mock_scenario,
                 principal_amount=float(amount),
                 service_fee_amount=float(retailer_charge),
                 gst_amount=float(retailer_gst),
+                mock_scenario=effective_mock_scenario,
             )
-            balance_before = float(w_adj.balance_before)
-            balance_after = float(w_adj.balance_after)
+            if not split_debit.get("success"):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=str(split_debit.get("error_message") or "Test wallet payout debit failed."),
+                )
+            balance_before = float(split_debit["balance_before"])
+            balance_after = float(split_debit["balance_after"])
             await db.commit()
 
             from app.application.payout_vendor_adapter import SimulatedVendorAdapter
@@ -504,7 +504,7 @@ class BulkPePayoutEngine:
                     "message": api_res.get("message") or "[TEST MODE] Simulated payout processed successfully.",
                 }
             else:
-                rev_adj = await ServiceTestWalletEngine.adjust_balance(
+                rev_split = await ServiceTestWalletEngine.reverse_payout_split_entries(
                     db,
                     cmp_ref_id=pre_cmp_ref_id,
                     user_type_ref_id=2,
@@ -512,15 +512,10 @@ class BulkPePayoutEngine:
                     retailer_uuid=ret_uuid_for_test,
                     retailer_code=getattr(ret_info_pre, "retailer_code", None),
                     order_id=tx_number,
-                    ledger_txn_id=f"TREV-{tx_number}",
-                    entry_type="CREDIT",
-                    amount=float(total_debit),
-                    service_name="PAYOUT_TEST_REVERSAL",
-                    narration=f"[TEST MODE] Reversal credit for simulated failed payout {tx_number}",
-                    mock_scenario=effective_mock_scenario or "REVERSED",
                     principal_amount=float(amount),
                     service_fee_amount=float(retailer_charge),
                     gst_amount=float(retailer_gst),
+                    mock_scenario=effective_mock_scenario or "REVERSED",
                 )
                 await db.commit()
                 fail_msg = str(api_res.get("message") or "[TEST MODE] Simulated payout failure. Test wallet refunded.")
@@ -537,9 +532,9 @@ class BulkPePayoutEngine:
                     "gst": retailer_gst,
                     "net_debit": total_debit,
                     "refund_amount": total_debit,
-                    "wallet_balance": float(rev_adj.balance_after),
-                    "wallet_balance_before": float(rev_adj.balance_before),
-                    "wallet_balance_after": float(rev_adj.balance_after),
+                    "wallet_balance": float(rev_split["balance_after"]),
+                    "wallet_balance_before": float(rev_split["balance_before"]),
+                    "wallet_balance_after": float(rev_split["balance_after"]),
                     "is_mock": True,
                     "execution_mode": service_test_state.current_mode,
                     "mock_scenario": effective_mock_scenario,
@@ -711,7 +706,7 @@ class BulkPePayoutEngine:
         db.add(payout_record)
 
         if is_payout_test_mode:
-            w_adj = await ServiceTestWalletEngine.adjust_balance(
+            split_debit = await ServiceTestWalletEngine.post_payout_split_entries(
                 db,
                 cmp_ref_id=pre_cmp_ref_id,
                 user_type_ref_id=int(eff_user_type_ref_id or 2),
@@ -719,18 +714,18 @@ class BulkPePayoutEngine:
                 retailer_uuid=getattr(ret_info, "public_id", None) or (retailer_id if isinstance(retailer_id, uuid.UUID) else uuid.uuid4()),
                 retailer_code=getattr(ret_info, "retailer_code", None),
                 order_id=tx_number,
-                ledger_txn_id=f"TPAY-{tx_number}",
-                entry_type="DEBIT",
-                amount=float(total_debit),
-                service_name="PAYOUT_TEST",
-                narration=f"[TEST MODE] Payout debit {tx_number} (Amt ₹{amount:.2f}, Fee ₹{retailer_charge:.2f}, GST ₹{retailer_gst:.2f})",
-                mock_scenario=mock_scenario or "SUCCESS",
                 principal_amount=float(amount),
                 service_fee_amount=float(retailer_charge),
                 gst_amount=float(retailer_gst),
+                mock_scenario=mock_scenario or "SUCCESS",
             )
-            balance_before = float(w_adj.balance_before)
-            balance_after = float(w_adj.balance_after)
+            if not split_debit.get("success"):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=str(split_debit.get("error_message") or "Test wallet payout debit failed."),
+                )
+            balance_before = float(split_debit["balance_before"])
+            balance_after = float(split_debit["balance_after"])
             payout_tx.wallet_before = balance_before
             payout_tx.wallet_after = balance_after
         else:
@@ -788,39 +783,49 @@ class BulkPePayoutEngine:
             payout_tx.wallet_before = balance_before
             payout_tx.wallet_after = balance_after
 
-            # Primary Double-Entry Ledger Debit
-            debit_ledger = TransactionLedgerEntryModel(
-                public_id=uuid.uuid4(),
-                tenant_id=tenant_id,
-                transaction_id=payout_tx.public_id,
-                transaction_reference=tx_number,
-                entry_type="DEBIT",
-                account_type="RETAILER_WALLET",
-                account_number=str(retailer_id),
-                amount=total_debit,
-                balance_before=balance_before,
-                balance_after=balance_after,
-                currency="INR",
-                narration=f"Payout debit for TX {tx_number} (Amount: ₹{amount:.2f}, Fee: ₹{retailer_charge:.2f}, GST: ₹{retailer_gst:.2f})",
-                created_at=now_utc
-            )
-            db.add(debit_ledger)
+            from app.application.ledger_standardization import build_payout_ledger_components
 
-            # Primary Wallet Ledger Debit
-            wallet_ledger_entry = WalletLedgerModel(
-                public_id=uuid.uuid4(),
-                tenant_id=tenant_id,
-                retailer_id=retailer_id,
-                transaction_type="PAYOUT_DEBIT",
-                credit_amount=0.0,
-                debit_amount=total_debit,
-                balance_before=balance_before,
-                balance_after=balance_after,
-                reference_id=tx_number,
-                is_active=True,
-                is_deleted=False
+            split_lines = build_payout_ledger_components(
+                tx_number=tx_number,
+                opening_balance=balance_before,
+                principal_amount=amount,
+                charge_amount=retailer_charge,
+                gst_amount=retailer_gst,
+                entry_type="DEBIT",
             )
-            db.add(wallet_ledger_entry)
+            for comp in split_lines:
+                db.add(
+                    TransactionLedgerEntryModel(
+                        public_id=uuid.uuid4(),
+                        tenant_id=tenant_id,
+                        transaction_id=payout_tx.public_id,
+                        transaction_reference=tx_number,
+                        entry_type="DEBIT",
+                        account_type="RETAILER_WALLET",
+                        account_number=str(retailer_id),
+                        amount=comp["amount"],
+                        balance_before=comp["balance_before"],
+                        balance_after=comp["balance_after"],
+                        currency="INR",
+                        narration=comp["narration"],
+                        created_at=now_utc,
+                    )
+                )
+                db.add(
+                    WalletLedgerModel(
+                        public_id=uuid.uuid4(),
+                        tenant_id=tenant_id,
+                        retailer_id=retailer_id,
+                        transaction_type="PAYOUT_DEBIT",
+                        credit_amount=0.0,
+                        debit_amount=comp["amount"],
+                        balance_before=comp["balance_before"],
+                        balance_after=comp["balance_after"],
+                        reference_id=comp["ref_id"],
+                        is_active=True,
+                        is_deleted=False,
+                    )
+                )
 
         try:
             async with db.begin_nested():
@@ -1245,7 +1250,7 @@ class BulkPePayoutEngine:
                 payout_record.error_message = sanitized["friendly_message"]
 
                 if is_payout_test_mode:
-                    rev_adj = await ServiceTestWalletEngine.adjust_balance(
+                    rev_split = await ServiceTestWalletEngine.reverse_payout_split_entries(
                         db,
                         cmp_ref_id=pre_cmp_ref_id,
                         user_type_ref_id=int(eff_user_type_ref_id or 2),
@@ -1253,18 +1258,13 @@ class BulkPePayoutEngine:
                         retailer_uuid=getattr(ret_info, "public_id", None) or (retailer_id if isinstance(retailer_id, uuid.UUID) else uuid.uuid4()),
                         retailer_code=getattr(ret_info, "retailer_code", None),
                         order_id=tx_number,
-                        ledger_txn_id=f"TREV-{tx_number}",
-                        entry_type="CREDIT",
-                        amount=float(total_debit),
-                        service_name="PAYOUT_TEST_REVERSAL",
-                        narration=f"[TEST MODE] Reversal credit for failed payout {tx_number}",
-                        mock_scenario=mock_scenario or "REVERSED",
                         principal_amount=float(amount),
                         service_fee_amount=float(retailer_charge),
                         gst_amount=float(retailer_gst),
+                        mock_scenario=mock_scenario or "REVERSED",
                     )
-                    refund_before = float(rev_adj.balance_before)
-                    refund_after = float(rev_adj.balance_after)
+                    refund_before = float(rev_split["balance_before"])
+                    refund_after = float(rev_split["balance_after"])
                 else:
                     # 2. Call Central Authoritative PostgreSQL Stored Procedure for CREDIT Reversal
                     rev_wbu_res = await db.execute(text("""
@@ -1352,39 +1352,49 @@ class BulkPePayoutEngine:
                 db.add(rev_payout_tx)
 
                 if not is_payout_test_mode:
-                    # 4. Create Separate CREDIT Entry in transaction_ledger_entries (with same Txn Ref)
-                    rev_ledger_entry = TransactionLedgerEntryModel(
-                        public_id=uuid.uuid4(),
-                        tenant_id=tenant_id,
-                        transaction_id=payout_tx.public_id,
-                        transaction_reference=tx_number,
-                        entry_type="CREDIT",
-                        account_type="RETAILER_WALLET",
-                        account_number=str(retailer_id),
-                        amount=total_debit,
-                        balance_before=refund_before,
-                        balance_after=refund_after,
-                        currency="INR",
-                        narration=f"Reversal credit for failed payout {tx_number}",
-                        created_at=rev_now_utc
-                    )
-                    db.add(rev_ledger_entry)
+                    from app.application.ledger_standardization import build_payout_ledger_components
 
-                    # 5. Create Separate CREDIT Entry in wallet_ledger (with same Txn Ref)
-                    rev_wallet_ledger = WalletLedgerModel(
-                        public_id=uuid.uuid4(),
-                        tenant_id=tenant_id,
-                        retailer_id=retailer_id,
-                        transaction_type="PAYOUT_REVERSAL",
-                        credit_amount=total_debit,
-                        debit_amount=0.0,
-                        balance_before=refund_before,
-                        balance_after=refund_after,
-                        reference_id=tx_number,
-                        is_active=True,
-                        is_deleted=False
+                    rev_split_lines = build_payout_ledger_components(
+                        tx_number=tx_number,
+                        opening_balance=refund_before,
+                        principal_amount=amount,
+                        charge_amount=retailer_charge,
+                        gst_amount=retailer_gst,
+                        entry_type="CREDIT",
                     )
-                    db.add(rev_wallet_ledger)
+                    for comp in rev_split_lines:
+                        db.add(
+                            TransactionLedgerEntryModel(
+                                public_id=uuid.uuid4(),
+                                tenant_id=tenant_id,
+                                transaction_id=payout_tx.public_id,
+                                transaction_reference=tx_number,
+                                entry_type="CREDIT",
+                                account_type="RETAILER_WALLET",
+                                account_number=str(retailer_id),
+                                amount=comp["amount"],
+                                balance_before=comp["balance_before"],
+                                balance_after=comp["balance_after"],
+                                currency="INR",
+                                narration=comp["narration"],
+                                created_at=rev_now_utc,
+                            )
+                        )
+                        db.add(
+                            WalletLedgerModel(
+                                public_id=uuid.uuid4(),
+                                tenant_id=tenant_id,
+                                retailer_id=retailer_id,
+                                transaction_type="PAYOUT_REVERSAL",
+                                credit_amount=comp["amount"],
+                                debit_amount=0.0,
+                                balance_before=comp["balance_before"],
+                                balance_after=comp["balance_after"],
+                                reference_id=comp["ref_id"],
+                                is_active=True,
+                                is_deleted=False,
+                            )
+                        )
 
                 try:
                     async with db.begin_nested():

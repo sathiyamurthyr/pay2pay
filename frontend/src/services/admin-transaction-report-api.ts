@@ -38,6 +38,7 @@ export interface AdminTransactionItem {
   vendor_reference: string;
   narration: string;
   wallet_type: string;
+  is_mock?: boolean;
   created_by: string;
 }
 

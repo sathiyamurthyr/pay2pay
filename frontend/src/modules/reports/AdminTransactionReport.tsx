@@ -1283,7 +1283,7 @@ export default function AdminTransactionReport() {
                             <Tooltip title={row.txn_id}>
                               <Typography
                                 variant="body2"
-                                onClick={() => handleOpenDetail(row.txn_id)}
+                                onClick={() => handleOpenDetail(row.id || row.txn_id)}
                                 sx={{
                                   fontFamily: "monospace",
                                   fontWeight: 700,
@@ -1299,13 +1299,27 @@ export default function AdminTransactionReport() {
                                 {row.txn_id}
                               </Typography>
                             </Tooltip>
-                            <Tooltip title={copiedKey === `txn-${row.txn_id}` ? "Copied!" : "Copy Txn ID"}>
+                            {(row.is_mock || String(row.wallet_type || "").toUpperCase() === "TEST_WALLET") && (
+                              <Chip
+                                label="TEST / MOCK"
+                                size="small"
+                                sx={{
+                                  height: 17,
+                                  fontSize: "9px",
+                                  fontWeight: 800,
+                                  bgcolor: "#FEF3C7",
+                                  color: "#92400E",
+                                  border: "1px solid #FDE68A",
+                                }}
+                              />
+                            )}
+                            <Tooltip title={copiedKey === `txn-${row.id || row.txn_id}` ? "Copied!" : "Copy Txn ID"}>
                               <IconButton
                                 size="small"
-                                onClick={() => copyToClipboard(row.txn_id, `txn-${row.txn_id}`)}
-                                sx={{ p: 0.3, opacity: 0.65, "&:hover": { opacity: 1 }, color: copiedKey === `txn-${row.txn_id}` ? "#059669" : "#6B7280" }}
+                                onClick={() => copyToClipboard(row.txn_id, `txn-${row.id || row.txn_id}`)}
+                                sx={{ p: 0.3, opacity: 0.65, "&:hover": { opacity: 1 }, color: copiedKey === `txn-${row.id || row.txn_id}` ? "#059669" : "#6B7280" }}
                               >
-                                {copiedKey === `txn-${row.txn_id}` ? <CheckIcon sx={{ fontSize: 13 }} /> : <ContentCopyIcon sx={{ fontSize: 13 }} />}
+                                {copiedKey === `txn-${row.id || row.txn_id}` ? <CheckIcon sx={{ fontSize: 13 }} /> : <ContentCopyIcon sx={{ fontSize: 13 }} />}
                               </IconButton>
                             </Tooltip>
                           </Stack>
@@ -1369,8 +1383,30 @@ export default function AdminTransactionReport() {
 
                       {/* Service */}
                       {!hiddenColumns.has("service_name") && (
-                        <TableCell sx={{ py: rowDensityPadding, color: "#111827", fontWeight: 700, fontSize: "12px", borderColor: "#F1F5F9", whiteSpace: "nowrap" }}>
-                          {row.service_name}
+                        <TableCell sx={{ py: rowDensityPadding, color: "#111827", fontWeight: 700, fontSize: "12px", borderColor: "#F1F5F9" }}>
+                          <Typography variant="body2" sx={{ fontWeight: 700, fontSize: "12px", color: "#111827", lineHeight: 1.25 }}>
+                            {row.service_name}
+                          </Typography>
+                          {row.narration && row.narration !== "—" && (
+                            <Tooltip title={row.narration}>
+                              <Typography
+                                variant="caption"
+                                sx={{
+                                  display: "block",
+                                  color: "#6B7280",
+                                  fontSize: "10.5px",
+                                  fontWeight: 500,
+                                  maxWidth: 240,
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis",
+                                  whiteSpace: "nowrap",
+                                  mt: 0.15,
+                                }}
+                              >
+                                {row.narration}
+                              </Typography>
+                            </Tooltip>
+                          )}
                         </TableCell>
                       )}
 
@@ -1479,7 +1515,7 @@ export default function AdminTransactionReport() {
                         <Tooltip title="View Transaction Audit Trail">
                           <IconButton
                             size="small"
-                            onClick={() => handleOpenDetail(row.txn_id)}
+                            onClick={() => handleOpenDetail(row.id || row.txn_id)}
                             sx={{
                               color: "#059669",
                               bgcolor: "rgba(5, 150, 105, 0.08)",
