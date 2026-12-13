@@ -55,7 +55,8 @@ class BulkPePayoutEngine:
         ifsc_code: Optional[str] = None,
         account_holder_name: Optional[str] = None,
         bank_name: Optional[str] = None,
-        mock_scenario: Optional[str] = None
+        mock_scenario: Optional[str] = None,
+        allow_mock_scenario_control: bool = False,
     ) -> Dict[str, Any]:
         """
         Executes complete BulkPe Payout transaction lifecycle:
@@ -253,56 +254,72 @@ class BulkPePayoutEngine:
         bank_account = None
 
         if bene_uuid:
-            stmt_bene = select(BeneficiaryModel).where(BeneficiaryModel.public_id == bene_uuid)
-            beneficiary = (await db.execute(stmt_bene)).scalars().first()
-            if beneficiary:
-                stmt_bank = select(BeneficiaryBankAccountModel).where(
-                    BeneficiaryBankAccountModel.beneficiary_id == beneficiary.public_id
-                ).order_by(BeneficiaryBankAccountModel.is_primary.desc(), BeneficiaryBankAccountModel.id.desc())
-                bank_account = (await db.execute(stmt_bank)).scalars().first()
+            try:
+                async with db.begin_nested():
+                    stmt_master = select(BeneficiaryMasterModel).where(BeneficiaryMasterModel.public_id == bene_uuid)
+                    beneficiary = (await db.execute(stmt_master)).scalars().first()
+            except Exception:
+                beneficiary = None
+
+        if not beneficiary and bene_uuid:
+            try:
+                async with db.begin_nested():
+                    stmt_bene = select(BeneficiaryModel).where(BeneficiaryModel.public_id == bene_uuid)
+                    beneficiary = (await db.execute(stmt_bene)).scalars().first()
+                    if beneficiary:
+                        stmt_bank = select(BeneficiaryBankAccountModel).where(
+                            BeneficiaryBankAccountModel.beneficiary_id == beneficiary.public_id
+                        ).order_by(BeneficiaryBankAccountModel.is_primary.desc(), BeneficiaryBankAccountModel.id.desc())
+                        bank_account = (await db.execute(stmt_bank)).scalars().first()
+            except Exception:
+                pass
+
+        if not beneficiary and not bank_account and bene_uuid:
+            try:
+                async with db.begin_nested():
+                    stmt_bank_direct = select(BeneficiaryBankAccountModel).where(BeneficiaryBankAccountModel.public_id == bene_uuid)
+                    bank_account = (await db.execute(stmt_bank_direct)).scalars().first()
+                    if bank_account:
+                        stmt_b = select(BeneficiaryModel).where(BeneficiaryModel.public_id == bank_account.beneficiary_id)
+                        beneficiary = (await db.execute(stmt_b)).scalars().first()
+            except Exception:
+                pass
 
         if not beneficiary and not bank_account:
-            # Check if bene_uuid matches a BeneficiaryBankAccountModel directly
-            if bene_uuid:
-                stmt_bank_direct = select(BeneficiaryBankAccountModel).where(BeneficiaryBankAccountModel.public_id == bene_uuid)
-                bank_account = (await db.execute(stmt_bank_direct)).scalars().first()
-                if bank_account:
-                    stmt_b = select(BeneficiaryModel).where(BeneficiaryModel.public_id == bank_account.beneficiary_id)
-                    beneficiary = (await db.execute(stmt_b)).scalars().first()
-
-        if not beneficiary and not bank_account:
-            # Check if bene_uuid matches BeneficiaryMasterModel (EPIC-014)
-            if bene_uuid:
-                stmt_master = select(BeneficiaryMasterModel).where(BeneficiaryMasterModel.public_id == bene_uuid)
-                beneficiary = (await db.execute(stmt_master)).scalars().first()
+            raw_bid = str(beneficiary_id).strip()
+            clean_digits_b = re.sub(r"\D", "", raw_bid)
+            try:
+                async with db.begin_nested():
+                    stmt_master = select(BeneficiaryMasterModel).where(
+                        or_(
+                            BeneficiaryMasterModel.account_number == clean_digits_b if clean_digits_b else False,
+                            BeneficiaryMasterModel.account_number.like(f"%{clean_digits_b}%") if clean_digits_b else False,
+                            BeneficiaryMasterModel.registered_name_in_bank.ilike(f"%{raw_bid}%"),
+                            BeneficiaryMasterModel.account_holder_name.ilike(f"%{raw_bid}%"),
+                        )
+                    )
+                    beneficiary = (await db.execute(stmt_master)).scalars().first()
+            except Exception:
+                pass
 
         if not beneficiary and not bank_account:
             raw_bid = str(beneficiary_id).strip()
             clean_digits_b = re.sub(r"\D", "", raw_bid)
             if clean_digits_b:
-                stmt_bank_num = select(BeneficiaryBankAccountModel).where(
-                    or_(
-                        BeneficiaryBankAccountModel.account_number == clean_digits_b,
-                        BeneficiaryBankAccountModel.account_number.like(f"%{clean_digits_b}%")
-                    )
-                ).order_by(BeneficiaryBankAccountModel.id.desc())
-                bank_account = (await db.execute(stmt_bank_num)).scalars().first()
-                if bank_account:
-                    stmt_b = select(BeneficiaryModel).where(BeneficiaryModel.public_id == bank_account.beneficiary_id)
-                    beneficiary = (await db.execute(stmt_b)).scalars().first()
-
-        if not beneficiary and not bank_account:
-            raw_bid = str(beneficiary_id).strip()
-            clean_digits_b = re.sub(r"\D", "", raw_bid)
-            stmt_master = select(BeneficiaryMasterModel).where(
-                or_(
-                    BeneficiaryMasterModel.account_number == clean_digits_b if clean_digits_b else False,
-                    BeneficiaryMasterModel.account_number.like(f"%{clean_digits_b}%") if clean_digits_b else False,
-                    BeneficiaryMasterModel.registered_name_in_bank.ilike(f"%{raw_bid}%"),
-                    BeneficiaryMasterModel.account_holder_name.ilike(f"%{raw_bid}%"),
-                )
-            )
-            beneficiary = (await db.execute(stmt_master)).scalars().first()
+                try:
+                    async with db.begin_nested():
+                        stmt_bank_num = select(BeneficiaryBankAccountModel).where(
+                            or_(
+                                BeneficiaryBankAccountModel.account_number == clean_digits_b,
+                                BeneficiaryBankAccountModel.account_number.like(f"%{clean_digits_b}%")
+                            )
+                        ).order_by(BeneficiaryBankAccountModel.id.desc())
+                        bank_account = (await db.execute(stmt_bank_num)).scalars().first()
+                        if bank_account:
+                            stmt_b = select(BeneficiaryModel).where(BeneficiaryModel.public_id == bank_account.beneficiary_id)
+                            beneficiary = (await db.execute(stmt_b)).scalars().first()
+                except Exception:
+                    pass
 
         # Resolve final account attributes with top priority given to explicit caller arguments
         final_acc_num = account_number or (bank_account.account_number if bank_account else getattr(beneficiary, "account_number", None))
@@ -336,14 +353,19 @@ class BulkPePayoutEngine:
 
         amount_d = Decimal(str(amount)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         now_dt = datetime.now(timezone.utc)
-        stmt_slab = select(PayoutSlabModel).where(
-            PayoutSlabModel.service_code == "PAYOUT",
-            PayoutSlabModel.min_amount <= amount_d,
-            PayoutSlabModel.max_amount >= amount_d,
-            PayoutSlabModel.is_active == True,
-            PayoutSlabModel.is_deleted == False
-        ).order_by(PayoutSlabModel.effective_from.desc())
-        slab_obj = (await db.execute(stmt_slab)).scalars().first()
+        slab_obj = None
+        try:
+            async with db.begin_nested():
+                stmt_slab = select(PayoutSlabModel).where(
+                    PayoutSlabModel.service_code == "PAYOUT",
+                    PayoutSlabModel.min_amount <= amount_d,
+                    PayoutSlabModel.max_amount >= amount_d,
+                    PayoutSlabModel.is_active == True,
+                    PayoutSlabModel.is_deleted == False
+                ).order_by(PayoutSlabModel.effective_from.desc())
+                slab_obj = (await db.execute(stmt_slab)).scalars().first()
+        except Exception:
+            slab_obj = None
 
         if slab_obj:
             comm_val = Decimal(str(slab_obj.commission or 0.0))
@@ -378,7 +400,7 @@ class BulkPePayoutEngine:
         # ----------------------------------------------------
         # 3. ACID WALLET DEBIT & JOURNAL RECORDING
         # ----------------------------------------------------
-        # Resolve retailer & multi-service Test Mode first so TEST mode never touches prod wallets
+        # Resolve retailer & multi-service Test Mode first so TEST mode never touches prod wallets or tables
         stmt_r_pre = select(RetailerModel).where(RetailerModel.public_id == retailer_id)
         ret_info_pre = (await db.execute(stmt_r_pre)).scalars().first()
         pre_cmp_ref_id = int(getattr(ret_info_pre, "company_ref_id", None) or 1)
@@ -386,8 +408,16 @@ class BulkPePayoutEngine:
         is_payout_test_mode = bool(service_test_state.is_test_mode)
 
         if is_payout_test_mode:
+            raw_scen = (mock_scenario or "").strip().upper()
+            effective_mock_scenario = raw_scen if (allow_mock_scenario_control and raw_scen) else "SUCCESS"
+            if effective_mock_scenario == "INSUFFICIENT_BALANCE":
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="[TEST MODE] Simulated insufficient vendor/wallet balance scenario."
+                )
+
             ret_uuid_for_test = getattr(ret_info_pre, "public_id", None) or (retailer_id if isinstance(retailer_id, uuid.UUID) else uuid.uuid4())
-            ret_ref_for_test = int(getattr(ret_info_pre, "retailer_ref_id", None) or 0)
+            ret_ref_for_test = int(getattr(ret_info_pre, "retailer_ref_id", None) or getattr(ret_info_pre, "id", 0) or 0)
             test_bal = await ServiceTestWalletEngine.get_balance(
                 db,
                 cmp_ref_id=pre_cmp_ref_id,
@@ -400,9 +430,124 @@ class BulkPePayoutEngine:
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"Insufficient TEST wallet balance. Required: ₹{total_debit:.2f}, Available: ₹{float(test_bal):.2f}"
                 )
-            balance_before = float(test_bal)
-            balance_after = round(balance_before - total_debit, 2)
-            wallet = None
+
+            tx_number = f"TEST-PAY-{uuid.uuid4().hex[:10].upper()}"
+            w_adj = await ServiceTestWalletEngine.adjust_balance(
+                db,
+                cmp_ref_id=pre_cmp_ref_id,
+                user_type_ref_id=2,
+                user_ref_id=ret_ref_for_test,
+                retailer_uuid=ret_uuid_for_test,
+                retailer_code=getattr(ret_info_pre, "retailer_code", None),
+                order_id=tx_number,
+                ledger_txn_id=f"TPAY-{tx_number}",
+                entry_type="DEBIT",
+                amount=float(total_debit),
+                service_name="PAYOUT_TEST",
+                narration=f"[TEST MODE] Payout debit {tx_number} (Amt ₹{amount:.2f}, Fee ₹{retailer_charge:.2f}, GST ₹{retailer_gst:.2f})",
+                mock_scenario=effective_mock_scenario,
+                principal_amount=float(amount),
+                service_fee_amount=float(retailer_charge),
+                gst_amount=float(retailer_gst),
+            )
+            balance_before = float(w_adj.balance_before)
+            balance_after = float(w_adj.balance_after)
+            await db.commit()
+
+            from app.application.payout_vendor_adapter import SimulatedVendorAdapter
+            sim_adapter = SimulatedVendorAdapter()
+            api_res = await sim_adapter.initiate_payout(
+                vendor_name="MOCK_PAYOUT",
+                merchant_ref=merchant_ref,
+                account_number=final_acc_num,
+                ifsc_code=final_ifsc or "IBKL0000630",
+                account_holder=final_acc_holder or "Beneficiary",
+                amount=amount,
+                mode=mode,
+                mobile=getattr(customer, "mobile_number", "") or "",
+                bank_name=final_bank_name or "Test Bank",
+                sender_name=getattr(customer, "full_name", "Customer"),
+                mock_scenario=effective_mock_scenario,
+            )
+
+            api_status = api_res.get("status", "FAILED")
+            vendor_tx_id = api_res.get("vendor_tx_id") or api_res.get("order_id")
+            utr = api_res.get("utr")
+            rrn = api_res.get("rrn")
+
+            if api_status in ("SUCCESS", "PENDING", "UNKNOWN", "TIMEOUT", "NETWORK_ERROR", "PROVIDER_UNKNOWN"):
+                final_status = "SUCCESS" if api_status == "SUCCESS" else "PENDING"
+                return {
+                    "success": True,
+                    "transaction_number": tx_number,
+                    "reference_number": merchant_ref,
+                    "status": final_status,
+                    "vendor_name": "MOCK_PAYOUT",
+                    "vendor_transaction_id": vendor_tx_id,
+                    "utr": utr,
+                    "rrn": rrn,
+                    "amount": amount,
+                    "charges": retailer_charge,
+                    "gst": retailer_gst,
+                    "net_debit": total_debit,
+                    "wallet_balance": balance_after,
+                    "wallet_balance_before": balance_before,
+                    "wallet_balance_after": balance_after,
+                    "receipt_token": None,
+                    "receipt_url": None,
+                    "receipt_signature": None,
+                    "whatsapp_status": "SKIPPED_TEST_MODE",
+                    "whatsapp_message_id": None,
+                    "is_mock": True,
+                    "execution_mode": service_test_state.current_mode,
+                    "mock_scenario": effective_mock_scenario,
+                    "message": api_res.get("message") or "[TEST MODE] Simulated payout processed successfully.",
+                }
+            else:
+                rev_adj = await ServiceTestWalletEngine.adjust_balance(
+                    db,
+                    cmp_ref_id=pre_cmp_ref_id,
+                    user_type_ref_id=2,
+                    user_ref_id=ret_ref_for_test,
+                    retailer_uuid=ret_uuid_for_test,
+                    retailer_code=getattr(ret_info_pre, "retailer_code", None),
+                    order_id=tx_number,
+                    ledger_txn_id=f"TREV-{tx_number}",
+                    entry_type="CREDIT",
+                    amount=float(total_debit),
+                    service_name="PAYOUT_TEST_REVERSAL",
+                    narration=f"[TEST MODE] Reversal credit for simulated failed payout {tx_number}",
+                    mock_scenario=effective_mock_scenario or "REVERSED",
+                    principal_amount=float(amount),
+                    service_fee_amount=float(retailer_charge),
+                    gst_amount=float(retailer_gst),
+                )
+                await db.commit()
+                fail_msg = str(api_res.get("message") or "[TEST MODE] Simulated payout failure. Test wallet refunded.")
+                return {
+                    "success": False,
+                    "status": "FAILED",
+                    "reversal_status": "REFUND_COMPLETED",
+                    "transaction_number": tx_number,
+                    "reference_number": merchant_ref,
+                    "vendor_name": "MOCK_PAYOUT",
+                    "vendor_transaction_id": vendor_tx_id,
+                    "amount": amount,
+                    "charges": retailer_charge,
+                    "gst": retailer_gst,
+                    "net_debit": total_debit,
+                    "refund_amount": total_debit,
+                    "wallet_balance": float(rev_adj.balance_after),
+                    "wallet_balance_before": float(rev_adj.balance_before),
+                    "wallet_balance_after": float(rev_adj.balance_after),
+                    "is_mock": True,
+                    "execution_mode": service_test_state.current_mode,
+                    "mock_scenario": effective_mock_scenario,
+                    "friendly_message": fail_msg,
+                    "customer_message": fail_msg,
+                    "message": fail_msg,
+                }
+
         else:
             # Lock retailer wallet FOR UPDATE
             stmt_wallet = select(RetailerWalletModel).where(
@@ -677,22 +822,26 @@ class BulkPePayoutEngine:
             )
             db.add(wallet_ledger_entry)
 
-        # Audit Log Entry
-        audit_log = PayoutAuditModel(
-            public_id=uuid.uuid4(),
-            transaction_id=payout_tx.public_id,
-            customer_id=customer.public_id,
-            beneficiary_id=bene_pub_id,
-            retailer_id=retailer_id,
-            tenant_id=tenant_id,
-            action="BULKPE_PAYOUT_DEBIT",
-            wallet_before=balance_before,
-            wallet_after=balance_after,
-            timestamp=now_utc,
-            is_active=True,
-            is_deleted=False
-        )
-        db.add(audit_log)
+        try:
+            async with db.begin_nested():
+                audit_log = PayoutAuditModel(
+                    public_id=uuid.uuid4(),
+                    transaction_id=payout_tx.public_id,
+                    customer_id=customer.public_id,
+                    beneficiary_id=bene_pub_id,
+                    retailer_id=retailer_id,
+                    tenant_id=tenant_id,
+                    action="BULKPE_PAYOUT_DEBIT",
+                    wallet_before=balance_before,
+                    wallet_after=balance_after,
+                    timestamp=now_utc,
+                    is_active=True,
+                    is_deleted=False
+                )
+                db.add(audit_log)
+                await db.flush()
+        except Exception:
+            pass
 
         # Commit DB transaction to finalize wallet debit BEFORE external API call
         await db.commit()
@@ -965,34 +1114,39 @@ class BulkPePayoutEngine:
             receipt_sig = f"SIG-SHA256-{receipt_token.replace('P2P-', '')}{secrets.token_hex(4).upper()}"
             cust_display_name = getattr(customer, "full_name", None) or getattr(customer, "first_name", None) or "Valued Customer"
 
-            receipt_rec = PayoutReceiptModel(
-                public_id=uuid.uuid4(),
-                tenant_id=tenant_id,
-                company_id=eff_company_id,
-                receipt_token=receipt_token,
-                transaction_id=payout_tx.public_id,
-                transaction_number=tx_number,
-                reference_number=merchant_ref,
-                customer_id=customer.public_id if customer else None,
-                customer_name=cust_display_name,
-                customer_mobile=cust_mobile,
-                beneficiary_name=acc_holder,
-                beneficiary_bank=target_bank,
-                beneficiary_account=acc_num,
-                beneficiary_ifsc=ifsc,
-                amount=amount,
-                charges=retailer_charge,
-                gst=retailer_gst,
-                total_amount=total_debit,
-                status=final_status,
-                status_text="TRANSACTION SUCCESSFUL · REAL-TIME CBS SETTLED" if final_status == "SUCCESS" else "TRANSACTION PENDING · AWAITING CBS SETTLEMENT",
-                utr_number=str(utr or ""),
-                mode=mode,
-                retailer_name=eff_retailer_name,
-                retailer_mobile=str(getattr(customer, "mobile_number", "") or cust_mobile or ""),
-                receipt_signature=receipt_sig
-            )
-            db.add(receipt_rec)
+            try:
+                async with db.begin_nested():
+                    receipt_rec = PayoutReceiptModel(
+                        public_id=uuid.uuid4(),
+                        tenant_id=tenant_id,
+                        company_id=eff_company_id,
+                        receipt_token=receipt_token,
+                        transaction_id=payout_tx.public_id,
+                        transaction_number=tx_number,
+                        reference_number=merchant_ref,
+                        customer_id=customer.public_id if customer else None,
+                        customer_name=cust_display_name,
+                        customer_mobile=cust_mobile,
+                        beneficiary_name=acc_holder,
+                        beneficiary_bank=target_bank,
+                        beneficiary_account=acc_num,
+                        beneficiary_ifsc=ifsc,
+                        amount=amount,
+                        charges=retailer_charge,
+                        gst=retailer_gst,
+                        total_amount=total_debit,
+                        status=final_status,
+                        status_text="TRANSACTION SUCCESSFUL · REAL-TIME CBS SETTLED" if final_status == "SUCCESS" else "TRANSACTION PENDING · AWAITING CBS SETTLEMENT",
+                        utr_number=str(utr or ""),
+                        mode=mode,
+                        retailer_name=eff_retailer_name,
+                        retailer_mobile=str(getattr(customer, "mobile_number", "") or cust_mobile or ""),
+                        receipt_signature=receipt_sig
+                    )
+                    db.add(receipt_rec)
+                    await db.flush()
+            except Exception:
+                pass
             await db.commit()
 
             # ----------------------------------------------------
@@ -1232,22 +1386,26 @@ class BulkPePayoutEngine:
                     )
                     db.add(rev_wallet_ledger)
 
-                # 6. Create Refund Audit Log
-                refund_audit = PayoutAuditModel(
-                    public_id=uuid.uuid4(),
-                    transaction_id=payout_tx.public_id,
-                    customer_id=customer.public_id,
-                    beneficiary_id=bene_pub_id,
-                    retailer_id=retailer_id,
-                    tenant_id=tenant_id,
-                    action=f"{executed_vendor.upper()}_PAYOUT_REFUND_REVERSAL",
-                    wallet_before=refund_before,
-                    wallet_after=refund_after,
-                    timestamp=rev_now_utc,
-                    is_active=True,
-                    is_deleted=False
-                )
-                db.add(refund_audit)
+                try:
+                    async with db.begin_nested():
+                        refund_audit = PayoutAuditModel(
+                            public_id=uuid.uuid4(),
+                            transaction_id=payout_tx.public_id,
+                            customer_id=customer.public_id,
+                            beneficiary_id=bene_pub_id,
+                            retailer_id=retailer_id,
+                            tenant_id=tenant_id,
+                            action=f"{executed_vendor.upper()}_PAYOUT_REFUND_REVERSAL",
+                            wallet_before=refund_before,
+                            wallet_after=refund_after,
+                            timestamp=rev_now_utc,
+                            is_active=True,
+                            is_deleted=False
+                        )
+                        db.add(refund_audit)
+                        await db.flush()
+                except Exception:
+                    pass
                 await db.commit()
 
                 return {

@@ -54,6 +54,7 @@ import {
   shufflePinDigitsSecure,
 } from "@/lib/secure-pin-keypad";
 import { CustomerData } from "../../hooks/useCustomer";
+import { type PayoutTestModeState } from "../../hooks/useTransaction";
 import { BeneficiaryData } from "../../hooks/useBeneficiary";
 import { bankingSounds } from "../../utils/bankingSounds";
 import { AuthEngine, AuthorizeResponsePayload } from "../../services/AuthEngineAdapter";
@@ -75,6 +76,8 @@ export interface WorkstationStep4Props {
   gstAmount?: number;
   totalPayable: number;
   transactionMode?: "IMPS" | "NEFT" | "RTGS" | "UPI";
+  payoutTestMode?: PayoutTestModeState;
+  onRefreshTestModeStatus?: () => void;
   onBack?: () => void;
   onAuthorize: () => void;
 }
@@ -96,13 +99,18 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
   gstAmount,
   totalPayable,
   transactionMode = "IMPS",
+  payoutTestMode,
+  onRefreshTestModeStatus,
   onBack,
   onAuthorize,
 }) => {
   const branding = useCompanyBranding();
   const { wallet } = useRetailerStore();
-  const currentWalletBalance = typeof wallet?.mainBalance === "number" ? wallet.mainBalance : (typeof (wallet as any)?.availableBalance === "number" ? (wallet as any).availableBalance : (typeof customer?.walletBalance === "number" ? customer.walletBalance : 0));
-  const walletBalance = currentWalletBalance;
+  const isPayoutTestMode = Boolean(payoutTestMode?.isTestMode);
+  const realWalletBal = typeof wallet?.mainBalance === "number" ? wallet.mainBalance : (typeof (wallet as any)?.availableBalance === "number" ? (wallet as any).availableBalance : (typeof customer?.walletBalance === "number" ? customer.walletBalance : 0));
+  const walletBalance = isPayoutTestMode && typeof payoutTestMode?.testWalletBalance === "number" ? payoutTestMode.testWalletBalance : realWalletBal;
+  const currentWalletBalance = walletBalance;
+  const [selectedMockScenario, setSelectedMockScenario] = useState<string>("SUCCESS");
   const config = AuthEngine.getConfig();
   const pinLength = config.pinLength || 4;
 
@@ -428,6 +436,7 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
       idempotencyKey: idempotencyKeyRef.current,
       walletBalance: (typeof walletBalance === "number" && walletBalance >= 0) ? walletBalance : ((customer as any)?.walletBalance || 0),
       beneficiaryMonthlyRemaining: beneficiary?.monthlyRemaining,
+      mockScenario: isPayoutTestMode && payoutTestMode?.canSelectScenario ? selectedMockScenario : undefined,
     }).then((res) => {
       if (res.transactionId) {
         backgroundTxId = res.transactionId;
@@ -536,7 +545,9 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
     setIsAuthorizing(false);
     setLiveFinResult(finResult);
 
-    if (finResult.walletBalanceAfter !== undefined && finResult.walletBalanceAfter !== null) {
+    if (finResult.isMock) {
+      onRefreshTestModeStatus?.();
+    } else if (finResult.walletBalanceAfter !== undefined && finResult.walletBalanceAfter !== null) {
       useRetailerStore.getState().setWalletBalance(finResult.walletBalanceAfter);
       if (typeof window !== "undefined") {
         window.dispatchEvent(new Event("p2p_wallet_update"));
@@ -1417,6 +1428,65 @@ export const WorkstationStep4: React.FC<WorkstationStep4Props> = ({
                       Enter your secure 4-digit Operator PIN to authorize this transaction.
                     </Typography>
                   </Box>
+
+                  {isPayoutTestMode && (
+                    <Box
+                      data-testid="payout-test-mode-banner"
+                      sx={{
+                        mb: 1.5,
+                        p: 1.25,
+                        borderRadius: "10px",
+                        bgcolor: "#FFFBEB",
+                        border: "1px solid #F59E0B",
+                        color: "#92400E",
+                      }}
+                    >
+                      <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1}>
+                        <Typography sx={{ fontSize: "11px", fontWeight: 900, letterSpacing: "0.4px" }}>
+                          TEST MODE · SANDBOX PAYOUT
+                        </Typography>
+                        <Chip
+                          size="small"
+                          label={`Test Bal: ${formatInr(walletBalance)}`}
+                          sx={{
+                            height: 20,
+                            fontSize: "10.5px",
+                            fontWeight: 800,
+                            bgcolor: "#FEF3C7",
+                            color: "#92400E",
+                            border: "1px solid #FCD34D",
+                          }}
+                        />
+                      </Stack>
+                      <Typography sx={{ fontSize: "10.5px", mt: 0.4, color: "#78350F" }}>
+                        No live bank payout or production wallet debit will occur.
+                      </Typography>
+                      {payoutTestMode?.canSelectScenario && (
+                        <Stack direction="row" spacing={0.6} flexWrap="wrap" useFlexGap sx={{ mt: 0.9 }}>
+                          {(payoutTestMode.scenarios?.length
+                            ? payoutTestMode.scenarios
+                            : ["SUCCESS", "FAILED", "PENDING", "TIMEOUT", "REVERSED"]
+                          ).map((sc) => (
+                            <Chip
+                              key={sc}
+                              size="small"
+                              label={sc}
+                              onClick={() => setSelectedMockScenario(sc)}
+                              sx={{
+                                height: 22,
+                                fontSize: "10px",
+                                fontWeight: 800,
+                                cursor: "pointer",
+                                bgcolor: selectedMockScenario === sc ? "#D97706" : "#FFFFFF",
+                                color: selectedMockScenario === sc ? "#FFFFFF" : "#92400E",
+                                border: "1px solid #F59E0B",
+                              }}
+                            />
+                          ))}
+                        </Stack>
+                      )}
+                    </Box>
+                  )}
 
                   {/* Error Alert */}
                   {errorMessage && (

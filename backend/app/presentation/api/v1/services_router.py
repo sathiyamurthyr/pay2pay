@@ -619,7 +619,9 @@ async def get_retailer_services_test_mode_status(
             uid = uuid.UUID(str(token_payload["sub"]))
             u_ref = int(
                 token_payload.get("retailer_ref_id")
+                or token_payload.get("user_ref_id")
                 or getattr(current_user, "retailer_ref_id", None)
+                or getattr(current_user, "id", None)
                 or 0
             )
             ut_ref = int(token_payload.get("user_type_ref_id") or 2)

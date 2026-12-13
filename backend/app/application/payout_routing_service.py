@@ -177,12 +177,28 @@ class PayoutRoutingService:
         db: AsyncSession,
         tenant_id: Optional[uuid.UUID] = None
     ) -> PayoutRoutingPolicyModel:
-        """Retrieves active routing policy."""
-        stmt = select(PayoutRoutingPolicyModel).where(PayoutRoutingPolicyModel.is_deleted == False)
-        policy = (await db.execute(stmt)).scalars().first()
-        if not policy:
-            policy = await cls.ensure_default_configs(db, tenant_id)
-        return policy
+        """Retrieves active routing policy safely, falling back cleanly if routing tables are absent."""
+        try:
+            async with db.begin_nested():
+                stmt = select(PayoutRoutingPolicyModel).where(PayoutRoutingPolicyModel.is_deleted == False)
+                policy = (await db.execute(stmt)).scalars().first()
+                if not policy:
+                    policy = await cls.ensure_default_configs(db, tenant_id)
+                return policy
+        except Exception as err:
+            logger.warning(f"PayoutRoutingService.get_routing_policy fallback activated: {err}")
+            return PayoutRoutingPolicyModel(
+                public_id=uuid.uuid4(),
+                tenant_id=tenant_id or DEFAULT_TENANT_ID,
+                routing_mode="PRIORITY",
+                active_primary_provider="URBANRUPEE",
+                auto_failover_enabled=False,
+                failover_threshold_failures=3,
+                updated_by="SYSTEM_FALLBACK",
+                updated_at=datetime.now(timezone.utc),
+                is_active=True,
+                is_deleted=False,
+            )
 
     @classmethod
     async def list_gateway_configs(
@@ -191,11 +207,16 @@ class PayoutRoutingService:
         tenant_id: Optional[uuid.UUID] = None
     ) -> List[PayoutGatewayConfigModel]:
         """Returns all configured payout gateways sorted by priority ascending."""
-        await cls.ensure_default_configs(db, tenant_id)
-        stmt = select(PayoutGatewayConfigModel).where(
-            PayoutGatewayConfigModel.is_deleted == False
-        ).order_by(asc(PayoutGatewayConfigModel.priority))
-        return list((await db.execute(stmt)).scalars().all())
+        try:
+            async with db.begin_nested():
+                await cls.ensure_default_configs(db, tenant_id)
+                stmt = select(PayoutGatewayConfigModel).where(
+                    PayoutGatewayConfigModel.is_deleted == False
+                ).order_by(asc(PayoutGatewayConfigModel.priority))
+                return list((await db.execute(stmt)).scalars().all())
+        except Exception as err:
+            logger.warning(f"PayoutRoutingService.list_gateway_configs fallback activated: {err}")
+            return []
 
     @classmethod
     async def get_active_primary_provider(
@@ -208,27 +229,31 @@ class PayoutRoutingService:
         based on active Admin policy and gateway status.
         """
         policy = await cls.get_routing_policy(db, tenant_id)
-        
-        # Check if the policy's configured primary provider is active in DB
-        stmt = select(PayoutGatewayConfigModel).where(
-            PayoutGatewayConfigModel.provider_code == policy.active_primary_provider.upper(),
-            PayoutGatewayConfigModel.status == "ACTIVE",
-            PayoutGatewayConfigModel.is_deleted == False
-        )
-        active_gw = (await db.execute(stmt)).scalars().first()
-        if active_gw:
-            return active_gw.provider_code
 
-        # If policy primary is not active, pick highest priority active gateway
-        stmt_fallback = select(PayoutGatewayConfigModel).where(
-            PayoutGatewayConfigModel.status == "ACTIVE",
-            PayoutGatewayConfigModel.is_deleted == False
-        ).order_by(asc(PayoutGatewayConfigModel.priority))
-        fallback_gw = (await db.execute(stmt_fallback)).scalars().first()
-        if fallback_gw:
-            return fallback_gw.provider_code
+        try:
+            async with db.begin_nested():
+                # Check if the policy's configured primary provider is active in DB
+                stmt = select(PayoutGatewayConfigModel).where(
+                    PayoutGatewayConfigModel.provider_code == policy.active_primary_provider.upper(),
+                    PayoutGatewayConfigModel.status == "ACTIVE",
+                    PayoutGatewayConfigModel.is_deleted == False
+                )
+                active_gw = (await db.execute(stmt)).scalars().first()
+                if active_gw:
+                    return active_gw.provider_code
 
-        return "URBANRUPEE"
+                # If policy primary is not active, pick highest priority active gateway
+                stmt_fallback = select(PayoutGatewayConfigModel).where(
+                    PayoutGatewayConfigModel.status == "ACTIVE",
+                    PayoutGatewayConfigModel.is_deleted == False
+                ).order_by(asc(PayoutGatewayConfigModel.priority))
+                fallback_gw = (await db.execute(stmt_fallback)).scalars().first()
+                if fallback_gw:
+                    return fallback_gw.provider_code
+        except Exception as err:
+            logger.warning(f"PayoutRoutingService.get_active_primary_provider fallback activated: {err}")
+
+        return (getattr(policy, "active_primary_provider", None) or "URBANRUPEE").upper()
 
     @classmethod
     async def get_all_gateways(
