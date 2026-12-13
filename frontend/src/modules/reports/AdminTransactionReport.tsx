@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
   Box,
   Typography,
@@ -59,7 +59,6 @@ import {
   computePresetDateRange,
   formatToIstYmd,
   type ReportDatePresetKey,
-  type ReportTableDensity,
   type ReportToggleableColumn,
 } from "@/components/reports/GlobalAdminReportHeader";
 import {
@@ -124,19 +123,17 @@ export default function AdminTransactionReport() {
   });
 
   // Filter States
-  const [companyId, setCompanyId] = useState<string>("ALL");
-  const [userType, setUserType] = useState<string>("ALL");
+  const [userTypeRefId, setUserTypeRefId] = useState<string>("ALL");
   const [userId, setUserId] = useState<string>("ALL");
   const [vendorName, setVendorName] = useState<string>("ALL");
-  const [serviceName, setServiceName] = useState<string>("ALL");
   const [transactionSource, setTransactionSource] = useState<string>("ALL");
   const [transactionType, setTransactionType] = useState<string>("ALL");
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
-  const [fromDate, setFromDate] = useState<string>("");
-  const [toDate, setToDate] = useState<string>("");
-  const [datePreset, setDatePreset] = useState<ReportDatePresetKey>("ALL");
-  const [customFrom, setCustomFrom] = useState<string>("");
-  const [customTo, setCustomTo] = useState<string>("");
+  const [fromDate, setFromDate] = useState<string>(() => computePresetDateRange("TODAY").from);
+  const [toDate, setToDate] = useState<string>(() => computePresetDateRange("TODAY").to);
+  const [datePreset, setDatePreset] = useState<ReportDatePresetKey>("TODAY");
+  const [customFrom, setCustomFrom] = useState<string>(() => computePresetDateRange("TODAY").from);
+  const [customTo, setCustomTo] = useState<string>(() => computePresetDateRange("TODAY").to);
   const [minAmount, setMinAmount] = useState<string>("");
   const [maxAmount, setMaxAmount] = useState<string>("");
   const [search, setSearch] = useState<string>("");
@@ -148,13 +145,13 @@ export default function AdminTransactionReport() {
   const [totalRecords, setTotalRecords] = useState<number>(0);
   const [sortBy, setSortBy] = useState<string>("created_at");
   const [sortOrder, setSortOrder] = useState<"asc" | "desc">("desc");
+  const [refreshNonce, setRefreshNonce] = useState<number>(0);
 
   // UI States
   const [loading, setLoading] = useState<boolean>(true);
   const [summaryLoading, setSummaryLoading] = useState<boolean>(true);
   const [exporting, setExporting] = useState<boolean>(false);
   const [showAdvancedFilters, setShowAdvancedFilters] = useState<boolean>(false);
-  const [density, setDensity] = useState<ReportTableDensity>("medium");
   const [hiddenColumns, setHiddenColumns] = useState<Set<string>>(() => new Set());
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [lastUpdatedTime, setLastUpdatedTime] = useState<string>("Just now");
@@ -184,29 +181,31 @@ export default function AdminTransactionReport() {
     return () => clearTimeout(timer);
   }, [search]);
 
-  // Load initial filter metadata
-  useEffect(() => {
-    const loadFilters = async () => {
-      try {
-        const res = await AdminTransactionReportAPI.getFilterOptions();
-        if (res.success && res.data) {
-          setFilterOptions(res.data);
-        }
-      } catch (err) {
-        console.error("Failed to load filter options", err);
+  const dataAbortRef = useRef<AbortController | null>(null);
+  const summaryAbortRef = useRef<AbortController | null>(null);
+
+  // Load filter metadata from database
+  const loadFilters = useCallback(async () => {
+    try {
+      const res = await AdminTransactionReportAPI.getFilterOptions({ cacheBust: true });
+      if (res.success && res.data) {
+        setFilterOptions(res.data);
       }
-    };
-    loadFilters();
+    } catch (err) {
+      console.error("Failed to load filter options", err);
+    }
   }, []);
+
+  useEffect(() => {
+    void loadFilters();
+  }, [loadFilters]);
 
   // Build Query Object
   const queryParams = useMemo<AdminTransactionQueryParams>(() => {
     return {
-      company_id: companyId,
-      user_type: userType,
+      user_type_ref_id: userTypeRefId !== "ALL" ? userTypeRefId : undefined,
       user_id: selectedUserObj ? selectedUserObj.id : (userId !== "ALL" ? userId : undefined),
       vendor_name: vendorName,
-      service_name: serviceName,
       transaction_source: transactionSource,
       transaction_type: transactionType,
       status: statusFilter,
@@ -221,12 +220,10 @@ export default function AdminTransactionReport() {
       limit: rowsPerPage,
     };
   }, [
-    companyId,
-    userType,
+    userTypeRefId,
     userId,
     selectedUserObj,
     vendorName,
-    serviceName,
     transactionSource,
     transactionType,
     statusFilter,
@@ -241,11 +238,18 @@ export default function AdminTransactionReport() {
     rowsPerPage,
   ]);
 
-  // Fetch Report Data
+  // Fetch Report Data (fresh backend request with stale-response cancellation)
   const fetchData = useCallback(async () => {
+    dataAbortRef.current?.abort();
+    const controller = new AbortController();
+    dataAbortRef.current = controller;
     setLoading(true);
     try {
-      const res = await AdminTransactionReportAPI.getTransactions(queryParams);
+      const res = await AdminTransactionReportAPI.getTransactions(queryParams, {
+        signal: controller.signal,
+        cacheBust: true,
+      });
+      if (controller.signal.aborted) return;
       if (res.success && res.data) {
         setItems(res.data.items || []);
         setTotalRecords(res.data.pagination?.total || 0);
@@ -260,6 +264,9 @@ export default function AdminTransactionReport() {
         );
       }
     } catch (err: any) {
+      if (controller.signal.aborted || err?.name === "CanceledError" || err?.code === "ERR_CANCELED") {
+        return;
+      }
       console.error("Error fetching transactions", err);
       setToastMsg({
         open: true,
@@ -267,40 +274,72 @@ export default function AdminTransactionReport() {
         severity: "error",
       });
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+      }
     }
-  }, [queryParams]);
+  }, [queryParams, refreshNonce]);
 
   // Fetch Summary KPIs
   const fetchSummary = useCallback(async () => {
+    summaryAbortRef.current?.abort();
+    const controller = new AbortController();
+    summaryAbortRef.current = controller;
     setSummaryLoading(true);
     try {
-      const res = await AdminTransactionReportAPI.getSummary(queryParams);
+      const res = await AdminTransactionReportAPI.getSummary(queryParams, {
+        signal: controller.signal,
+        cacheBust: true,
+      });
+      if (controller.signal.aborted) return;
       if (res.success && res.data) {
         setSummary(res.data);
       }
-    } catch (err) {
+    } catch (err: any) {
+      if (controller.signal.aborted || err?.name === "CanceledError" || err?.code === "ERR_CANCELED") {
+        return;
+      }
       console.error("Error fetching summary KPIs", err);
     } finally {
-      setSummaryLoading(false);
+      if (!controller.signal.aborted) {
+        setSummaryLoading(false);
+      }
     }
-  }, [queryParams]);
+  }, [queryParams, refreshNonce]);
 
-  // Trigger data & summary fetch on query change
+  // Trigger data & summary fetch on query/refresh change
   useEffect(() => {
-    fetchData();
-    fetchSummary();
+    void fetchData();
+    void fetchSummary();
+    return () => {
+      dataAbortRef.current?.abort();
+      summaryAbortRef.current?.abort();
+    };
   }, [fetchData, fetchSummary]);
 
-  // Handle Export CSV
-  const handleExportCSV = () => {
+  // Refresh button: reset pagination to page 1 and force uncached backend re-fetch
+  const handleRefresh = useCallback(() => {
+    setPage(0);
+    setRefreshNonce((n) => n + 1);
+    void loadFilters();
+  }, [loadFilters]);
+
+  // Handle Export CSV (authenticated blob download)
+  const handleExportCSV = async () => {
     try {
       setExporting(true);
-      const url = AdminTransactionReportAPI.getExportUrl(queryParams);
-      window.open(url, "_blank");
+      const blob = await AdminTransactionReportAPI.exportCsvBlob(queryParams);
+      const blobUrl = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = blobUrl;
+      link.download = `admin-transactions-report-${formatToIstYmd()}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
       setToastMsg({
         open: true,
-        message: "CSV Export initiated successfully.",
+        message: "CSV Export downloaded successfully.",
         severity: "success",
       });
     } catch (err) {
@@ -310,7 +349,7 @@ export default function AdminTransactionReport() {
         severity: "error",
       });
     } finally {
-      setTimeout(() => setExporting(false), 2000);
+      setExporting(false);
     }
   };
 
@@ -362,27 +401,27 @@ export default function AdminTransactionReport() {
     setTimeout(() => setCopiedKey(null), 2000);
   };
 
-  // Reset all filters
+  // Reset all filters (defaulting back to Today IST)
   const handleResetFilters = () => {
-    setCompanyId("ALL");
-    setUserType("ALL");
+    const todayRange = computePresetDateRange("TODAY");
+    setUserTypeRefId("ALL");
     setUserId("ALL");
     setSelectedUserObj(null);
     setVendorName("ALL");
-    setServiceName("ALL");
     setTransactionSource("ALL");
     setTransactionType("ALL");
     setStatusFilter("ALL");
-    setDatePreset("ALL");
-    setFromDate("");
-    setToDate("");
-    setCustomFrom("");
-    setCustomTo("");
+    setDatePreset("TODAY");
+    setFromDate(todayRange.from);
+    setToDate(todayRange.to);
+    setCustomFrom(todayRange.from);
+    setCustomTo(todayRange.to);
     setMinAmount("");
     setMaxAmount("");
     setSearch("");
     setDebouncedSearch("");
     setPage(0);
+    setRefreshNonce((n) => n + 1);
   };
 
   // Date Presets (Global Header Sections)
@@ -429,10 +468,7 @@ export default function AdminTransactionReport() {
   const handleApplyFilters = () => {
     setDebouncedSearch(search);
     setPage(0);
-    if (debouncedSearch === search && page === 0) {
-      void fetchData();
-      void fetchSummary();
-    }
+    setRefreshNonce((n) => n + 1);
   };
 
   const toggleColumn = (colId: string) => {
@@ -461,17 +497,15 @@ export default function AdminTransactionReport() {
   }, []);
 
   const visibleColSpan = 1 + TXN_REPORT_COLUMNS.filter((c) => !hiddenColumns.has(c.id)).length;
-  const rowDensityPadding = density === "compact" ? 0.7 : density === "comfortable" ? 1.8 : 1.2;
-  const rowDensityHeight = density === "compact" ? 40 : density === "comfortable" ? 58 : 50;
+  const rowDensityPadding = 1.2;
+  const rowDensityHeight = 50;
 
   // Active filters count
   const activeFiltersCount = useMemo(() => {
     let count = 0;
-    if (companyId !== "ALL") count++;
-    if (userType !== "ALL") count++;
+    if (userTypeRefId !== "ALL") count++;
     if (selectedUserObj || userId !== "ALL") count++;
     if (vendorName !== "ALL") count++;
-    if (serviceName !== "ALL") count++;
     if (transactionSource !== "ALL") count++;
     if (transactionType !== "ALL") count++;
     if (statusFilter !== "ALL") count++;
@@ -482,12 +516,10 @@ export default function AdminTransactionReport() {
     if (debouncedSearch) count++;
     return count;
   }, [
-    companyId,
-    userType,
+    userTypeRefId,
     selectedUserObj,
     userId,
     vendorName,
-    serviceName,
     transactionSource,
     transactionType,
     statusFilter,
@@ -858,58 +890,25 @@ export default function AdminTransactionReport() {
         dateRangeRecordCount={totalRecords}
         filterControls={
           <>
-            {/* 1. Company Filter (Strict preservation) */}
-            <FormControl size="small" sx={{ minWidth: { xs: "100%", sm: 170 }, flex: { xs: "1 1 100%", sm: "1 1 170px" } }}>
-              <InputLabel sx={{ color: "#475569", fontSize: "12px", fontWeight: 700 }}>Company</InputLabel>
-              <Select
-                value={companyId}
-                label="Company"
-                onChange={(e) => {
-                  setCompanyId(e.target.value);
-                  setPage(0);
-                }}
-                sx={{
-                  height: 36,
-                  bgcolor: companyId !== "ALL" ? `${brandPrimary}0D` : "#FFFFFF",
-                  color: companyId !== "ALL" ? brandPrimary : "#374151",
-                  fontSize: "12px",
-                  fontWeight: 700,
-                  borderRadius: "20px",
-                  ".MuiOutlinedInput-notchedOutline": {
-                    borderColor: companyId !== "ALL" ? brandPrimary : "#D1D5DB",
-                  },
-                  "&:hover .MuiOutlinedInput-notchedOutline": { borderColor: brandPrimary },
-                  "&.Mui-focused .MuiOutlinedInput-notchedOutline": { borderColor: brandPrimary },
-                }}
-              >
-                <MenuItem value="ALL">All Companies</MenuItem>
-                {filterOptions.companies.map((c) => (
-                  <MenuItem key={c.id} value={c.id}>
-                    {c.name} ({c.code})
-                  </MenuItem>
-                ))}
-              </Select>
-            </FormControl>
-
-            {/* 2. User Type Filter (Strict preservation) */}
-            <FormControl size="small" sx={{ minWidth: { xs: "100%", sm: 155 }, flex: { xs: "1 1 100%", sm: "1 1 155px" } }}>
+            {/* 1. User Type Filter (Database-driven user_type_ref_id & name) */}
+            <FormControl size="small" sx={{ minWidth: { xs: "100%", sm: 165 }, flex: { xs: "1 1 100%", sm: "1 1 165px" } }}>
               <InputLabel sx={{ color: "#475569", fontSize: "12px", fontWeight: 700 }}>User Type</InputLabel>
               <Select
-                value={userType}
+                value={userTypeRefId}
                 label="User Type"
                 onChange={(e) => {
-                  setUserType(e.target.value);
+                  setUserTypeRefId(String(e.target.value));
                   setPage(0);
                 }}
                 sx={{
                   height: 36,
-                  bgcolor: userType !== "ALL" ? `${brandPrimary}0D` : "#FFFFFF",
-                  color: userType !== "ALL" ? brandPrimary : "#374151",
+                  bgcolor: userTypeRefId !== "ALL" ? `${brandPrimary}0D` : "#FFFFFF",
+                  color: userTypeRefId !== "ALL" ? brandPrimary : "#374151",
                   fontSize: "12px",
                   fontWeight: 700,
                   borderRadius: "20px",
                   ".MuiOutlinedInput-notchedOutline": {
-                    borderColor: userType !== "ALL" ? brandPrimary : "#D1D5DB",
+                    borderColor: userTypeRefId !== "ALL" ? brandPrimary : "#D1D5DB",
                   },
                   "&:hover .MuiOutlinedInput-notchedOutline": { borderColor: brandPrimary },
                   "&.Mui-focused .MuiOutlinedInput-notchedOutline": { borderColor: brandPrimary },
@@ -917,41 +916,8 @@ export default function AdminTransactionReport() {
               >
                 <MenuItem value="ALL">All User Types</MenuItem>
                 {filterOptions.user_types.map((u) => (
-                  <MenuItem key={u.code} value={u.code}>
+                  <MenuItem key={u.user_type_ref_id} value={String(u.user_type_ref_id)}>
                     {u.name}
-                  </MenuItem>
-                ))}
-              </Select>
-            </FormControl>
-
-            {/* 3. Service Filter (Strict preservation) */}
-            <FormControl size="small" sx={{ minWidth: { xs: "100%", sm: 165 }, flex: { xs: "1 1 100%", sm: "1 1 165px" } }}>
-              <InputLabel sx={{ color: "#475569", fontSize: "12px", fontWeight: 700 }}>Service</InputLabel>
-              <Select
-                value={serviceName}
-                label="Service"
-                onChange={(e) => {
-                  setServiceName(e.target.value);
-                  setPage(0);
-                }}
-                sx={{
-                  height: 36,
-                  bgcolor: serviceName !== "ALL" ? `${brandPrimary}0D` : "#FFFFFF",
-                  color: serviceName !== "ALL" ? brandPrimary : "#374151",
-                  fontSize: "12px",
-                  fontWeight: 700,
-                  borderRadius: "20px",
-                  ".MuiOutlinedInput-notchedOutline": {
-                    borderColor: serviceName !== "ALL" ? brandPrimary : "#D1D5DB",
-                  },
-                  "&:hover .MuiOutlinedInput-notchedOutline": { borderColor: brandPrimary },
-                  "&.Mui-focused .MuiOutlinedInput-notchedOutline": { borderColor: brandPrimary },
-                }}
-              >
-                <MenuItem value="ALL">All Services</MenuItem>
-                {filterOptions.services.map((s) => (
-                  <MenuItem key={s} value={s}>
-                    {s}
                   </MenuItem>
                 ))}
               </Select>
@@ -1129,8 +1095,6 @@ export default function AdminTransactionReport() {
         }}
         onApplyFilters={handleApplyFilters}
         applyDisabled={loading}
-        density={density}
-        onDensityChange={setDensity}
         columns={TXN_REPORT_COLUMNS}
         hiddenColumns={hiddenColumns}
         onToggleColumn={toggleColumn}
@@ -1150,10 +1114,7 @@ export default function AdminTransactionReport() {
           },
         ]}
         exportDisabled={exporting || loading}
-        onRefresh={() => {
-          fetchData();
-          fetchSummary();
-        }}
+        onRefresh={handleRefresh}
         refreshing={loading || summaryLoading}
         isFullscreen={isFullscreen}
         onToggleFullscreen={toggleFullscreen}
@@ -1391,7 +1352,7 @@ export default function AdminTransactionReport() {
                       {!hiddenColumns.has("user_type") && (
                         <TableCell sx={{ py: rowDensityPadding, borderColor: "#F1F5F9", whiteSpace: "nowrap" }}>
                           <Chip
-                            label={row.user_type}
+                            label={row.user_type_name || row.user_type}
                             size="small"
                             sx={{
                               bgcolor: "#F3F4F6",

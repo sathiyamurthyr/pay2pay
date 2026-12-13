@@ -244,3 +244,75 @@ async def test_verify_pin_locked_out():
         res = await ac.post("/api/v1/auth/verify-pin", json={"mpin": "1234"})
         assert res.status_code == 403
         assert "Transaction PIN is locked" in res.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_verify_pin_and_status_with_configured_6_digit_mpin():
+    from app.infrastructure.db.payout_workflow_models import CustomerPinModel
+
+    user_id = uuid.uuid4()
+    pin_6 = "654321"
+    pin_hash = hash_password(pin_6)
+
+    mock_retailer = RetailerModel(
+        public_id=user_id,
+        retailer_code="RET600",
+        mpin_hash=pin_hash,
+        mpin_locked=True,
+        mpin_failed_attempts=0,
+        mpin_max_attempts=5,
+        status="ACTIVE",
+        is_deleted=False,
+    )
+    mock_cp = CustomerPinModel(
+        customer_id=user_id,
+        pin_length=6,
+        hashed_pin=pin_hash,
+        is_deleted=False,
+    )
+
+    mock_db = AsyncMock()
+
+    async def mock_execute(stmt, *args, **kwargs):
+        s_str = str(stmt).lower()
+        if "customer_pin" in s_str:
+            return MockResult([mock_cp])
+        if "retailer" in s_str:
+            return MockResult([mock_retailer])
+        return MockResult([])
+
+    mock_db.execute = AsyncMock(side_effect=mock_execute)
+    mock_db.commit = AsyncMock()
+    mock_db.add = lambda x: None
+
+    app.dependency_overrides[get_current_token_payload] = lambda: {
+        "sub": str(user_id),
+        "retailer_code": "RET600",
+        "role": "RETAILER",
+    }
+    app.dependency_overrides[get_db] = lambda: mock_db
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as ac:
+        status_res = await ac.get("/api/v1/session/status")
+        assert status_res.status_code == 200
+        assert status_res.json()["mpin_length"] == 6
+        assert status_res.json()["is_locked"] is True
+
+        # Reject 4-digit PIN when 6-digit is configured
+        short_res = await ac.post("/api/v1/auth/verify-pin", json={"pin": "1234"})
+        assert short_res.status_code == 400
+        assert "6 numeric digits" in short_res.json()["detail"]
+
+        # Reject wrong 6-digit PIN
+        wrong_res = await ac.post("/api/v1/auth/verify-pin", json={"pin": "111111"})
+        assert wrong_res.status_code == 400
+        assert mock_retailer.mpin_failed_attempts == 1
+
+        # Unlock cleanly with valid 6-digit MPIN
+        ok_res = await ac.post("/api/v1/auth/verify-pin", json={"pin": pin_6})
+        assert ok_res.status_code == 200
+        assert ok_res.json()["status"] == "UNLOCKED"
+        assert ok_res.json()["unlocked"] is True
+        assert mock_retailer.mpin_locked is False
+        assert mock_retailer.mpin_failed_attempts == 0

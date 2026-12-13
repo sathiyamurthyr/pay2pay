@@ -23,7 +23,9 @@ import {
 } from "lucide-react";
 import { PayInStatusView } from "@/components/payin/PayInStatusView";
 import { MobileRechargeReceiptCard } from "@/components/recharge/MobileRechargeReceiptModal";
+import { CreditCardReceiptCard } from "@/components/retailer/CreditCardReceiptModal";
 import type { MobileRechargeReceiptPayload } from "@/services/mobile-recharge-api";
+import type { CreditCardReceiptPayload } from "@/services/retailer-cards-api";
 import { resolveReceiptDomain } from "@/lib/receipt-security";
 import { useCompanyBranding, getInitialBrandingByHostname, COMPANY_PRESETS } from "@/hooks/useCompanyBranding";
 
@@ -48,6 +50,7 @@ export default function PublicReceiptPage() {
   const [isPayinReceipt, setIsPayinReceipt] = useState(false);
   const [payinData, setPayinData] = useState<Record<string, unknown> | null>(null);
   const [rechargeReceiptPayload, setRechargeReceiptPayload] = useState<MobileRechargeReceiptPayload | null>(null);
+  const [ccReceiptPayload, setCcReceiptPayload] = useState<CreditCardReceiptPayload | null>(null);
   const [receiptData, setReceiptData] = useState({
     companyName: initialBranding?.company_name || "",
     brandName: initialBranding?.display_name || "",
@@ -101,6 +104,63 @@ export default function PublicReceiptPage() {
             if (data.receiptType === "PAYIN_TOPUP") {
               setIsPayinReceipt(true);
               setPayinData(data);
+              setVerified(true);
+              setNotFound(false);
+              setLoading(false);
+              return;
+            }
+
+            if (data.receiptType === "CREDIT_CARD_PAYMENT") {
+              setCcReceiptPayload({
+                receipt_title: data.receiptTitle || "CREDIT CARD PAYMENT RECEIPT",
+                transaction: {
+                  tid: data.tid || data.transactionId || data.orderId,
+                  order_id: data.orderId,
+                  receipt_ref: data.orderId,
+                  card_ref_id: data.cardRefId ?? null,
+                  card_name: data.cardName || "Cardholder",
+                  masked_card_no: data.maskedCardNo || "XXXX XXXX XXXX ----",
+                  bank_name: data.bankName || "Credit Card Issuer",
+                  card_type: data.cardType || "Credit Card",
+                  bill_amount: Number(data.billAmount || 0),
+                  service_charge: Number(data.serviceCharge || 0),
+                  gst_amount: Number(data.gstAmount || 0),
+                  other_charges: Number(data.otherCharges || 0),
+                  total_payable: Number(data.amount || 0),
+                  provider_ref: data.providerRef,
+                  payment_mode: data.paymentMode || "SINGLE",
+                  status: data.status || "PENDING",
+                  failure_stage: data.status || "PENDING",
+                  status_headline: data.statusText || "Credit Card Payment",
+                  status_message: data.statusMessage || data.statusText || "",
+                  wallet_debit_status: data.walletDebitStatus || "NOT_STARTED",
+                  reversal_status: data.reversalStatus || "NONE",
+                  is_mock: Boolean(data.isMock),
+                  execution_mode: data.executionMode || "LIVE",
+                  retailer_name: data.retailerName || "Retailer Partner",
+                  retailer_id: data.retailerId || "--",
+                  transaction_date: data.transactionDate || "--",
+                  transaction_time: data.transactionTime || "--",
+                  date_time: data.dateTime || "--",
+                },
+                brand: {
+                  company_code: "NEAR4YOU",
+                  display_name: data.brandName || activeBranding?.display_name || "Near4You",
+                  tagline: data.brandTagline || null,
+                  logo_url: data.brandLogoUrl || activeBranding?.logo_url || "/branding/logo.svg",
+                  primary_colour: data.primaryColour || activeBranding?.primary_colour || "#A20A3A",
+                  secondary_colour: data.secondaryColour || "#F97316",
+                  support_phone: data.supportPhone || null,
+                  support_email: data.supportEmail || null,
+                  website: data.website || null,
+                },
+                verification: {
+                  verify_token: token,
+                  verify_url: typeof window !== "undefined" ? window.location.href : "",
+                  qr_data_uri: "",
+                },
+                pdf_filename: `Near4You_CreditCard_Receipt_${data.tid || data.orderId}.pdf`,
+              });
               setVerified(true);
               setNotFound(false);
               setLoading(false);
@@ -325,6 +385,16 @@ export default function PublicReceiptPage() {
       <div className="min-h-screen bg-slate-50 py-6 px-3 sm:px-6 flex justify-center items-start">
         <div className="w-full max-w-3xl">
           <MobileRechargeReceiptCard receiptPayload={rechargeReceiptPayload} isPublicVerification />
+        </div>
+      </div>
+    );
+  }
+
+  if (ccReceiptPayload) {
+    return (
+      <div className="min-h-screen bg-slate-50 py-6 px-3 sm:px-6 flex justify-center items-start">
+        <div className="w-full max-w-3xl">
+          <CreditCardReceiptCard receiptPayload={ccReceiptPayload} isPublicVerification />
         </div>
       </div>
     );

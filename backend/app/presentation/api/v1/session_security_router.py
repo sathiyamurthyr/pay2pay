@@ -236,13 +236,55 @@ async def lock_screen_session(
     db.add(audit)
     await db.commit()
 
+    pin_length = await _resolve_retailer_mpin_length(
+        db,
+        target_retailer,
+        effective_uid,
+        user_sub,
+    )
+
     return {
         "success": True,
         "status": "LOCKED",
         "is_locked": True,
+        "mpin_length": pin_length,
         "message": "Terminal locked successfully.",
         "locked_at": now_utc.isoformat()
     }
+
+
+async def _resolve_retailer_mpin_length(
+    db: AsyncSession,
+    target_retailer: Optional[RetailerModel],
+    effective_uid: Optional[uuid.UUID],
+    user_sub: str,
+) -> int:
+    """Resolve configured MPIN length (4 or 6 digits) without changing existing defaults."""
+    candidate_ids = []
+    if target_retailer and getattr(target_retailer, "public_id", None):
+        candidate_ids.append(target_retailer.public_id)
+    if effective_uid and effective_uid not in candidate_ids:
+        candidate_ids.append(effective_uid)
+
+    if candidate_ids:
+        try:
+            from app.infrastructure.db.payout_workflow_models import CustomerPinModel
+
+            cp = (
+                await db.execute(
+                    select(CustomerPinModel).where(
+                        CustomerPinModel.customer_id.in_(candidate_ids),
+                        CustomerPinModel.is_deleted == False,
+                    )
+                )
+            ).scalars().first()
+            pin_len = getattr(cp, "pin_length", None)
+            if isinstance(pin_len, int) and pin_len in (4, 6):
+                return pin_len
+        except Exception:
+            pass
+
+    return 4
 
 
 @router.get("/session/status", summary="Check Active Terminal Lock Status")
@@ -315,11 +357,19 @@ async def get_session_lock_status(
             is_locked = True
             lock_reason = "User security lock active."
 
+    pin_length = await _resolve_retailer_mpin_length(
+        db,
+        target_retailer,
+        getattr(target_retailer, "public_id", None) or uid,
+        user_sub,
+    )
+
     return {
         "success": True,
         "is_locked": is_locked,
         "status": "LOCKED" if is_locked else (target_retailer.status if target_retailer else "ACTIVE"),
         "mpin_locked": bool(target_retailer.mpin_locked) if target_retailer else False,
+        "mpin_length": pin_length,
         "reason": lock_reason
     }
 
@@ -328,7 +378,7 @@ async def get_session_lock_status(
 # UNLOCK API ENDPOINTS (Database-Backed Hash Verification)
 # ------------------------------------------------------------------------------
 
-@router.post("/auth/security/unlock", summary="Authenticate 4-Digit Security PIN to Unlock Screen")
+@router.post("/auth/security/unlock", summary="Authenticate Security PIN to Unlock Screen")
 @router.post("/session/unlock", summary="Re-authenticate Security PIN (Alias)")
 @router.post("/auth/verify-pin", summary="Verify Security PIN (Alias)")
 @router.post("/auth/pin/verify", summary="Verify Security PIN (Alias)")
@@ -339,7 +389,7 @@ async def unlock_screen_session(
     db: AsyncSession = Depends(get_db)
 ):
     clean_pin = (req.mpin or req.pin or "").strip()
-    if not clean_pin or len(clean_pin) != 4 or not clean_pin.isdigit():
+    if not clean_pin or not clean_pin.isdigit() or len(clean_pin) not in (4, 6):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Security PIN must be exactly 4 numeric digits."
@@ -413,6 +463,14 @@ async def unlock_screen_session(
                 )).scalars().first()
 
         effective_uid = (target_retailer.public_id if target_retailer else None) or uid
+        expected_pin_length = await _resolve_retailer_mpin_length(
+            db, target_retailer, effective_uid, user_sub
+        )
+        if len(clean_pin) != expected_pin_length:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Security PIN must be exactly {expected_pin_length} numeric digits."
+            )
 
         # 3. Check if locked out due to repeated failed attempts
         if target_retailer:
@@ -438,10 +496,25 @@ async def unlock_screen_session(
             )
             cust_obj = (await db.execute(cust_stmt)).scalars().first()
 
+        cust_pin_hash = None
+        if effective_uid:
+            try:
+                from app.infrastructure.db.payout_workflow_models import CustomerPinModel
+
+                cp_stmt = select(CustomerPinModel).where(
+                    CustomerPinModel.customer_id == effective_uid,
+                    CustomerPinModel.is_deleted == False,
+                )
+                cp_obj = (await db.execute(cp_stmt)).scalars().first()
+                cust_pin_hash = getattr(cp_obj, "hashed_pin", None)
+            except Exception:
+                cust_pin_hash = None
+
         mpin_hash = (
             getattr(target_retailer, "mpin_hash", None)
             or getattr(sec_obj, "security_pin_hash", None)
             or getattr(cust_obj, "mpin_hash", None)
+            or cust_pin_hash
         )
 
         # 5. Verify PIN
@@ -548,7 +621,7 @@ async def unlock_screen_session(
 
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Incorrect Security PIN. Please enter your valid 4-digit PIN."
+                detail=f"Incorrect Security PIN. Please enter your valid {expected_pin_length}-digit PIN."
             )
     except HTTPException:
         raise

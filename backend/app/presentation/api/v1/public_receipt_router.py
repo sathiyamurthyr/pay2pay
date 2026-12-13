@@ -180,6 +180,68 @@ async def get_public_receipt(
                 "website": brand_info.get("website"),
             }
 
+    # 2C. Credit Card Payment Opaque Capability Token Verification
+    if decrypted_payload and decrypted_payload.get("type") == "CREDIT_CARD_PAYMENT" and decrypted_tid:
+        from app.application.retailer_card_receipt_service import RetailerCardReceiptService
+
+        tok_comp = decrypted_payload.get("company_ref_id")
+        if expected_company_ref_id is not None and tok_comp is not None and int(tok_comp) != int(expected_company_ref_id):
+            raise HTTPException(status_code=403, detail="Receipt verification failed: tenant mismatch")
+        if domain_comp_ref is not None and tok_comp is not None and int(tok_comp) != int(domain_comp_ref):
+            raise HTTPException(status_code=403, detail="Receipt verification failed: tenant mismatch")
+
+        cc_payload = await RetailerCardReceiptService.build_receipt_payload(
+            db,
+            order_id=str(decrypted_tid),
+            company_ref_id=int(tok_comp) if tok_comp is not None else domain_comp_ref,
+            retailer_ref_id=None,
+            is_admin=True,
+            request=request,
+        )
+        t = cc_payload["transaction"]
+        b = cc_payload["brand"]
+        return {
+            "valid": True,
+            "receiptToken": clean_token,
+            "receiptType": "CREDIT_CARD_PAYMENT",
+            "receiptTitle": "CREDIT CARD PAYMENT RECEIPT",
+            "brandName": b["display_name"],
+            "brandLogoUrl": b["logo_url"],
+            "brandTagline": b.get("tagline"),
+            "primaryColour": b.get("primary_colour"),
+            "secondaryColour": b.get("secondary_colour"),
+            "status": t["status"],
+            "statusText": t["status_headline"],
+            "statusMessage": t["status_message"],
+            "tid": t["tid"],
+            "transactionId": t["tid"],
+            "orderId": t["order_id"],
+            "cardRefId": t.get("card_ref_id"),
+            "cardName": t.get("card_name"),
+            "maskedCardNo": t.get("masked_card_no"),
+            "bankName": t.get("bank_name"),
+            "cardType": t.get("card_type"),
+            "providerRef": t.get("provider_ref"),
+            "paymentMode": t.get("payment_mode"),
+            "walletDebitStatus": t.get("wallet_debit_status"),
+            "reversalStatus": t.get("reversal_status"),
+            "billAmount": t.get("bill_amount"),
+            "serviceCharge": t.get("service_charge"),
+            "gstAmount": t.get("gst_amount"),
+            "otherCharges": t.get("other_charges"),
+            "amount": t.get("total_payable"),
+            "isMock": t.get("is_mock"),
+            "executionMode": t.get("execution_mode"),
+            "retailerName": t.get("retailer_name"),
+            "retailerId": t.get("retailer_id"),
+            "transactionDate": t.get("transaction_date"),
+            "transactionTime": t.get("transaction_time"),
+            "dateTime": t.get("date_time"),
+            "supportPhone": b.get("support_phone"),
+            "supportEmail": b.get("support_email"),
+            "website": b.get("website"),
+        }
+
     u_tok: Optional[uuid.UUID] = None
     try:
         u_tok = uuid.UUID(clean_token)
