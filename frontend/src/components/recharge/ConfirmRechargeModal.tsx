@@ -30,6 +30,10 @@ export interface ConfirmRechargeModalProps {
   operatorName: string;
   operatorLogoUrl?: string | null;
   principalAmount: number;
+  serviceFeeAndGst?: number;
+  commissionAmount?: number;
+  commissionGstAmount?: number;
+  gstPercent?: number;
   walletDebitTotal: number;
   pinLength: 4 | 6;
   mpinLocked?: boolean;
@@ -53,6 +57,10 @@ export function ConfirmRechargeModal({
   operatorName,
   operatorLogoUrl,
   principalAmount,
+  serviceFeeAndGst = 0,
+  commissionAmount = 0,
+  commissionGstAmount = 0,
+  gstPercent = 18,
   walletDebitTotal,
   pinLength,
   mpinLocked = false,
@@ -366,6 +374,29 @@ export function ConfirmRechargeModal({
               </span>
             </div>
 
+            <div className="py-1.5 sm:py-2 flex items-center justify-between gap-3 text-xs sm:text-[13px] min-w-0">
+              <span className="text-slate-600 font-medium">Service Fee &amp; GST</span>
+              <span className="font-semibold text-slate-900 tabular-nums shrink-0">
+                {formatInr(serviceFeeAndGst)}
+              </span>
+            </div>
+
+            <div className="py-1.5 sm:py-2 flex items-center justify-between gap-3 text-xs sm:text-[13px] min-w-0">
+              <span className="text-slate-600 font-medium">Retailer Commission (on Success)</span>
+              <span className="font-bold text-emerald-700 tabular-nums shrink-0">
+                +{formatInr(commissionAmount)}
+              </span>
+            </div>
+
+            <div className="py-1.5 sm:py-2 flex items-center justify-between gap-3 text-xs sm:text-[13px] min-w-0">
+              <span className="text-slate-600 font-medium">
+                GST on Commission ({Number.isInteger(gstPercent) ? gstPercent : gstPercent.toFixed(2)}%)
+              </span>
+              <span className="font-semibold text-rose-700 tabular-nums shrink-0">
+                {formatInr(commissionGstAmount)}
+              </span>
+            </div>
+
             <div className="py-2 sm:py-2.5 flex items-center justify-between gap-3 text-xs sm:text-[13px] min-w-0">
               <span className="flex items-center gap-2 text-slate-700 font-semibold shrink-0">
                 <Wallet
@@ -373,7 +404,7 @@ export function ConfirmRechargeModal({
                   style={{ color: "var(--company-primary, #A20A3A)" }}
                   aria-hidden="true"
                 />
-                <span>Wallet Debit Total</span>
+                <span>Total Wallet Debit</span>
               </span>
               <span
                 className="text-sm sm:text-[15px] font-extrabold tabular-nums shrink-0"

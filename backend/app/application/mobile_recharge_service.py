@@ -1764,7 +1764,7 @@ class MobileRechargeService:
         if bill_amt_d <= Decimal("0.00"):
             raise RuntimeError("No payable postpaid bill due amount returned.")
 
-        _, amounts = await cls._resolve_rule_and_amounts(
+        bill_rule, amounts = await cls._resolve_rule_and_amounts(
             db,
             cmp_ref_id=cmp_ref_id,
             user_type_ref_id=user_type_ref_id,
@@ -1772,6 +1772,7 @@ class MobileRechargeService:
             operator_code=op.operator_code,
             principal_amount=bill_amt_d,
         )
+        bill_gst_pct = float(Decimal(str(bill_rule.gst_percent if bill_rule.gst_percent is not None else 18)))
 
         now = datetime.now(timezone.utc)
         fetch_ref = f"{'MOCKPF' if env_cfg.is_mock else 'N4YPF'}{now.strftime('%Y%m%d%H%M%S')}{uuid.uuid4().hex[:6].upper()}"
@@ -1839,12 +1840,65 @@ class MobileRechargeService:
             "bill_validation_id": bf.bill_validation_id,
             "bill_amount": float(bf.bill_amount),
             "service_fee": float(bf.service_fee),
+            "fee_gst_amount": float(amounts["fee_gst_amount"]),
+            "commission_gst_amount": float(amounts["commission_gst_amount"]),
+            "gst_percent": bill_gst_pct,
             "gst_amount": float(bf.gst_amount),
             "commission_amount": float(bf.commission_amount),
+            "initial_debit_amount": float(amounts["initial_debit_amount"]),
             "total_debit_amount": float(bf.total_debit_amount),
+            "net_debit_amount": float(amounts["net_debit_amount"]),
             "is_mock": bool(bf.is_mock),
             "execution_mode": bf.execution_mode,
             "expires_at": bf.expires_at.isoformat(),
+        }
+
+    @classmethod
+    async def preview_recharge_quote(
+        cls,
+        db: AsyncSession,
+        *,
+        cmp_ref_id: int,
+        user_type_ref_id: int,
+        user_ref_id: int,
+        service_mode: str,
+        operator_code: str,
+        amount: float,
+    ) -> Dict[str, Any]:
+        """Authoritative rule-based quote (commission, GST on commission, fee, net wallet debit)."""
+        mode_up = service_mode.strip().upper()
+        op_up = operator_code.strip().upper()
+        principal_d = _d2(amount)
+        if principal_d <= Decimal("0.00"):
+            raise ValueError("Recharge amount must be greater than zero.")
+        await cls.ensure_company_ready(
+            db,
+            cmp_ref_id=cmp_ref_id,
+            actor_user_type_ref_id=user_type_ref_id,
+            actor_user_ref_id=user_ref_id,
+        )
+        rule, amounts = await cls._resolve_rule_and_amounts(
+            db,
+            cmp_ref_id=cmp_ref_id,
+            user_type_ref_id=user_type_ref_id,
+            service_mode=mode_up,
+            operator_code=op_up,
+            principal_amount=principal_d,
+        )
+        gst_pct = Decimal(str(rule.gst_percent if rule.gst_percent is not None else 18))
+        return {
+            "service_mode": mode_up,
+            "operator_code": op_up,
+            "principal_amount": float(amounts["recharge_amount"]),
+            "service_fee": float(amounts["service_fee"]),
+            "fee_gst_amount": float(amounts["fee_gst_amount"]),
+            "commission_amount": float(amounts["commission_amount"]),
+            "commission_gst_amount": float(amounts["commission_gst_amount"]),
+            "gst_percent": float(gst_pct),
+            "gst_amount": float(amounts["gst_amount"]),
+            "initial_debit_amount": float(amounts["initial_debit_amount"]),
+            "total_debit_amount": float(amounts["total_debit_amount"]),
+            "net_debit_amount": float(amounts["net_debit_amount"]),
         }
 
     @classmethod
@@ -4647,6 +4701,18 @@ class MobileRechargeService:
             reversal_status=t.reversal_status,
             reversal_confirmed=is_reversal_confirmed,
         )
+        fee_val = float(t.service_fee or 0)
+        gst_val = float(t.gst_amount or 0)
+        comm_val = float(t.commission_amount or 0)
+        if fee_val <= 0.0 and comm_val > 0.0:
+            fee_gst_val = 0.0
+            comm_gst_val = gst_val
+        elif comm_val > 0.0 and gst_val > 0.0:
+            comm_gst_val = min(gst_val, round(comm_val * 0.18, 2))
+            fee_gst_val = round(max(0.0, gst_val - comm_gst_val), 2)
+        else:
+            fee_gst_val = gst_val
+            comm_gst_val = 0.0
         return {
             "transaction_ref_id": t.mobile_recharge_transactions_ref_id,
             "public_id": str(t.public_id),
@@ -4672,9 +4738,11 @@ class MobileRechargeService:
             "bill_date": t.bill_date,
             "due_date": t.due_date,
             "recharge_amount": float(t.recharge_amount),
-            "service_fee": float(t.service_fee),
-            "gst_amount": float(t.gst_amount),
-            "commission_amount": float(t.commission_amount),
+            "service_fee": fee_val,
+            "fee_gst_amount": fee_gst_val,
+            "commission_gst_amount": comm_gst_val,
+            "gst_amount": gst_val,
+            "commission_amount": comm_val,
             "vendor_commission_amount": float(getattr(t, "vendor_commission_amount", 0) or 0),
             "vendor_gst_amount": float(getattr(t, "vendor_gst_amount", 0) or 0),
             "company_commission_amount": float(getattr(t, "company_commission_amount", 0) or 0),

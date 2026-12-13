@@ -127,6 +127,12 @@ def _handle_service_error(exc: Exception) -> HTTPException:
 # ------------------------------------------------------------------
 
 
+class RechargeQuoteIn(BaseModel):
+    service_mode: str = Field(..., pattern=r"^(PREPAID|POSTPAID)$")
+    operator_code: str = Field(..., min_length=2, max_length=50)
+    amount: float = Field(..., gt=0)
+
+
 class PrepaidPlanFetchIn(BaseModel):
     operator_code: str = Field(..., min_length=2, max_length=50)
     circle_id: str = Field(..., min_length=1, max_length=20)
@@ -247,6 +253,27 @@ async def fetch_prepaid_plans(
             force_refresh=body.force_refresh,
         )
         return {"code": 200, "success": True, **data}
+    except Exception as exc:
+        raise _handle_service_error(exc)
+
+
+@router.post("/quote")
+async def preview_recharge_quote(
+    body: RechargeQuoteIn,
+    caller: Dict[str, Any] = Depends(resolve_recharge_identity),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        quote = await MobileRechargeService.preview_recharge_quote(
+            db,
+            cmp_ref_id=caller["cmp_ref_id"],
+            user_type_ref_id=caller["user_type_ref_id"],
+            user_ref_id=caller["user_ref_id"],
+            service_mode=body.service_mode,
+            operator_code=body.operator_code,
+            amount=body.amount,
+        )
+        return {"code": 200, "success": True, "quote": quote}
     except Exception as exc:
         raise _handle_service_error(exc)
 

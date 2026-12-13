@@ -781,3 +781,82 @@ async def test_failure_no_commission_and_post_success_reversal_idempotent(acct_c
         assert len(all_ok_rows) == 6
         rev_ids = [r[0] for r in all_ok_rows[3:]]
         assert rev_ids == [ok_txn["order_id"], f"REV-COMM-{ok_txn['order_id']}", f"REV-GST-{ok_txn['order_id']}"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "comm_val,expected_gst,expected_net",
+    [
+        (1.0, 0.18, 199.18),
+        (2.0, 0.36, 198.36),
+        (5.0, 0.90, 195.90),
+        (10.0, 1.80, 191.80),
+    ],
+)
+async def test_dynamic_quote_and_postpaid_bill_fetch_gst_scales_with_commission(
+    acct_ctx, monkeypatch, comm_val, expected_gst, expected_net
+):
+    """Verify PREPAID /quote and POSTPAID /fetch-bill return dynamic commission GST (18% of configured commission) and net debit."""
+    Session, ids = acct_ctx
+    r1_hdr = _hdr(ids["r1_uuid"], "RETAILER", 1, 101, "N4U-R101")
+
+    async def fake_post(cls, creds, endpoint, payload):
+        if endpoint == "/DoPostpaidBillFetch":
+            return {
+                "statusCode": "TXN",
+                "status": "Success",
+                "dataContent": {
+                    "billValidationId": f"BVID{int(comm_val)}",
+                    "consumerNo": "9840000001",
+                    "consumerName": "Ramesh Customer",
+                    "billAmount": "200.00",
+                    "billDate": "2026-12-01",
+                    "dueDate": "2026-12-20",
+                },
+            }
+        raise AssertionError(endpoint)
+
+    monkeypatch.setattr(EarthlyPathRechargeClient, "post", classmethod(fake_post))
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        async with Session() as db:
+            await MobileRechargeService.ensure_company_ready(
+                db, cmp_ref_id=1, actor_user_type_ref_id=2, actor_user_ref_id=101
+            )
+            rules = (
+                await db.execute(
+                    select(MobileRechargeRuleConfigModel).where(MobileRechargeRuleConfigModel.cmp_ref_id == 1)
+                )
+            ).scalars().all()
+            for ru in rules:
+                ru.commission_type = "FIXED"
+                ru.commission_value = comm_val
+                ru.gst_percent = 18.0
+            await db.commit()
+
+        q_res = await client.post(
+            "/api/v1/mobile-recharge/quote",
+            headers=r1_hdr,
+            json={"service_mode": "PREPAID", "operator_code": "JIO", "amount": 200.0},
+        )
+        assert q_res.status_code == 200, q_res.text
+        q = q_res.json()["quote"]
+        assert q["principal_amount"] == pytest.approx(200.0)
+        assert q["commission_amount"] == pytest.approx(comm_val)
+        assert q["commission_gst_amount"] == pytest.approx(expected_gst)
+        assert q["gst_percent"] == pytest.approx(18.0)
+        assert q["net_debit_amount"] == pytest.approx(expected_net)
+        assert q["total_debit_amount"] == pytest.approx(expected_net)
+
+        bf_res = await client.post(
+            "/api/v1/mobile-recharge/postpaid/fetch-bill",
+            headers=r1_hdr,
+            json={"mobile_number": "9840000001", "operator_code": "JIO_POSTPAID"},
+        )
+        assert bf_res.status_code == 200, bf_res.text
+        bf = bf_res.json()["bill"]
+        assert bf["bill_amount"] == pytest.approx(200.0)
+        assert bf["commission_amount"] == pytest.approx(comm_val)
+        assert bf["commission_gst_amount"] == pytest.approx(expected_gst)
+        assert bf["gst_percent"] == pytest.approx(18.0)
+        assert bf["total_debit_amount"] == pytest.approx(expected_net)

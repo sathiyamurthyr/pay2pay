@@ -15,6 +15,7 @@ import {
   type MobileRechargeMpinConfig,
   type MobileRechargeOperator,
   type MobileRechargePlan,
+  type MobileRechargeQuote,
   type MobileRechargeRule,
   type MobileRechargeTransaction,
   type MockScenarioOption,
@@ -96,6 +97,8 @@ export default function MobileRechargePage() {
   const [plansModalOpen, setPlansModalOpen] = useState(false);
   const [selectedPlan, setSelectedPlan] = useState<MobileRechargePlan | null>(null);
   const [customAmount, setCustomAmount] = useState("");
+  const [prepaidQuote, setPrepaidQuote] = useState<MobileRechargeQuote | null>(null);
+  const quoteAbortRef = useRef<AbortController | null>(null);
 
   // Postpaid State
   const [postpaidMobile, setPostpaidMobile] = useState("");
@@ -160,6 +163,17 @@ export default function MobileRechargePage() {
       null
     );
   }, [rules, prepaidOp]);
+
+  const activePostpaidRule = useMemo(() => {
+    const exact = rules.find(
+      (r) => r.service_mode === "POSTPAID" && r.operator_code === postpaidOp
+    );
+    return (
+      exact ||
+      rules.find((r) => r.service_mode === "POSTPAID" && !r.operator_code) ||
+      null
+    );
+  }, [rules, postpaidOp]);
 
   const refreshHistory = useCallback(async () => {
     historyAbortRef.current?.abort();
@@ -322,18 +336,86 @@ export default function MobileRechargePage() {
       catalogAbortRef.current?.abort();
       historyAbortRef.current?.abort();
       receiptAbortRef.current?.abort();
+      quoteAbortRef.current?.abort();
     };
   }, [loadCatalog, refreshHistory]);
 
-  // Derived financial preview for Prepaid
+  const selectedPrepaidAmount = selectedPlan
+    ? Number(selectedPlan.amount || 0)
+    : activePrepaidRule?.allow_custom_prepaid_amount
+      ? Number(customAmount || 0)
+      : 0;
+
+  // Authoritative backend breakdown quote for Prepaid confirmation & breakdown card
+  useEffect(() => {
+    quoteAbortRef.current?.abort();
+    const minAmt = Number(activePrepaidRule?.min_amount ?? 1);
+    if (
+      activeTab !== "PREPAID" ||
+      !prepaidOp ||
+      !Number.isFinite(selectedPrepaidAmount) ||
+      selectedPrepaidAmount < minAmt
+    ) {
+      setPrepaidQuote(null);
+      return;
+    }
+    const controller = new AbortController();
+    quoteAbortRef.current = controller;
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await mobileRechargeApi.getQuote(
+          {
+            service_mode: "PREPAID",
+            operator_code: prepaidOp,
+            amount: selectedPrepaidAmount,
+          },
+          controller.signal
+        );
+        if (!controller.signal.aborted && res?.quote) {
+          setPrepaidQuote(res.quote);
+        }
+      } catch {
+        // Catalog rule calculation remains active if quote preview fails or is aborted
+      }
+    }, 120);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [activeTab, prepaidOp, selectedPrepaidAmount, activePrepaidRule?.min_amount]);
+
+  const round2 = (v: number) => Math.round((v + Number.EPSILON) * 100) / 100;
+
+  // Derived financial preview for Prepaid (prefers authoritative backend quote)
   const prepaidPreview = useMemo(() => {
-    const amt = selectedPlan
-      ? Number(selectedPlan.amount || 0)
-      : activePrepaidRule?.allow_custom_prepaid_amount
-        ? Number(customAmount || 0)
-        : 0;
+    const amt = selectedPrepaidAmount;
     if (!amt || amt <= 0) {
-      return { amount: 0, fee: 0, gst: 0, commission: 0, totalDebit: 0 };
+      return {
+        amount: 0,
+        fee: 0,
+        feeGst: 0,
+        commission: 0,
+        commissionGst: 0,
+        gstPercent: Number(activePrepaidRule?.gst_percent ?? 18),
+        gst: 0,
+        totalDebit: 0,
+      };
+    }
+    if (
+      prepaidQuote &&
+      prepaidQuote.operator_code === prepaidOp &&
+      Math.abs(Number(prepaidQuote.principal_amount) - amt) < 0.005
+    ) {
+      return {
+        amount: Number(prepaidQuote.principal_amount),
+        fee: Number(prepaidQuote.service_fee || 0),
+        feeGst: Number(prepaidQuote.fee_gst_amount || 0),
+        commission: Number(prepaidQuote.commission_amount || 0),
+        commissionGst: Number(prepaidQuote.commission_gst_amount || 0),
+        gstPercent: Number(prepaidQuote.gst_percent ?? activePrepaidRule?.gst_percent ?? 18),
+        gst: Number(prepaidQuote.gst_amount || 0),
+        totalDebit: Number(prepaidQuote.net_debit_amount ?? prepaidQuote.total_debit_amount ?? 0),
+      };
     }
     let commission = 0;
     let fee = 0;
@@ -353,15 +435,73 @@ export default function MobileRechargePage() {
           Number(activePrepaidRule.fixed_fee || 0);
       }
     }
-    const gst = fee > 0 ? (fee * Number(activePrepaidRule?.gst_percent || 0)) / 100 : 0;
+    const gstPercent = Number(activePrepaidRule?.gst_percent ?? 18);
+    const commRounded = round2(commission);
+    const feeRounded = round2(fee);
+    const feeGst = feeRounded > 0 ? round2((feeRounded * gstPercent) / 100) : 0;
+    const commissionGst = commRounded > 0 ? round2((commRounded * gstPercent) / 100) : 0;
+    const totalGst = round2(feeGst + commissionGst);
+    const netDebit = round2(amt + feeRounded + feeGst - commRounded + commissionGst);
+    return {
+      amount: round2(amt),
+      fee: feeRounded,
+      feeGst,
+      commission: commRounded,
+      commissionGst,
+      gstPercent,
+      gst: totalGst,
+      totalDebit: netDebit,
+    };
+  }, [selectedPrepaidAmount, activePrepaidRule, prepaidQuote, prepaidOp]);
+
+  // Derived financial preview for Postpaid from authoritative backend fetch-bill response
+  const postpaidPreview = useMemo(() => {
+    const gstPercent = Number(
+      fetchedBill?.gst_percent ?? activePostpaidRule?.gst_percent ?? 18
+    );
+    if (!fetchedBill) {
+      return {
+        amount: 0,
+        fee: 0,
+        feeGst: 0,
+        commission: 0,
+        commissionGst: 0,
+        gstPercent,
+        totalDebit: 0,
+      };
+    }
+    const amt = round2(Number(fetchedBill.bill_amount || 0));
+    const fee = round2(Number(fetchedBill.service_fee || 0));
+    const comm = round2(Number(fetchedBill.commission_amount || 0));
+    const feeGst =
+      fetchedBill.fee_gst_amount !== undefined
+        ? round2(Number(fetchedBill.fee_gst_amount))
+        : fee > 0
+          ? round2((fee * gstPercent) / 100)
+          : 0;
+    const commissionGst =
+      fetchedBill.commission_gst_amount !== undefined
+        ? round2(Number(fetchedBill.commission_gst_amount))
+        : comm > 0
+          ? round2((comm * gstPercent) / 100)
+          : 0;
+    const totalDebit = round2(
+      Number(
+        fetchedBill.net_debit_amount ??
+          fetchedBill.total_debit_amount ??
+          amt + fee + feeGst - comm + commissionGst
+      )
+    );
     return {
       amount: amt,
-      fee: Number(fee.toFixed(2)),
-      gst: Number(gst.toFixed(2)),
-      commission: Number(commission.toFixed(2)),
-      totalDebit: Number((amt + fee + gst).toFixed(2)),
+      fee,
+      feeGst,
+      commission: comm,
+      commissionGst,
+      gstPercent,
+      totalDebit,
     };
-  }, [selectedPlan, customAmount, activePrepaidRule]);
+  }, [fetchedBill, activePostpaidRule]);
 
   const filteredPlans = useMemo(() => {
     const q = planSearch.trim().toLowerCase();
@@ -1067,15 +1207,29 @@ export default function MobileRechargePage() {
                       </p>
                     </div>
                     <div>
-                      <p className="text-slate-500">Fee + GST</p>
+                      <p className="text-slate-500">Service Fee &amp; GST</p>
                       <p className="font-semibold text-slate-900">
-                        {formatInr(fetchedBill.service_fee + fetchedBill.gst_amount)}
+                        {formatInr(postpaidPreview.fee + postpaidPreview.feeGst)}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-slate-500">Retailer Commission (on Success)</p>
+                      <p className="font-bold text-emerald-700">
+                        +{formatInr(postpaidPreview.commission)}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-slate-500">
+                        GST on Commission ({postpaidPreview.gstPercent}%)
+                      </p>
+                      <p className="font-semibold text-rose-700">
+                        {formatInr(postpaidPreview.commissionGst)}
                       </p>
                     </div>
                     <div>
                       <p className="text-slate-500">Total Wallet Debit</p>
                       <p className="font-extrabold text-[var(--company-primary,#A20A3A)] text-sm">
-                        {formatInr(fetchedBill.total_debit_amount)}
+                        {formatInr(postpaidPreview.totalDebit)}
                       </p>
                     </div>
                   </div>
@@ -1089,7 +1243,7 @@ export default function MobileRechargePage() {
                     }}
                   >
                     <ShieldCheck className="w-4 h-4" />
-                    Pay Postpaid Bill {formatInr(fetchedBill.total_debit_amount)}
+                    Pay Postpaid Bill {formatInr(postpaidPreview.totalDebit)}
                   </button>
                 </div>
               )}
@@ -1152,7 +1306,7 @@ export default function MobileRechargePage() {
                 <span className="text-slate-600">Principal Amount</span>
                 <span className="font-bold text-slate-900">
                   {formatInr(
-                    activeTab === "PREPAID" ? prepaidPreview.amount : fetchedBill?.bill_amount || 0
+                    activeTab === "PREPAID" ? prepaidPreview.amount : postpaidPreview.amount
                   )}
                 </span>
               </div>
@@ -1161,8 +1315,8 @@ export default function MobileRechargePage() {
                 <span className="font-semibold text-slate-900">
                   {formatInr(
                     activeTab === "PREPAID"
-                      ? prepaidPreview.fee + prepaidPreview.gst
-                      : (fetchedBill?.service_fee || 0) + (fetchedBill?.gst_amount || 0)
+                      ? prepaidPreview.fee + prepaidPreview.feeGst
+                      : postpaidPreview.fee + postpaidPreview.feeGst
                   )}
                 </span>
               </div>
@@ -1172,7 +1326,23 @@ export default function MobileRechargePage() {
                   +{formatInr(
                     activeTab === "PREPAID"
                       ? prepaidPreview.commission
-                      : fetchedBill?.commission_amount || 0
+                      : postpaidPreview.commission
+                  )}
+                </span>
+              </div>
+              <div className="flex justify-between py-1.5 border-b border-slate-100">
+                <span className="text-slate-600">
+                  GST on Commission (
+                  {activeTab === "PREPAID"
+                    ? prepaidPreview.gstPercent
+                    : postpaidPreview.gstPercent}
+                  %)
+                </span>
+                <span className="font-semibold text-rose-700">
+                  {formatInr(
+                    activeTab === "PREPAID"
+                      ? prepaidPreview.commissionGst
+                      : postpaidPreview.commissionGst
                   )}
                 </span>
               </div>
@@ -1182,7 +1352,7 @@ export default function MobileRechargePage() {
                   {formatInr(
                     activeTab === "PREPAID"
                       ? prepaidPreview.totalDebit
-                      : fetchedBill?.total_debit_amount || 0
+                      : postpaidPreview.totalDebit
                   )}
                 </span>
               </div>
@@ -1636,12 +1806,26 @@ export default function MobileRechargePage() {
               : fetchedBill?.logo_url ?? selectedPostpaidOperator?.logo_url
           }
           principalAmount={
-            activeTab === "PREPAID" ? prepaidPreview.amount : fetchedBill?.bill_amount || 0
+            activeTab === "PREPAID" ? prepaidPreview.amount : postpaidPreview.amount
+          }
+          serviceFeeAndGst={
+            activeTab === "PREPAID"
+              ? prepaidPreview.fee + prepaidPreview.feeGst
+              : postpaidPreview.fee + postpaidPreview.feeGst
+          }
+          commissionAmount={
+            activeTab === "PREPAID" ? prepaidPreview.commission : postpaidPreview.commission
+          }
+          commissionGstAmount={
+            activeTab === "PREPAID" ? prepaidPreview.commissionGst : postpaidPreview.commissionGst
+          }
+          gstPercent={
+            activeTab === "PREPAID" ? prepaidPreview.gstPercent : postpaidPreview.gstPercent
           }
           walletDebitTotal={
             activeTab === "PREPAID"
               ? prepaidPreview.totalDebit
-              : fetchedBill?.total_debit_amount || 0
+              : postpaidPreview.totalDebit
           }
           pinLength={configuredPinLength}
           mpinLocked={Boolean(mpinConfig?.mpin_locked)}

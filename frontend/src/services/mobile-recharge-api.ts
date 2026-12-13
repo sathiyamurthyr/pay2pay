@@ -79,10 +79,30 @@ export interface PostpaidBillFetchData {
   bill_validation_id: string;
   bill_amount: number;
   service_fee: number;
+  fee_gst_amount?: number;
+  commission_gst_amount?: number;
+  gst_percent?: number;
   gst_amount: number;
   commission_amount: number;
+  initial_debit_amount?: number;
   total_debit_amount: number;
+  net_debit_amount?: number;
   expires_at: string;
+}
+
+export interface MobileRechargeQuote {
+  service_mode: "PREPAID" | "POSTPAID";
+  operator_code: string;
+  principal_amount: number;
+  service_fee: number;
+  fee_gst_amount: number;
+  commission_amount: number;
+  commission_gst_amount: number;
+  gst_percent: number;
+  gst_amount: number;
+  initial_debit_amount: number;
+  total_debit_amount: number;
+  net_debit_amount: number;
 }
 
 export interface MockScenarioOption {
@@ -130,6 +150,8 @@ export interface MobileRechargeTransaction {
   due_date?: string | null;
   recharge_amount: number;
   service_fee: number;
+  fee_gst_amount?: number;
+  commission_gst_amount?: number;
   gst_amount: number;
   commission_amount: number;
   vendor_commission_amount?: number;
@@ -258,6 +280,18 @@ export const mobileRechargeApi = {
       categories: string[];
       plans: MobileRechargePlan[];
     };
+  },
+
+  getQuote: async (
+    payload: {
+      service_mode: "PREPAID" | "POSTPAID";
+      operator_code: string;
+      amount: number;
+    },
+    signal?: AbortSignal
+  ) => {
+    const res = await apiClient.post("/mobile-recharge/quote", payload, { signal });
+    return res.data as { success: boolean; quote: MobileRechargeQuote };
   },
 
   submitPrepaidRecharge: async (payload: {
