@@ -27,8 +27,9 @@ from app.core.database import get_db
 from app.infrastructure.db.payin_models import PayinTransactionModel
 from app.infrastructure.db.models import RetailerModel
 from app.application.dependencies import (
-    get_current_token_payload, get_optional_token_payload, get_current_tenant_id
+    get_current_token_payload, get_optional_token_payload, get_current_tenant_id, get_optional_current_user
 )
+from app.application.service_test_mode import is_authorized_test_controller
 from app.application.payin_dtos import (
     CommonPayInRequest, CommonPayInResponse, PayInStatusResponse,
     MdrPreviewRequest, MdrPreviewResponse, PayInOptionsResponse,
@@ -262,6 +263,7 @@ async def initiate_common_payin(
     request: Request,
     req_dto: CommonPayInRequest,
     payload: Dict[str, Any] = Depends(get_current_token_payload),
+    current_user: Optional[Any] = Depends(get_optional_current_user),
     db: AsyncSession = Depends(get_db)
 ):
     """
@@ -273,6 +275,7 @@ async def initiate_common_payin(
     """
     auth_ctx = extract_auth_context(payload, request)
     auth_ctx["request"] = request
+    auth_ctx["allow_mock_scenario_control"] = is_authorized_test_controller(payload, current_user)
     return await PayInService.initiate_payin(
         db=db,
         request_dto=req_dto,

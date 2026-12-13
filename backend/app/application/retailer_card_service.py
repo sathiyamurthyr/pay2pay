@@ -29,6 +29,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.menu_favorite_service import ResolvedFavoriteIdentity
 from app.application.payin_mdr_service import PayInMdrService
+from app.application.service_test_mode import (
+    ServiceTestModeGuard,
+    ServiceTestWalletEngine,
+    is_authorized_test_controller,
+)
 from app.core.config import settings
 from app.core.security import decrypt_receipt_token, encrypt_receipt_token
 from app.infrastructure.db.bank_master_models import BankMasterModel
@@ -1647,6 +1652,8 @@ class RetailerCardService:
         confirmed: bool,
         mode: str = "SINGLE",
         reference_date: Optional[date] = None,
+        mock_scenario: Optional[str] = None,
+        allow_mock_scenario_control: bool = False,
     ) -> Dict[str, Any]:
         if not confirmed:
             raise HTTPException(
@@ -1657,6 +1664,109 @@ class RetailerCardService:
         quote = await cls.quote_bill_payments(db, identity, items, reference_date=reference_date)
         company_ref_id, retailer_ref_id = _require_retailer_scope(identity)
         tenant_uuid = await _resolve_tenant_uuid(db, company_ref_id, retailer_ref_id)
+        cc_mode = await ServiceTestModeGuard.resolve(db, company_ref_id, "CREDIT_CARD")
+
+        if cc_mode.is_test_mode:
+            scenario = (mock_scenario or "SUCCESS").strip().upper() if (allow_mock_scenario_control and mock_scenario) else "SUCCESS"
+            grand_total = float(quote["summary"]["grand_total"])
+            retailer_uuid = uuid.UUID(str(identity.user_public_id)) if identity.user_public_id else uuid.uuid4()
+            ret_row = (await db.execute(select(RetailerModel).where(RetailerModel.retailer_ref_id == retailer_ref_id))).scalars().first()
+            retailer_uuid = getattr(ret_row, "public_id", retailer_uuid)
+            test_bal = await ServiceTestWalletEngine.get_balance(
+                db,
+                cmp_ref_id=company_ref_id,
+                user_type_ref_id=int(identity.user_type_ref_id or 2),
+                user_ref_id=int(retailer_ref_id),
+                retailer_uuid=retailer_uuid,
+            )
+            if float(test_bal) < grand_total:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Insufficient TEST wallet balance. Required: ₹{grand_total:.2f}, Available: ₹{float(test_bal):.2f}.",
+                )
+            batch_order_id = f"MOCKCC-BULK-{uuid.uuid4().hex[:10].upper()}"
+            w_debit = await ServiceTestWalletEngine.adjust_balance(
+                db,
+                cmp_ref_id=company_ref_id,
+                user_type_ref_id=int(identity.user_type_ref_id or 2),
+                user_ref_id=int(retailer_ref_id),
+                retailer_uuid=retailer_uuid,
+                retailer_code=identity.retailer_code,
+                order_id=batch_order_id,
+                ledger_txn_id=f"TCCB-{batch_order_id}",
+                entry_type="DEBIT",
+                amount=grand_total,
+                service_name="CC_BILL_PAY_BULK_TEST",
+                narration=f"[TEST MODE] Bulk CC payment ({quote['summary']['selected_cards_count']} cards)",
+                mock_scenario=scenario,
+                principal_amount=float(quote["summary"]["total_bill_amount"]),
+                service_fee_amount=float(quote["summary"]["total_service_charges"]),
+                gst_amount=float(quote["summary"]["total_gst"]),
+            )
+            final_status = "SUCCESS"
+            if scenario in ("FAILED", "FAILURE", "FAIL", "REVERSED"):
+                await ServiceTestWalletEngine.adjust_balance(
+                    db,
+                    cmp_ref_id=company_ref_id,
+                    user_type_ref_id=int(identity.user_type_ref_id or 2),
+                    user_ref_id=int(retailer_ref_id),
+                    retailer_uuid=retailer_uuid,
+                    retailer_code=identity.retailer_code,
+                    order_id=batch_order_id,
+                    ledger_txn_id=f"TREVB-{batch_order_id}",
+                    entry_type="CREDIT",
+                    amount=grand_total,
+                    service_name="CC_BILL_PAY_BULK_REVERSAL_TEST",
+                    narration=f"[TEST MODE] Reversal for failed Bulk CC payment {batch_order_id}",
+                    mock_scenario="REVERSED",
+                    principal_amount=float(quote["summary"]["total_bill_amount"]),
+                    service_fee_amount=float(quote["summary"]["total_service_charges"]),
+                    gst_amount=float(quote["summary"]["total_gst"]),
+                )
+                final_status = "REVERSED" if scenario == "REVERSED" else "FAILED"
+            elif scenario in ("PENDING", "TIMEOUT"):
+                final_status = "PENDING"
+
+            receipts = [
+                {
+                    "card_ref_id": c["card_ref_id"],
+                    "masked_card_no": c["masked_card_no"],
+                    "bank_name": c["bank_name"],
+                    "total_payable": c["total_payable"],
+                    "status": final_status,
+                    "receipt_ref": f"MOCKREC-{batch_order_id}-{c['card_ref_id']}",
+                }
+                for c in quote["items"]
+            ]
+            await cls._record_audit(
+                db,
+                identity=identity,
+                tenant_id=tenant_uuid,
+                card_ref_id=quote["items"][0]["card_ref_id"] if len(quote["items"]) == 1 else None,
+                action=f"TEST_PAYMENT_{final_status}",
+                masked_card_no=", ".join(c["masked_card_no"] for c in quote["items"])[:32],
+                details={
+                    "order_id": batch_order_id,
+                    "mode": mode,
+                    "scenario": scenario,
+                    "selected_cards_count": quote["summary"]["selected_cards_count"],
+                    "grand_total": grand_total,
+                    "is_mock": True,
+                },
+            )
+            await db.commit()
+            return {
+                "status": final_status,
+                "order_id": batch_order_id,
+                "is_mock": True,
+                "execution_mode": "TEST",
+                "provider_configured": True,
+                "message": f"[TEST MODE] Credit Card {mode.lower()} payment {final_status.lower()}.",
+                "test_wallet_balance_before": float(w_debit.balance_before),
+                "test_wallet_balance_after": float(test_bal) if final_status in ("FAILED", "REVERSED") else float(w_debit.balance_after),
+                "receipts": receipts,
+                "quote": quote,
+            }
 
         await cls._record_audit(
             db,

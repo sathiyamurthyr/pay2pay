@@ -1150,7 +1150,13 @@ class MobileRechargeService:
             db, retailer_uuid=retailer_uuid, cmp_ref_id=cmp_ref_id
         )
 
-        env_cfg = resolve_recharge_environment()
+        try:
+            from app.application.service_test_mode import ServiceTestModeGuard
+
+            tm_cfg = await ServiceTestModeGuard.resolve(db, cmp_ref_id, "RECHARGE")
+            env_cfg, _ = MobileRechargeProviderResolver.resolve(force_mock=tm_cfg.is_test_mode)
+        except Exception:
+            env_cfg = resolve_recharge_environment()
         if not env_cfg.recharge_enabled:
             prepaid_enabled = False
             postpaid_enabled = False
@@ -1243,6 +1249,19 @@ class MobileRechargeService:
     # ------------------------------------------------------------------
 
     @classmethod
+    async def _resolve_effective_provider(
+        cls, db: AsyncSession, cmp_ref_id: int
+    ) -> Tuple[Any, Any]:
+        from app.application.service_test_mode import ServiceTestModeGuard
+
+        try:
+            tm_cfg = await ServiceTestModeGuard.resolve(db, cmp_ref_id, "RECHARGE")
+            force_mock = bool(tm_cfg.is_test_mode)
+        except Exception:
+            force_mock = False
+        return MobileRechargeProviderResolver.resolve(force_mock=force_mock)
+
+    @classmethod
     async def fetch_prepaid_plans(
         cls,
         db: AsyncSession,
@@ -1255,7 +1274,7 @@ class MobileRechargeService:
         circle_id: str,
         force_refresh: bool = False,
     ) -> Dict[str, Any]:
-        env_cfg, provider = MobileRechargeProviderResolver.resolve()
+        env_cfg, provider = await cls._resolve_effective_provider(db, cmp_ref_id)
         await cls.ensure_company_ready(
             db, cmp_ref_id=cmp_ref_id, actor_user_type_ref_id=user_type_ref_id, actor_user_ref_id=user_ref_id
         )
@@ -1459,7 +1478,7 @@ class MobileRechargeService:
         ip_address: Optional[str] = None,
         user_agent: Optional[str] = None,
     ) -> Dict[str, Any]:
-        env_cfg, provider = MobileRechargeProviderResolver.resolve()
+        env_cfg, provider = await cls._resolve_effective_provider(db, cmp_ref_id)
         resolved_scenario = cls._authorize_and_resolve_mock_scenario(
             env_cfg=env_cfg,
             mock_scenario=mock_scenario,
@@ -1722,7 +1741,7 @@ class MobileRechargeService:
         mobile_number: str,
         operator_code: str,
     ) -> Dict[str, Any]:
-        env_cfg, provider = MobileRechargeProviderResolver.resolve()
+        env_cfg, provider = await cls._resolve_effective_provider(db, cmp_ref_id)
         await cls.ensure_company_ready(
             db, cmp_ref_id=cmp_ref_id, actor_user_type_ref_id=user_type_ref_id, actor_user_ref_id=user_ref_id
         )
@@ -1922,7 +1941,7 @@ class MobileRechargeService:
         ip_address: Optional[str] = None,
         user_agent: Optional[str] = None,
     ) -> Dict[str, Any]:
-        env_cfg, provider = MobileRechargeProviderResolver.resolve()
+        env_cfg, provider = await cls._resolve_effective_provider(db, cmp_ref_id)
         resolved_scenario = cls._authorize_and_resolve_mock_scenario(
             env_cfg=env_cfg,
             mock_scenario=mock_scenario,
@@ -2802,7 +2821,7 @@ class MobileRechargeService:
         mock_scenario: Optional[str] = None,
         allow_mock_scenario_control: bool = False,
     ) -> Dict[str, Any]:
-        env_cfg, provider = MobileRechargeProviderResolver.resolve()
+        env_cfg, provider = await cls._resolve_effective_provider(db, cmp_ref_id)
         resolved_scenario = cls._authorize_and_resolve_mock_scenario(
             env_cfg=env_cfg,
             mock_scenario=mock_scenario,
@@ -2889,8 +2908,6 @@ class MobileRechargeService:
         4. Logs raw callback, then performs authoritative server-side verification
            via the resolved provider before confirming SUCCESS or triggering atomic reversal.
         """
-        env_cfg, provider = MobileRechargeProviderResolver.resolve()
-
         filters = []
         if agent_id and agent_id.strip():
             filters.append(MobileRechargeTransactionModel.order_id == agent_id.strip())
@@ -2904,6 +2921,8 @@ class MobileRechargeService:
         ).scalars().first()
         if not txn:
             raise LookupError("Referenced recharge transaction not found.")
+
+        env_cfg, provider = await cls._resolve_effective_provider(db, txn.cmp_ref_id)
 
         if bool(getattr(txn, "is_mock", False)) != env_cfg.is_mock:
             raise PermissionError(
@@ -4677,7 +4696,7 @@ class MobileRechargeService:
         *,
         cmp_ref_id: int,
     ) -> Dict[str, Any]:
-        env_cfg, provider = MobileRechargeProviderResolver.resolve()
+        env_cfg, provider = await cls._resolve_effective_provider(db, cmp_ref_id)
         creds = None
         if not env_cfg.is_mock:
             creds, _ = await cls._resolve_vendor_credentials(db, cmp_ref_id)

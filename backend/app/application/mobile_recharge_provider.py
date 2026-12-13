@@ -745,8 +745,23 @@ class MobileRechargeProviderResolver:
     """Resolves the active Mobile Recharge Provider under strict backend environment guards."""
 
     @classmethod
-    def resolve(cls) -> tuple[RechargeEnvironmentConfig, BaseMobileRechargeProvider]:
+    def resolve(
+        cls,
+        force_mock: bool = False,
+    ) -> tuple[RechargeEnvironmentConfig, BaseMobileRechargeProvider]:
         env_cfg = assert_recharge_execution_allowed()
+        if force_mock:
+            sim_cfg = RechargeEnvironmentConfig(
+                app_env_raw=env_cfg.app_env_raw,
+                environment=env_cfg.environment,
+                provider_mode_raw="mock",
+                execution_mode="MOCK",
+                recharge_enabled=True,
+                is_mock=True,
+                is_live=False,
+                warning_message="Service Test Mode enabled for Mobile Recharge.",
+            )
+            return sim_cfg, MockMobileRechargeProvider(sim_cfg)
         if env_cfg.is_mock:
             return env_cfg, MockMobileRechargeProvider(env_cfg)
         if env_cfg.is_live and env_cfg.environment == "PROD":

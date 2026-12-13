@@ -22,6 +22,7 @@ from app.application.dependencies import (
 )
 from app.application.menu_favorite_service import MenuFavoriteService
 from app.application.retailer_card_service import RetailerCardService
+from app.application.service_test_mode import is_authorized_test_controller
 from app.core.database import get_db
 
 router = APIRouter(prefix="/retailer/cards", tags=["Retailer Credit Card Management"])
@@ -62,6 +63,7 @@ class CardPaymentConfirmRequest(BaseModel):
     items: List[CardPaymentItemRequest] = Field(..., min_length=1)
     confirmed: bool = False
     mode: str = Field("SINGLE")
+    mock_scenario: Optional[str] = Field(None, description="Test Mode scenario (SUCCESS, FAILED, PENDING, TIMEOUT, REVERSED)")
 
 
 class RegisterCardViaBbpsRequest(BaseModel):
@@ -258,6 +260,8 @@ async def confirm_card_bill_payments(
         items=[item.model_dump() for item in payload.items],
         confirmed=payload.confirmed,
         mode=payload.mode,
+        mock_scenario=payload.mock_scenario,
+        allow_mock_scenario_control=is_authorized_test_controller(token_payload, current_user),
     )
 
 
@@ -348,6 +352,8 @@ async def confirm_card_bill_payments(
         items=[item.model_dump() for item in payload.items],
         confirmed=payload.confirmed,
         mode=payload.mode,
+        mock_scenario=payload.mock_scenario,
+        allow_mock_scenario_control=is_authorized_test_controller(token_payload, current_user),
     )
 
 

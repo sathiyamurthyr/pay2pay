@@ -47,6 +47,11 @@ from app.infrastructure.db.models import (
 )
 from app.infrastructure.db.topup_request_model import TopupRequestModel
 from app.application.unisus_pay_service import unisus_pay_service
+from app.application.service_test_mode import (
+    ServiceTestModeGuard,
+    ServiceTestWalletEngine,
+    is_authorized_test_controller,
+)
 from app.application.qr_receipt_ocr_service import qr_receipt_ocr_service, NOT_DETECTED
 
 logger = logging.getLogger("unisus_pay_router")
@@ -64,6 +69,7 @@ class UnisusPaymentRequestSubmit(BaseModel):
     qr_id: str = Field(..., min_length=4, max_length=100, description="QR ID collected against")
     receipt_image: str = Field(..., description="Base64-encoded receipt/screenshot image")
     note: Optional[str] = Field(None, max_length=500, description="Optional payment remark / note")
+    mock_scenario: Optional[str] = Field(None, description="Test Mode scenario (SUCCESS, FAILED, PENDING, EXPIRED)")
 
 
 class UnisusMdrConfigRequest(BaseModel):
@@ -160,6 +166,8 @@ async def unisus_pay_webhook(
 
 @router.get("/qrs", summary="Get Active Unisus Pay Collection QRs for Sathus Company")
 async def get_unisus_qrs(
+    qr_type: Optional[str] = Query(None, description="Optional filter: STATIC or DYNAMIC"),
+    amount: Optional[float] = Query(None, gt=0, description="Optional dynamic QR amount in Test Mode"),
     caller: dict = Depends(verify_sathus_network_member),
     db: AsyncSession = Depends(get_db)
 ):
@@ -167,12 +175,15 @@ async def get_unisus_qrs(
     Returns available collection QR codes for Sathus Company members.
     Strictly isolated to Sathus Company Super Distributors, Distributors, and Retailers.
     """
-    qrs = await unisus_pay_service.get_active_qrs_for_sathus(db=db)
+    qr_mode = await ServiceTestModeGuard.resolve(db, SATHUS_COMPANY_REF_ID, "QR_CODE")
+    qrs = await unisus_pay_service.get_active_qrs_for_sathus(db=db, amount=amount, qr_type=qr_type)
     return {
         "code": 200,
         "success": True,
         "company": "SATHUS PRIVATE LIMITED",
         "user_role": caller["user_type"],
+        "execution_mode": qr_mode.current_mode,
+        "is_mock": qr_mode.is_test_mode,
         "count": len(qrs),
         "data": {
             "qrs": qrs
@@ -189,14 +200,110 @@ async def get_unisus_qrs(
 async def submit_payment_request(
     req: UnisusPaymentRequestSubmit,
     caller: dict = Depends(verify_sathus_network_member),
+    payload: dict = Depends(get_current_token_payload),
+    current_user: Optional[Any] = Depends(get_optional_current_user),
     db: AsyncSession = Depends(get_db)
 ):
     """
     Submits payment request to Unisus Pay (/api/apiclient/payment-request)
     and automatically registers a corresponding TopupRequestModel in the system.
+    In QR_CODE Test Mode, operates cleanly inside ServiceTestWalletEngine without touching live vendor APIs or TopupRequestModel.
     """
     clean_ref = req.reference_no.strip()
     clean_img = req.receipt_image.strip()
+    qr_mode = await ServiceTestModeGuard.resolve(db, SATHUS_COMPANY_REF_ID, "QR_CODE")
+
+    if qr_mode.is_test_mode:
+        mock_ref = clean_ref if clean_ref.upper().startswith(("TEST-", "MOCKQR-")) else f"MOCKQR-{clean_ref}"
+        dup_pr = (
+            await db.execute(
+                select(UnisusPayPaymentRequestModel).where(
+                    UnisusPayPaymentRequestModel.reference_no == mock_ref,
+                    UnisusPayPaymentRequestModel.status.in_(("PENDING", "UNDER_REVIEW", "APPROVED", "SUCCESS")),
+                )
+            )
+        ).scalars().first()
+        if dup_pr:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Test payment reference '{mock_ref}' has already been submitted.",
+            )
+
+        seq_suffix = uuid.uuid4().hex[:8].upper()
+        test_topup_id = f"TEST-TOPUP-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{seq_suffix}"
+        mock_pr_id = f"MOCKPR-{seq_suffix}"
+        mdr_calc = await unisus_pay_service.calculate_mdr(db, req.amount)
+        user_type_code = caller["user_type"]
+        user_id = caller["user_id"] or uuid.uuid4()
+        utype_ref = 2 if user_type_code == "RETAILER" else (3 if user_type_code == "DISTRIBUTOR" else 4)
+        scenario = (req.mock_scenario or "PENDING").strip().upper() if is_authorized_test_controller(payload, current_user) else "PENDING"
+
+        pr_row = UnisusPayPaymentRequestModel(
+            public_id=uuid.uuid4(),
+            tenant_id=DEFAULT_TENANT_ID,
+            company_id=SATHUS_COMPANY_ID,
+            company_ref_id=SATHUS_COMPANY_REF_ID,
+            retailer_ref_id=caller.get("retailer_ref_id"),
+            topup_request_id=test_topup_id,
+            user_id=user_id,
+            user_type=user_type_code,
+            user_code=caller["user_code"],
+            unisus_payment_request_id=mock_pr_id,
+            reference_no=mock_ref,
+            qr_id=req.qr_id,
+            amount=req.amount,
+            mdr_percent=mdr_calc.get("mdr_percent", 0.0),
+            mdr_fixed=mdr_calc.get("fixed_charge", 0.0),
+            mdr_amount=mdr_calc.get("mdr_amount", 0.0),
+            gst_percent=mdr_calc.get("gst_percent", 18.0),
+            gst_amount=mdr_calc.get("gst_amount", 0.0),
+            total_charges=mdr_calc.get("total_charges", 0.0),
+            net_amount=mdr_calc.get("net_amount", req.amount),
+            status="PENDING",
+            note=req.note,
+            raw_response={
+                "is_mock": True,
+                "execution_mode": "TEST",
+                "scenario": scenario,
+                "user_id": str(user_id),
+                "user_ref_id": int(caller.get("retailer_ref_id") or caller.get("user_ref_id") or 0),
+                "user_type_ref_id": utype_ref,
+            },
+        )
+        db.add(pr_row)
+        await db.commit()
+
+        final_status = "PENDING"
+        settlement_res: Optional[Dict[str, Any]] = None
+        if scenario in ("SUCCESS", "FAILED", "EXPIRED"):
+            settlement_res = await unisus_pay_service.process_webhook(
+                payload={
+                    "event": "PAYMENT_REQUEST_STATUS",
+                    "payment_request_id": mock_pr_id,
+                    "reference_no": mock_ref,
+                    "status": scenario,
+                    "amount": req.amount,
+                    "admin_remark": f"[TEST MODE] Simulated {scenario}",
+                },
+                db=db,
+            )
+            final_status = scenario
+
+        return {
+            "code": 200,
+            "success": True,
+            "is_mock": True,
+            "execution_mode": "TEST",
+            "topup_request_id": test_topup_id,
+            "payment_request_id": mock_pr_id,
+            "reference_no": mock_ref,
+            "amount": req.amount,
+            "net_amount": float(mdr_calc.get("net_amount", req.amount)),
+            "qr_id": req.qr_id,
+            "status": final_status,
+            "settlement": settlement_res,
+            "msg": f"[TEST MODE] QR Payment Request processed ({final_status}) using isolated Test Wallet.",
+        }
 
     # 1. Prevent duplicate reference_no in pending/success requests
     dup_stmt = select(TopupRequestModel).where(
@@ -291,6 +398,19 @@ async def get_unisus_balance(
     if not caller.get("is_admin"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin authorization required.")
 
+    qr_mode = await ServiceTestModeGuard.resolve(db, SATHUS_COMPANY_REF_ID, "QR_CODE")
+    if qr_mode.is_test_mode:
+        return {
+            "code": 200,
+            "success": True,
+            "balance": 250000.0,
+            "currency": "INR",
+            "service": "UNISUSPAY_MOCK",
+            "is_mock": True,
+            "execution_mode": "TEST",
+            "msg": "[TEST MODE] Simulated partner balance retrieved.",
+        }
+
     balance = await unisus_pay_service.get_balance(db=db)
     return {
         "code": 200,
@@ -343,6 +463,40 @@ async def sync_unisus_qrs(
         "data": qrs,
         "sync_status": sync_status,
         "msg": "QR codes synchronized and updated successfully."
+    }
+
+
+@router.get("/payment-requests/{reference_no}/status", summary="Verify QR Payment Request Status")
+async def verify_unisus_payment_status(
+    reference_no: str,
+    caller: dict = Depends(verify_sathus_network_member),
+    db: AsyncSession = Depends(get_db),
+):
+    row = (
+        await db.execute(
+            select(UnisusPayPaymentRequestModel).where(
+                UnisusPayPaymentRequestModel.reference_no == reference_no.strip(),
+                UnisusPayPaymentRequestModel.company_ref_id == caller["company_ref_id"],
+            )
+        )
+    ).scalars().first()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="QR payment request not found.")
+    if not caller.get("is_admin") and caller.get("retailer_ref_id") and row.retailer_ref_id not in (None, caller.get("retailer_ref_id")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Unauthorized access to payment request.")
+    is_mock = bool((row.raw_response or {}).get("is_mock")) if isinstance(row.raw_response, dict) else False
+    return {
+        "code": 200,
+        "success": True,
+        "reference_no": row.reference_no,
+        "payment_request_id": row.unisus_payment_request_id,
+        "topup_request_id": row.topup_request_id,
+        "qr_id": row.qr_id,
+        "amount": float(row.amount),
+        "net_amount": float(row.net_amount),
+        "status": row.status,
+        "is_mock": is_mock or str(row.reference_no or "").upper().startswith(("TEST-", "MOCKQR-")),
+        "execution_mode": "TEST" if (is_mock or str(row.reference_no or "").upper().startswith(("TEST-", "MOCKQR-"))) else "LIVE",
     }
 
 
