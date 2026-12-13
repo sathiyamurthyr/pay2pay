@@ -42,6 +42,30 @@ export interface AdminTransactionItem {
   created_by: string;
 }
 
+export interface WalletLedgerReconciliationItem {
+  wallet_type: "MAIN" | "TEST_WALLET" | string;
+  db_balance: number;
+  has_db_wallet?: boolean;
+  ledger_opening_balance: number;
+  period_opening_balance?: number;
+  total_credit: number;
+  total_debit: number;
+  expected_closing_balance: number;
+  latest_ledger_closing_balance: number;
+  variance: number;
+  is_reconciled: boolean;
+  entry_count: number;
+}
+
+export interface WalletLedgerReconciliationSummary {
+  main_wallet: WalletLedgerReconciliationItem;
+  test_wallet: WalletLedgerReconciliationItem;
+  has_mixed_wallets: boolean;
+  mixed_wallet_difference: number;
+  is_main_reconciled: boolean;
+  is_test_reconciled: boolean;
+}
+
 export interface AdminTransactionSummary {
   total_credit: number;
   total_debit: number;
@@ -52,6 +76,7 @@ export interface AdminTransactionSummary {
   pending_count: number;
   failed_count: number;
   reversed_count: number;
+  reconciliation?: WalletLedgerReconciliationSummary | null;
 }
 
 export interface AdminTransactionFiltersResponse {
@@ -94,6 +119,7 @@ export interface AdminTransactionQueryParams {
   service_name?: string;
   transaction_source?: string;
   transaction_type?: string;
+  wallet_type?: string;
   status?: string;
   from_date?: string;
   to_date?: string;
@@ -134,6 +160,7 @@ function buildParams(params: AdminTransactionQueryParams, cacheBust = false): UR
   if (params.service_name && params.service_name !== "ALL") q.append("service_name", params.service_name);
   if (params.transaction_source && params.transaction_source !== "ALL") q.append("transaction_source", params.transaction_source);
   if (params.transaction_type && params.transaction_type !== "ALL") q.append("transaction_type", params.transaction_type);
+  if (params.wallet_type && params.wallet_type !== "ALL") q.append("wallet_type", params.wallet_type);
   if (params.status && params.status !== "ALL") q.append("status", params.status);
   if (params.from_date) q.append("from_date", params.from_date);
   if (params.to_date) q.append("to_date", params.to_date);

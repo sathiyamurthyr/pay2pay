@@ -71,6 +71,7 @@ def build_admin_transactions_query(
     service_name: Optional[str] = None,
     transaction_source: Optional[str] = None,
     transaction_type: Optional[str] = None,
+    wallet_type: Optional[str] = None,
     status_filter: Optional[str] = None,
     from_date: Optional[str] = None,
     to_date: Optional[str] = None,
@@ -160,6 +161,16 @@ def build_admin_transactions_query(
     if status_filter and str(status_filter).upper() != "ALL":
         conditions.append("UPPER(u.status) = :status_filter")
         params["status_filter"] = str(status_filter).upper()
+
+    if wallet_type and str(wallet_type).strip().upper() != "ALL":
+        wt_up = str(wallet_type).strip().upper()
+        if wt_up == "MAIN":
+            conditions.append("UPPER(COALESCE(u.wallet_type, 'MAIN')) NOT IN ('TEST_WALLET', 'MOCK_SANDBOX', 'TEST_ISOLATED')")
+        elif wt_up in ("TEST_WALLET", "TEST", "MOCK", "MOCK_SANDBOX"):
+            conditions.append("UPPER(COALESCE(u.wallet_type, 'MAIN')) IN ('TEST_WALLET', 'MOCK_SANDBOX', 'TEST_ISOLATED')")
+        else:
+            conditions.append("UPPER(COALESCE(u.wallet_type, 'MAIN')) = :wallet_type_filter")
+            params["wallet_type_filter"] = wt_up
 
     if start_dt:
         conditions.append("u.created_at >= :start_dt")
@@ -418,6 +429,7 @@ async def get_admin_transaction_report(
     service_name: Optional[str] = Query(None),
     transaction_source: Optional[str] = Query(None),
     transaction_type: Optional[str] = Query(None),
+    wallet_type: Optional[str] = Query(None),
     status: Optional[str] = Query(None),
     from_date: Optional[str] = Query(None),
     to_date: Optional[str] = Query(None),
@@ -456,6 +468,7 @@ async def get_admin_transaction_report(
         service_name=service_name,
         transaction_source=transaction_source,
         transaction_type=transaction_type,
+        wallet_type=wallet_type,
         status_filter=status,
         from_date=from_date,
         to_date=to_date,
@@ -568,6 +581,7 @@ async def get_admin_transaction_summary(
     service_name: Optional[str] = Query(None),
     transaction_source: Optional[str] = Query(None),
     transaction_type: Optional[str] = Query(None),
+    wallet_type: Optional[str] = Query(None),
     status: Optional[str] = Query(None),
     from_date: Optional[str] = Query(None),
     to_date: Optional[str] = Query(None),
@@ -601,6 +615,7 @@ async def get_admin_transaction_summary(
         service_name=service_name,
         transaction_source=transaction_source,
         transaction_type=transaction_type,
+        wallet_type=wallet_type,
         status_filter=status,
         from_date=from_date,
         to_date=to_date,
@@ -620,6 +635,35 @@ async def get_admin_transaction_summary(
         total_dr = format_currency_val(row.total_dr if row else 0.0)
         net_movement = round(total_cr - total_dr, 2)
 
+        reconciliation_payload = None
+        if user_id and str(user_id).strip().upper() != "ALL":
+            try:
+                from app.application.wallet_reconciliation_service import WalletReconciliationService
+                uid_clean = str(user_id).strip()
+                ret_row = (await db.execute(text("""
+                    SELECT retailer_ref_id, public_id, company_ref_id, tenant_ref_id
+                    FROM retailer
+                    WHERE CAST(public_id AS TEXT) = :uid
+                       OR LOWER(REPLACE(CAST(public_id AS TEXT), '-', '')) = LOWER(REPLACE(:uid, '-', ''))
+                       OR retailer_code = :uid
+                       OR CAST(retailer_ref_id AS TEXT) = :uid
+                    LIMIT 1
+                """), {"uid": uid_clean})).fetchone()
+                if ret_row:
+                    s_dt = params.get("start_dt")
+                    e_dt = params.get("end_dt_exclusive")
+                    reconciliation_payload = await WalletReconciliationService.get_wallet_ledger_reconciliation(
+                        db,
+                        retailer_uuid=ret_row[1],
+                        retailer_ref_id=ret_row[0],
+                        company_ref_id=ret_row[2],
+                        tenant_ref_id=ret_row[3],
+                        start_dt=s_dt,
+                        end_dt=e_dt,
+                    )
+            except Exception as e_rec:
+                logger.warning(f"Admin summary reconciliation notice: {e_rec}")
+
         return {
             "success": True,
             "data": {
@@ -632,6 +676,7 @@ async def get_admin_transaction_summary(
                 "pending_count": row.pending_count if row else 0,
                 "failed_count": row.failed_count if row else 0,
                 "reversed_count": row.reversed_count if row else 0,
+                "reconciliation": reconciliation_payload,
             }
         }
     except Exception as e:
@@ -900,6 +945,7 @@ async def export_admin_transactions_csv(
     service_name: Optional[str] = Query(None),
     transaction_source: Optional[str] = Query(None),
     transaction_type: Optional[str] = Query(None),
+    wallet_type: Optional[str] = Query(None),
     status: Optional[str] = Query(None),
     from_date: Optional[str] = Query(None),
     to_date: Optional[str] = Query(None),
@@ -932,6 +978,7 @@ async def export_admin_transactions_csv(
         service_name=service_name,
         transaction_source=transaction_source,
         transaction_type=transaction_type,
+        wallet_type=wallet_type,
         status_filter=status,
         from_date=from_date,
         to_date=to_date,

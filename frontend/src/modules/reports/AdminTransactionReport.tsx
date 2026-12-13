@@ -127,6 +127,7 @@ export default function AdminTransactionReport() {
   const [vendorName, setVendorName] = useState<string>("ALL");
   const [transactionSource, setTransactionSource] = useState<string>("ALL");
   const [transactionType, setTransactionType] = useState<string>("ALL");
+  const [walletTypeFilter, setWalletTypeFilter] = useState<string>("ALL");
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
   const [fromDate, setFromDate] = useState<string>(() => computePresetDateRange("TODAY").from);
   const [toDate, setToDate] = useState<string>(() => computePresetDateRange("TODAY").to);
@@ -207,6 +208,7 @@ export default function AdminTransactionReport() {
       vendor_name: vendorName,
       transaction_source: transactionSource,
       transaction_type: transactionType,
+      wallet_type: walletTypeFilter !== "ALL" ? walletTypeFilter : undefined,
       status: statusFilter,
       from_date: fromDate || undefined,
       to_date: toDate || undefined,
@@ -225,6 +227,7 @@ export default function AdminTransactionReport() {
     vendorName,
     transactionSource,
     transactionType,
+    walletTypeFilter,
     statusFilter,
     fromDate,
     toDate,
@@ -409,6 +412,7 @@ export default function AdminTransactionReport() {
     setVendorName("ALL");
     setTransactionSource("ALL");
     setTransactionType("ALL");
+    setWalletTypeFilter("ALL");
     setStatusFilter("ALL");
     setDatePreset("TODAY");
     setFromDate(todayRange.from);
@@ -521,6 +525,7 @@ export default function AdminTransactionReport() {
     vendorName,
     transactionSource,
     transactionType,
+    walletTypeFilter,
     statusFilter,
     fromDate,
     toDate,
@@ -1082,6 +1087,33 @@ export default function AdminTransactionReport() {
                 </Select>
               </FormControl>
             </Grid>
+
+            {/* Wallet Account Filter */}
+            <Grid item xs={12} sm={6} md={4}>
+              <FormControl fullWidth size="small">
+                <InputLabel sx={{ color: "#475569", fontSize: "12.5px", fontWeight: 600 }}>Wallet Account</InputLabel>
+                <Select
+                  value={walletTypeFilter}
+                  label="Wallet Account"
+                  onChange={(e) => {
+                    setWalletTypeFilter(e.target.value);
+                    setPage(0);
+                  }}
+                  sx={{
+                    bgcolor: "#F9FAFB",
+                    color: "#111827",
+                    fontSize: "12.5px",
+                    fontWeight: 600,
+                    borderRadius: "8px",
+                    ".MuiOutlinedInput-notchedOutline": { borderColor: "#CBD5E1" },
+                  }}
+                >
+                  <MenuItem value="ALL">All Wallets</MenuItem>
+                  <MenuItem value="MAIN">Main Wallet (Live)</MenuItem>
+                  <MenuItem value="TEST_WALLET">Test Wallet (Sandbox)</MenuItem>
+                </Select>
+              </FormControl>
+            </Grid>
           </Grid>
         }
         searchValue={search}
@@ -1119,6 +1151,47 @@ export default function AdminTransactionReport() {
         onToggleFullscreen={toggleFullscreen}
         totalRecords={totalRecords}
       />
+
+      {/* Selected User DB Wallet vs Ledger Reconciliation */}
+      {summary?.reconciliation && (
+        <Paper
+          elevation={0}
+          sx={{
+            p: 1.5,
+            mb: 2,
+            borderRadius: "12px",
+            bgcolor: "#FFFFFF",
+            border: summary.reconciliation.is_main_reconciled
+              ? "1px solid #CBD5E1"
+              : "1px solid #FCA5A5",
+          }}
+        >
+          <Stack direction={{ xs: "column", md: "row" }} spacing={2} alignItems={{ md: "center" }} justifyContent="space-between">
+            <Stack direction="row" spacing={2} alignItems="center" flexWrap="wrap">
+              <Chip
+                size="small"
+                label={summary.reconciliation.is_main_reconciled ? "MAIN WALLET RECONCILED" : "MAIN WALLET VARIANCE"}
+                sx={{
+                  fontWeight: 800,
+                  fontSize: "10.5px",
+                  bgcolor: summary.reconciliation.is_main_reconciled ? "#DCFCE7" : "#FEE2E2",
+                  color: summary.reconciliation.is_main_reconciled ? "#15803D" : "#B91C1C",
+                }}
+              />
+              <Typography sx={{ fontSize: "12px", fontWeight: 700, color: "#0F172A", fontFamily: "monospace" }}>
+                DB Main Wallet: {formatINR(summary.reconciliation.main_wallet.db_balance)} · Latest Ledger Closing:{" "}
+                {formatINR(summary.reconciliation.main_wallet.latest_ledger_closing_balance)}
+              </Typography>
+            </Stack>
+            {(summary.reconciliation.test_wallet.entry_count > 0 || summary.reconciliation.test_wallet.has_db_wallet) && (
+              <Typography sx={{ fontSize: "12px", fontWeight: 700, color: "#B45309", fontFamily: "monospace" }}>
+                Test Wallet (Isolated): {formatINR(summary.reconciliation.test_wallet.db_balance)} · Test Closing:{" "}
+                {formatINR(summary.reconciliation.test_wallet.latest_ledger_closing_balance)}
+              </Typography>
+            )}
+          </Stack>
+        </Paper>
+      )}
 
       {/* ─────────────────────────────────────────────────────────────
           4. AUTHORITATIVE MASTER TRANSACTION TABLE
@@ -1478,6 +1551,11 @@ export default function AdminTransactionReport() {
                           <Typography variant="body2" sx={{ fontWeight: 700, fontSize: "12px", fontFamily: "monospace", color: "#2563EB" }}>
                             {formatINR(row.closing_balance)}
                           </Typography>
+                          {(row.is_mock || String(row.wallet_type || "").toUpperCase() === "TEST_WALLET") && (
+                            <Typography variant="caption" sx={{ fontSize: "9.5px", fontWeight: 800, color: "#B45309", display: "block" }}>
+                              TEST WALLET
+                            </Typography>
+                          )}
                         </TableCell>
                       )}
 

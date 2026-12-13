@@ -107,8 +107,9 @@ class WalletBalanceAdjustmentService:
 
         wallet_stmt = select(RetailerWalletModel).where(
             RetailerWalletModel.retailer_id == r_uuid,
+            RetailerWalletModel.is_active == True,
             RetailerWalletModel.is_deleted == False
-        )
+        ).order_by(RetailerWalletModel.id.asc())
         wallet_res = await db.execute(wallet_stmt)
         wallet_obj = wallet_res.scalars().first()
         return float(wallet_obj.wallet_balance) if wallet_obj else 0.0

@@ -113,6 +113,8 @@ test("Retailer Payout Report uses company colors and all text is readable on lig
             retailer: "Ramesh Store",
             status: "SUCCESS",
             date_time: "2026-12-13T10:30:00+05:30",
+            wallet: "TEST_WALLET",
+            is_mock: true,
           },
         ],
       }),
@@ -124,6 +126,7 @@ test("Retailer Payout Report uses company colors and all text is readable on lig
 
   await expect(page.getByRole("heading", { name: "Payout Report" })).toBeVisible({ timeout: 20000 });
   await expect(page.getByText("TEST-PAY-9001").first()).toBeVisible({ timeout: 15000 });
+  await expect(page.getByText("TEST", { exact: true }).first()).toBeVisible();
 
   // Assert readable colors (no white text on white cards, no dark charcoal on dark background)
   const checks = await page.evaluate(() => {

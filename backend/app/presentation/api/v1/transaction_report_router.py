@@ -480,7 +480,8 @@ async def get_transaction_report(
     entry_type: Optional[str] = Query(None, description="Entry type filter (CREDIT, DEBIT, ALL)"),
     entry: Optional[str] = Query(None, description="Alias for entry_type filter (CREDIT, DEBIT, ALL)"),
     status: Optional[str] = Query(None, description="Status filter (SUCCESS, PENDING, FAILED, REVERSED, ALL)"),
-    wallet: Optional[str] = Query(None, description="Wallet filter (MAIN, COMMISSION, SETTLEMENT, ALL)"),
+    wallet: Optional[str] = Query(None, description="Wallet filter (MAIN, TEST_WALLET, COMMISSION, SETTLEMENT, ALL)"),
+    wallet_type: Optional[str] = Query(None, description="Alias for wallet filter (MAIN, TEST_WALLET, ALL)"),
     user_type: Optional[str] = Query(None, description="User type filter (ADMIN, RETAILER, DISTRIBUTOR, SD, CRM, RM, ALL)"),
     user_type_ref_id: Optional[int] = Query(None, description="User type ref ID (1=ADMIN, 2=RETAILER, 3=DISTRIBUTOR, 4=SD, 5=CRM, 6=RM)"),
     user_ref_id: Optional[int] = Query(None, description="Optional user_ref_id filter (for Admin / CRM / RM)"),
@@ -945,9 +946,16 @@ async def get_transaction_report(
             where_clauses.append("UPPER(u.service) = :service_val")
             count_params["service_val"] = svc_up
 
-    if wallet and wallet.strip().upper() != "ALL":
-        where_clauses.append("UPPER(COALESCE(u.wallet, 'MAIN')) = :wallet_val")
-        count_params["wallet_val"] = wallet.strip().upper()
+    eff_wallet_filter = wallet if (wallet is not None and wallet.strip() != "") else wallet_type
+    if eff_wallet_filter and eff_wallet_filter.strip().upper() != "ALL":
+        w_up = eff_wallet_filter.strip().upper()
+        if w_up == "MAIN":
+            where_clauses.append("UPPER(COALESCE(u.wallet, 'MAIN')) NOT IN ('TEST_WALLET', 'MOCK_SANDBOX', 'TEST_ISOLATED')")
+        elif w_up in ("TEST_WALLET", "TEST", "MOCK", "MOCK_SANDBOX"):
+            where_clauses.append("UPPER(COALESCE(u.wallet, 'MAIN')) IN ('TEST_WALLET', 'MOCK_SANDBOX', 'TEST_ISOLATED')")
+        else:
+            where_clauses.append("UPPER(COALESCE(u.wallet, 'MAIN')) = :wallet_val")
+            count_params["wallet_val"] = w_up
 
     if eff_entry and eff_entry.strip().upper() != "ALL":
         entry_val = eff_entry.strip().upper()
@@ -1000,6 +1008,18 @@ async def get_transaction_report(
     succ_txns = int(summary_row[4] if summary_row else 0)
     succ_rate = round((succ_txns / total_records * 100), 1) if total_records > 0 else 0.0
 
+    from app.application.wallet_reconciliation_service import WalletReconciliationService
+    reconciliation_data = await WalletReconciliationService.get_wallet_ledger_reconciliation(
+        db,
+        retailer_uuid=auth_ctx.retailer_id if auth_ctx.user_type == "RETAILER" else None,
+        retailer_ref_id=int(effective_user_ref_id) if effective_user_ref_id is not None else None,
+        company_ref_id=int(effective_company_ref_id) if effective_company_ref_id is not None else None,
+        tenant_ref_id=int(tenant_ref_id) if tenant_ref_id is not None else None,
+        user_type_ref_id=int(effective_user_type_ref_id) if effective_user_type_ref_id is not None else 2,
+        start_dt=start_dt,
+        end_dt=end_dt,
+    )
+
     summary_data = {
         "total_transactions": total_records,
         "total_volume": round_curr(summary_row[1] if summary_row else 0),
@@ -1010,6 +1030,13 @@ async def get_transaction_report(
         "failed_transactions": int(summary_row[6] if summary_row else 0),
         "reversed_transactions": int(summary_row[7] if summary_row else 0),
         "success_rate": succ_rate,
+        "main_wallet_balance": reconciliation_data["main_wallet"]["db_balance"],
+        "test_wallet_balance": reconciliation_data["test_wallet"]["db_balance"],
+        "latest_main_ledger_closing_balance": reconciliation_data["main_wallet"]["latest_ledger_closing_balance"],
+        "latest_test_ledger_closing_balance": reconciliation_data["test_wallet"]["latest_ledger_closing_balance"],
+        "main_variance": reconciliation_data["main_wallet"]["variance"],
+        "is_main_reconciled": reconciliation_data["main_wallet"]["is_reconciled"],
+        "reconciliation": reconciliation_data,
     }
 
     if total_records == 0:
@@ -1018,6 +1045,7 @@ async def get_transaction_report(
             "message": "No transactions found",
             "data": [],
             "summary": summary_data,
+            "reconciliation": reconciliation_data,
             "pagination": {
                 "page": page,
                 "limit": limit,
@@ -1211,6 +1239,7 @@ async def get_transaction_report(
         "message": "Transaction report retrieved successfully",
         "data": output_items,
         "summary": summary_data,
+        "reconciliation": reconciliation_data,
         "pagination": {
             "page": page,
             "limit": limit,

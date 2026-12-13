@@ -244,12 +244,24 @@ export const RetailerPayoutReport: React.FC = () => {
         q.append("payment_mode", paymentModeFilter);
       }
 
+      const isAdminPath = typeof window !== "undefined" && window.location.pathname.startsWith("/admin");
       const token = typeof window !== "undefined" ? (
+        (isAdminPath
+          ? localStorage.getItem("p2p_admin_token") || localStorage.getItem("p2p_super_admin_token")
+          : localStorage.getItem("p2p_retailer_token")) ||
         localStorage.getItem("p2p_access_token") ||
         localStorage.getItem("pay2pay_access_token") ||
         localStorage.getItem("pay2pay_auth_token") ||
         localStorage.getItem("access_token") ||
-        document.cookie.split("; ").find(r => r.startsWith("p2p_access_token=") || r.startsWith("pay2pay_access_token="))?.split("=")[1] ||
+        localStorage.getItem("p2p_retailer_token") ||
+        localStorage.getItem("p2p_admin_token") ||
+        localStorage.getItem("token") ||
+        document.cookie.split("; ").find(r =>
+          r.startsWith("p2p_retailer_token=") ||
+          r.startsWith("p2p_access_token=") ||
+          r.startsWith("pay2pay_access_token=") ||
+          r.startsWith("p2p_admin_token=")
+        )?.split("=")[1] ||
         ""
       ) : "";
 
@@ -1964,6 +1976,20 @@ export const RetailerPayoutReport: React.FC = () => {
                               <Typography sx={{ fontWeight: 800, fontSize: "12.5px", color: brandPrimary, fontFamily: "monospace", whiteSpace: "nowrap" }}>
                                 {txnId}
                               </Typography>
+                              {((row as PayoutReportItem & { is_mock?: boolean }).is_mock || String(row.wallet || "").toUpperCase() === "TEST_WALLET") && (
+                                <Chip
+                                  label="TEST"
+                                  size="small"
+                                  sx={{
+                                    height: "18px",
+                                    fontSize: "9.5px",
+                                    fontWeight: 800,
+                                    bgcolor: "#FEF3C7",
+                                    color: "#B45309",
+                                    border: "1px solid #FCD34D",
+                                  }}
+                                />
+                              )}
                               <IconButton
                                 size="small"
                                 onClick={(e) => {
@@ -2267,6 +2293,20 @@ export const RetailerPayoutReport: React.FC = () => {
                           border: `1px solid ${brandPrimary}30`,
                         }}
                       />
+                      {((row as PayoutReportItem & { is_mock?: boolean }).is_mock || String(row.wallet || "").toUpperCase() === "TEST_WALLET") && (
+                        <Chip
+                          label="TEST"
+                          size="small"
+                          sx={{
+                            height: "22px",
+                            fontSize: "10px",
+                            fontWeight: 800,
+                            bgcolor: "#FEF3C7",
+                            color: "#B45309",
+                            border: "1px solid #FCD34D",
+                          }}
+                        />
+                      )}
                       <Chip
                         label={status}
                         size="small"

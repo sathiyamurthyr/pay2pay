@@ -79,6 +79,43 @@ export interface TransactionReportSummary {
   pending_transactions: number;
   failed_transactions: number;
   reversed_transactions: number;
+  main_wallet_balance?: number;
+  test_wallet_balance?: number;
+  latest_main_ledger_closing_balance?: number;
+  latest_test_ledger_closing_balance?: number;
+  main_variance?: number;
+  is_main_reconciled?: boolean;
+  reconciliation?: {
+    main_wallet: {
+      wallet_type: string;
+      db_balance: number;
+      ledger_opening_balance: number;
+      period_opening_balance?: number;
+      total_credit: number;
+      total_debit: number;
+      expected_closing_balance: number;
+      latest_ledger_closing_balance: number;
+      variance: number;
+      is_reconciled: boolean;
+      entry_count: number;
+    };
+    test_wallet: {
+      wallet_type: string;
+      db_balance: number;
+      has_db_wallet?: boolean;
+      ledger_opening_balance: number;
+      period_opening_balance?: number;
+      total_credit: number;
+      total_debit: number;
+      expected_closing_balance: number;
+      latest_ledger_closing_balance: number;
+      variance: number;
+      is_reconciled: boolean;
+      entry_count: number;
+    };
+    has_mixed_wallets?: boolean;
+    mixed_wallet_difference?: number;
+  };
 }
 
 export interface TransactionReportItem {
@@ -331,7 +368,7 @@ export const RetailerTransactionReport: React.FC = () => {
       : branding?.company_code === "PAY2PAY"
       ? "#1E40AF"
       : "#D4AF37");
-  const { outlet } = useRetailerStore();
+  const { outlet, wallet: storeWallet, syncBalance } = useRetailerStore();
 
   // State: Authoritative Data
   const [items, setItems] = useState<TransactionReportItem[]>([]);
@@ -350,6 +387,7 @@ export const RetailerTransactionReport: React.FC = () => {
   const [serviceFilter, setServiceFilter] = useState<string>("ALL");
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
   const [creditDebitFilter, setCreditDebitFilter] = useState<string>("ALL");
+  const [walletFilter, setWalletFilter] = useState<string>("ALL");
   const [activePreset, setActivePreset] = useState<string>("TODAY");
   const [fromDate, setFromDate] = useState<string>(() => formatToIstYmd());
   const [toDate, setToDate] = useState<string>(() => formatToIstYmd());
@@ -404,6 +442,7 @@ export const RetailerTransactionReport: React.FC = () => {
       if (serviceFilter !== "ALL") params.service = serviceFilter;
       if (statusFilter !== "ALL") params.status = statusFilter;
       if (creditDebitFilter !== "ALL") params.entry_type = creditDebitFilter;
+      if (walletFilter !== "ALL") params.wallet = walletFilter;
 
       const res = await apiClient.get("/transactions/report", {
         params,
@@ -486,7 +525,11 @@ export const RetailerTransactionReport: React.FC = () => {
         setIsRefreshing(false);
       }
     }
-  }, [page, rowsPerPage, serviceFilter, statusFilter, creditDebitFilter, fromDate, toDate, globalSearch]);
+  }, [page, rowsPerPage, serviceFilter, statusFilter, creditDebitFilter, walletFilter, fromDate, toDate, globalSearch]);
+
+  useEffect(() => {
+    void syncBalance(true);
+  }, [syncBalance]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -670,6 +713,7 @@ export const RetailerTransactionReport: React.FC = () => {
     setServiceFilter("ALL");
     setStatusFilter("ALL");
     setCreditDebitFilter("ALL");
+    setWalletFilter("ALL");
     handleDatePreset("TODAY");
     showToast("Filters reset to default");
   };
@@ -1645,6 +1689,141 @@ export const RetailerTransactionReport: React.FC = () => {
         </Stack>
       </Paper>
 
+      {/* ── 3B. AUTHORITATIVE WALLET BALANCE vs LEDGER RECONCILIATION ── */}
+      {summary?.reconciliation && (
+        <Paper
+          elevation={0}
+          sx={{
+            p: 1.75,
+            borderRadius: "14px",
+            bgcolor: "#FFFFFF",
+            border: summary.reconciliation.main_wallet.is_reconciled
+              ? "1px solid #CBD5E1"
+              : "1px solid #FCA5A5",
+            boxShadow: "0 2px 8px rgba(0, 0, 0, 0.04)",
+            mb: 2.5,
+          }}
+        >
+          <Stack
+            direction={{ xs: "column", md: "row" }}
+            spacing={2}
+            alignItems={{ xs: "stretch", md: "center" }}
+            justifyContent="space-between"
+          >
+            {/* Main Wallet Reconciliation */}
+            <Box sx={{ flex: 1 }}>
+              <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 0.6 }}>
+                <Typography sx={{ fontSize: "12px", fontWeight: 800, color: "#0F172A", textTransform: "uppercase", letterSpacing: "0.4px" }}>
+                  Main Wallet Reconciliation
+                </Typography>
+                <Chip
+                  size="small"
+                  label={
+                    summary.reconciliation.main_wallet.is_reconciled
+                      ? "RECONCILED"
+                      : `VARIANCE ₹${Math.abs(summary.reconciliation.main_wallet.variance).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`
+                  }
+                  sx={{
+                    height: 20,
+                    fontSize: "10px",
+                    fontWeight: 800,
+                    bgcolor: summary.reconciliation.main_wallet.is_reconciled ? "#DCFCE7" : "#FEE2E2",
+                    color: summary.reconciliation.main_wallet.is_reconciled ? "#15803D" : "#B91C1C",
+                    border: summary.reconciliation.main_wallet.is_reconciled ? "1px solid #86EFAC" : "1px solid #FCA5A5",
+                  }}
+                />
+              </Stack>
+              <Stack direction="row" spacing={2.5} flexWrap="wrap">
+                <Box>
+                  <Typography variant="caption" sx={{ color: "#64748B", fontSize: "11px", display: "block" }}>
+                    Authoritative DB / Header Balance
+                  </Typography>
+                  <Typography sx={{ fontSize: "14px", fontWeight: 800, color: brandPrimary, fontFamily: "monospace" }}>
+                    ₹{Number(summary.reconciliation.main_wallet.db_balance ?? storeWallet.mainBalance ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                  </Typography>
+                </Box>
+                <Box>
+                  <Typography variant="caption" sx={{ color: "#64748B", fontSize: "11px", display: "block" }}>
+                    Latest Main Ledger Closing
+                  </Typography>
+                  <Typography sx={{ fontSize: "14px", fontWeight: 800, color: "#0F172A", fontFamily: "monospace" }}>
+                    ₹{Number(summary.reconciliation.main_wallet.latest_ledger_closing_balance ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                  </Typography>
+                </Box>
+                <Box>
+                  <Typography variant="caption" sx={{ color: "#64748B", fontSize: "11px", display: "block" }}>
+                    All-Time Main CR / DR ({summary.reconciliation.main_wallet.entry_count} entries)
+                  </Typography>
+                  <Typography sx={{ fontSize: "12px", fontWeight: 700, color: "#334155", fontFamily: "monospace" }}>
+                    Open ₹{Number(summary.reconciliation.main_wallet.ledger_opening_balance ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })} + CR ₹{Number(summary.reconciliation.main_wallet.total_credit ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })} - DR ₹{Number(summary.reconciliation.main_wallet.total_debit ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                  </Typography>
+                </Box>
+              </Stack>
+            </Box>
+
+            {/* Test Mode Isolated Wallet Reconciliation (shown when active) */}
+            {(summary.reconciliation.test_wallet.entry_count > 0 || summary.reconciliation.test_wallet.has_db_wallet) && (
+              <Box
+                sx={{
+                  pl: { md: 2.5 },
+                  borderLeft: { md: "1px dashed #CBD5E1" },
+                  pt: { xs: 1.5, md: 0 },
+                  borderTop: { xs: "1px dashed #CBD5E1", md: "none" },
+                }}
+              >
+                <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 0.6 }}>
+                  <Typography sx={{ fontSize: "12px", fontWeight: 800, color: "#92400E", textTransform: "uppercase", letterSpacing: "0.4px" }}>
+                    Isolated Test Wallet
+                  </Typography>
+                  <Chip
+                    size="small"
+                    label="TEST_WALLET"
+                    sx={{
+                      height: 20,
+                      fontSize: "10px",
+                      fontWeight: 800,
+                      bgcolor: "#FEF3C7",
+                      color: "#B45309",
+                      border: "1px solid #FDE68A",
+                    }}
+                  />
+                </Stack>
+                <Stack direction="row" spacing={2} alignItems="center" flexWrap="wrap">
+                  <Box>
+                    <Typography variant="caption" sx={{ color: "#64748B", fontSize: "11px", display: "block" }}>
+                      Test Wallet DB / Latest Closing
+                    </Typography>
+                    <Typography sx={{ fontSize: "13.5px", fontWeight: 800, color: "#B45309", fontFamily: "monospace" }}>
+                      ₹{Number(summary.reconciliation.test_wallet.db_balance ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                      {" / "}
+                      ₹{Number(summary.reconciliation.test_wallet.latest_ledger_closing_balance ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                    </Typography>
+                  </Box>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    onClick={() => {
+                      setWalletFilter(walletFilter === "MAIN" ? "ALL" : "MAIN");
+                      setPage(0);
+                    }}
+                    sx={{
+                      textTransform: "none",
+                      fontSize: "11px",
+                      fontWeight: 700,
+                      borderRadius: "8px",
+                      color: brandPrimary,
+                      borderColor: `${brandPrimary}55`,
+                    }}
+                  >
+                    {walletFilter === "MAIN" ? "Show All Wallets" : "Filter Main Wallet Only"}
+                  </Button>
+                </Stack>
+              </Box>
+            )}
+          </Stack>
+        </Paper>
+      )}
+
       {/* ── 4. SEARCH + FILTER TOOLBAR ── */}
       <Paper
         elevation={0}
@@ -1807,6 +1986,33 @@ export const RetailerTransactionReport: React.FC = () => {
               </Select>
             </FormControl>
 
+            {/* Wallet Scope Filter */}
+            <FormControl size="small" sx={{ minWidth: 145, flexGrow: { xs: 1, sm: 0 } }}>
+              <Select
+                value={walletFilter}
+                onChange={(e) => {
+                  setWalletFilter(e.target.value);
+                  setPage(0);
+                }}
+                displayEmpty
+                sx={{
+                  height: "40px",
+                  fontSize: "12.5px",
+                  fontWeight: 600,
+                  bgcolor: "#F8FAFC",
+                  color: "#0F172A",
+                  borderRadius: "8px",
+                  border: "1px solid #CBD5E1",
+                  "& fieldset": { border: "none" },
+                  "& .MuiSvgIcon-root": { color: "#64748B" },
+                }}
+              >
+                <MenuItem value="ALL" sx={{ fontSize: "12.5px" }}>All Wallets</MenuItem>
+                <MenuItem value="MAIN" sx={{ fontSize: "12.5px" }}>Main Wallet (Live)</MenuItem>
+                <MenuItem value="TEST_WALLET" sx={{ fontSize: "12.5px", color: "#B45309" }}>Test Wallet (Sandbox)</MenuItem>
+              </Select>
+            </FormControl>
+
             {/* Reset Filters */}
             <Button
               variant="outlined"
@@ -1833,10 +2039,11 @@ export const RetailerTransactionReport: React.FC = () => {
             </Button>
 
             {/* Refresh */}
-            <Tooltip title="Refresh Ledger">
+            <Tooltip title="Refresh Ledger & Sync Wallet">
               <IconButton
                 onClick={() => {
                   setIsRefreshing(true);
+                  void syncBalance(true);
                   if (activePreset === "TODAY") {
                     const todayNow = formatToIstYmd();
                     setFromDate(todayNow);
@@ -2141,7 +2348,25 @@ export const RetailerTransactionReport: React.FC = () => {
 
                         {/* 5. Closing Balance */}
                         <TableCell sx={{ px: 1.5, fontSize: "12.5px", fontWeight: 700, color: "#0F172A", whiteSpace: "nowrap" }}>
-                          ₹{closingBal.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                          <Box>
+                            ₹{closingBal.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                          </Box>
+                          <Typography
+                            variant="caption"
+                            sx={{
+                              fontSize: "9.5px",
+                              fontWeight: 700,
+                              color:
+                                row.is_mock || String(row.wallet || "").toUpperCase() === "TEST_WALLET"
+                                  ? "#B45309"
+                                  : "#64748B",
+                              display: "block",
+                            }}
+                          >
+                            {row.is_mock || String(row.wallet || "").toUpperCase() === "TEST_WALLET"
+                              ? "TEST WALLET"
+                              : `${String(row.wallet || "MAIN").toUpperCase()} WALLET`}
+                          </Typography>
                         </TableCell>
 
                         {/* 6. Status */}
