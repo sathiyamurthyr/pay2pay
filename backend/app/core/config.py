@@ -200,6 +200,7 @@ class Settings(BaseSettings):
     BITWARDEN_MASTER_PASSWORD: str = Field(default_factory=lambda: os.getenv("BITWARDEN_MASTER_PASSWORD", ""))
     
     # ── Meta WhatsApp Cloud API Credentials ──────────────────────────────────
+    WHATSAPP_OTP_ENABLED: bool = Field(default_factory=lambda: os.getenv("WHATSAPP_OTP_ENABLED", "false").lower() in ("true", "1", "yes"))
     WHATSAPP_API_URL: str = Field(default_factory=lambda: os.getenv("WHATSAPP_API_URL", "https://graph.facebook.com/v21.0"))
     WHATSAPP_PHONE_NUMBER_ID: str = Field(default_factory=lambda: os.getenv("WHATSAPP_PHONE_NUMBER_ID", ""))
     WHATSAPP_AUTH_TOKEN: str = Field(default_factory=lambda: os.getenv("WHATSAPP_AUTH_TOKEN", ""))

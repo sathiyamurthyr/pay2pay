@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { apiClient } from "@/lib/api";
 import { useRetailerStore } from "@/stores/use-retailer-store";
 import { useTransactionMemoryStore } from "@/stores/use-transaction-memory-store";
+import { collectSilentTelemetry, queuePendingLoginLocation } from "@/lib/telemetry";
 
 export type UserRole = "PLATFORM_ADMIN" | "RETAILER" | "OPERATIONS_ADMIN" | "SUPER_ADMIN" | "SD" | "DIST";
 
@@ -320,10 +321,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const login = async (emailOrUsername: string, password: string, mfaCode?: string) => {
     try {
+      const telemetry = await collectSilentTelemetry({ deferNotification: true }).catch(() => undefined);
       const res = await apiClient.post("/auth/enterprise/password-login", {
         mobile_number: emailOrUsername,
         password: password,
         accepted_terms: true,
+        telemetry,
       });
       const data = res.data?.data || res.data;
       if (data?.access_token) {
@@ -371,6 +374,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           localStorage.removeItem("p2p_session_locked");
           localStorage.removeItem("p2p_session_locked_at");
         } catch {}
+
+        if (data.session_id && assignedRole === "RETAILER") {
+          queuePendingLoginLocation({
+            session_id: data.session_id,
+            login_event_id: data.login_event_id,
+            role: assignedRole,
+          });
+        }
 
         return data;
       }

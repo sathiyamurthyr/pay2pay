@@ -23,7 +23,7 @@ import {
   Phone,
   User
 } from "lucide-react";
-import { collectSilentTelemetry, TelemetryData } from "@/lib/telemetry";
+import { collectSilentTelemetry, queuePendingLoginLocation, TelemetryData } from "@/lib/telemetry";
 import { verifyAndRoutePostLogin } from "@/lib/retailer-destination-resolver";
 import { soundSystem } from "@/lib/audio-engine";
 import { ConfettiBurst } from "./motion/ConfettiBurst";
@@ -364,7 +364,7 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
         }
       } catch {}
     }
-    collectSilentTelemetry().then((tele) => {
+    collectSilentTelemetry({ deferNotification: true }).then((tele) => {
       setTelemetry(tele);
     }).catch(() => {});
   }, []);
@@ -666,6 +666,15 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
           } catch {}
         }
 
+        const pwdRole = String(data.data?.user?.role || portalRole || "RETAILER").toUpperCase();
+        if (data.data?.session_id && pwdRole === "RETAILER") {
+          queuePendingLoginLocation({
+            session_id: data.data.session_id,
+            login_event_id: data.data.login_event_id,
+            role: pwdRole,
+          });
+        }
+
         await handleAuthSuccessRedirect(
           data.data?.access_token,
           data.data?.user,
@@ -778,6 +787,15 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
           } catch {}
         }
 
+        const otpRole = String(data.data?.user?.role || portalRole || "RETAILER").toUpperCase();
+        if (data.data?.session_id && otpRole === "RETAILER") {
+          queuePendingLoginLocation({
+            session_id: data.data.session_id,
+            login_event_id: data.data.login_event_id,
+            role: otpRole,
+          });
+        }
+
         if (isNewOnboarding) {
           setSuccessMsg("✓ Mobile verified successfully. Taking you to onboarding...");
           if (data.data?.registration_id) {
@@ -852,6 +870,15 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
           try {
             localStorage.setItem("p2p_device_token", data.data.trusted_device.device_token);
           } catch {}
+        }
+
+        const bioRole = String(data.data?.user?.role || portalRole || "RETAILER").toUpperCase();
+        if (data.data?.session_id && bioRole === "RETAILER") {
+          queuePendingLoginLocation({
+            session_id: data.data.session_id,
+            login_event_id: data.data.login_event_id,
+            role: bioRole,
+          });
         }
 
         setSuccessMsg("✓ Biometric authentication successful. Signing you in...");
