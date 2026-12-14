@@ -1401,6 +1401,68 @@ class KycDocumentReaderService:
         }
 
     @classmethod
+    async def reverse_geocode_coordinates(
+        cls,
+        latitude: float,
+        longitude: float,
+    ) -> Dict[str, Any]:
+        """
+        Reverse geocodes valid global WGS84 coordinates into structured address components
+        (country, state, city, district, postal_code, formatted_address) using Nominatim.
+        """
+        if not (-90.0 <= latitude <= 90.0 and -180.0 <= longitude <= 180.0):
+            return {
+                "success": False,
+                "country": None,
+                "state": None,
+                "city": None,
+                "district": None,
+                "postal_code": None,
+                "formatted_address": None,
+            }
+
+        country = None
+        state = None
+        city = None
+        district = None
+        postal_code = None
+        formatted_address = None
+
+        try:
+            url = f"https://nominatim.openstreetmap.org/reverse?format=json&lat={latitude}&lon={longitude}&zoom=16&addressdetails=1"
+            headers = {"User-Agent": "Pay2Pay-Enterprise-LocationValidator/1.0"}
+            async with httpx.AsyncClient(timeout=4.0) as client:
+                res = await client.get(url, headers=headers)
+                if res.status_code == 200:
+                    data = res.json()
+                    addr = data.get("address", {}) or {}
+                    country = addr.get("country") or None
+                    state = addr.get("state") or addr.get("province") or addr.get("region") or None
+                    city = (
+                        addr.get("city")
+                        or addr.get("town")
+                        or addr.get("village")
+                        or addr.get("municipality")
+                        or addr.get("suburb")
+                        or None
+                    )
+                    district = addr.get("state_district") or addr.get("county") or city
+                    postal_code = addr.get("postcode") or None
+                    formatted_address = data.get("display_name") or None
+        except Exception as geo_err:
+            logger.warning(f"[Reverse Geocode Notice] External geocode lookup: {geo_err}")
+
+        return {
+            "success": bool(formatted_address or city or state or country),
+            "country": country,
+            "state": state,
+            "city": city,
+            "district": district,
+            "postal_code": postal_code,
+            "formatted_address": formatted_address,
+        }
+
+    @classmethod
     async def validate_location(
         cls,
         latitude: float,
@@ -1426,27 +1488,12 @@ class KycDocumentReaderService:
                 "message": "GPS location is outside operational territory. Please ensure device GPS is accurate."
             }
 
-        city = ""
-        state = expected_state or ""
-        district = ""
-        pincode = expected_pincode or ""
-        formatted_address = f"GPS Coordinates: {latitude:.6f}, {longitude:.6f}"
-
-        try:
-            url = f"https://nominatim.openstreetmap.org/reverse?format=json&lat={latitude}&lon={longitude}&zoom=16&addressdetails=1"
-            headers = {"User-Agent": "Pay2Pay-Enterprise-LocationValidator/1.0"}
-            async with httpx.AsyncClient(timeout=4.0) as client:
-                res = await client.get(url, headers=headers)
-                if res.status_code == 200:
-                    data = res.json()
-                    addr = data.get("address", {})
-                    state = addr.get("state") or addr.get("province") or state
-                    city = addr.get("city") or addr.get("town") or addr.get("village") or addr.get("municipality") or addr.get("suburb") or city
-                    district = addr.get("state_district") or addr.get("county") or city
-                    pincode = addr.get("postcode") or pincode
-                    formatted_address = data.get("display_name") or formatted_address
-        except Exception as geo_err:
-            logger.warning(f"[Reverse Geocode Notice] External geocode lookup: {geo_err}")
+        geo = await cls.reverse_geocode_coordinates(latitude=latitude, longitude=longitude)
+        city = geo.get("city") or ""
+        state = geo.get("state") or expected_state or ""
+        district = geo.get("district") or ""
+        pincode = geo.get("postal_code") or expected_pincode or ""
+        formatted_address = geo.get("formatted_address") or f"GPS Coordinates: {latitude:.6f}, {longitude:.6f}"
 
         return {
             "is_valid": True,

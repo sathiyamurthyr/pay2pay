@@ -444,7 +444,10 @@ class ProgressiveOnboardingService:
         wa_dispatch_status = "PENDING"
         try:
             wa_res = await whatsapp_service.send_otp(clean_mobile, otp_code)
-            wa_dispatch_status = "DELIVERED" if wa_res.get("delivered") else "FAILED"
+            if wa_res.get("disabled"):
+                wa_dispatch_status = "DISABLED"
+            else:
+                wa_dispatch_status = "DELIVERED" if wa_res.get("delivered") else "FAILED"
         except Exception:
             wa_dispatch_status = "FAILED"
 

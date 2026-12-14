@@ -61,7 +61,9 @@ async def startup_db():
             from app.core.database import AsyncSessionLocal
             from app.application.menu_favorite_service import MenuFavoriteService
             from app.application.demo_portal_service import DemoPortalService
+            from app.application.enterprise_auth_service import EnterpriseAuthService
             async with AsyncSessionLocal() as seed_db:
+                await asyncio.wait_for(EnterpriseAuthService.ensure_auth_location_schema(seed_db), timeout=5.0)
                 await asyncio.wait_for(MenuFavoriteService.ensure_seeded(seed_db), timeout=5.0)
                 await asyncio.wait_for(DemoPortalService.ensure_demo_vendor_seeded(seed_db), timeout=5.0)
         except Exception as seed_err:
@@ -124,7 +126,7 @@ async def add_security_headers(request: Request, call_next):
     response.headers["X-XSS-Protection"] = "1; mode=block"
     response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(self)"
     if "Content-Security-Policy" not in response.headers:
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; "
