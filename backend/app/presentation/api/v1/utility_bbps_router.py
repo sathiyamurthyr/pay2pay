@@ -62,6 +62,8 @@ async def resolve_utility_identity(
 
 
 def _map_err(exc: Exception) -> HTTPException:
+    if isinstance(exc, HTTPException):
+        return exc
     if isinstance(exc, PermissionError):
         return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
     if isinstance(exc, LookupError):

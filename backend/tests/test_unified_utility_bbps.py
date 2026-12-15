@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select
+from sqlalchemy import BigInteger, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.ext.compiler import compiles
@@ -19,9 +19,15 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 def _compile_jsonb_sqlite(type_, compiler, **kw):
     return "JSON"
 
+
+@compiles(BigInteger, "sqlite")
+def _compile_bigint_sqlite(type_, compiler, **kw):
+    return "INTEGER"
+
 from app.main import app
 from app.core.database import Base, get_db
-from app.core.security import create_access_token
+from app.core.security import create_access_token, hash_password
+from app.infrastructure.db.payout_workflow_models import CustomerPinModel
 from app.application.wallet_balance_service import WalletAdjustmentResult
 from app.infrastructure.db.models import (
     CompanyModel,
@@ -402,3 +408,163 @@ async def test_unified_utility_services_all_categories_lifecycle_reports_and_iso
             xlsx_res = await client.get("/api/v1/bbps/utility/reports/export?fmt=xlsx", headers=h1a)
             assert xlsx_res.status_code == 200
             assert xlsx_res.content[:2] == b"PK"
+
+
+@pytest.mark.asyncio
+async def test_utility_pay_mpin_verification_no_leak_timeout_and_isolation(utility_db):
+    session_maker = utility_db["session_maker"]
+    provider_calls: List[tuple] = []
+
+    async with session_maker() as db:
+        r1a_obj = (await db.execute(select(RetailerModel).where(RetailerModel.public_id == utility_db["r1a"]))).scalars().first()
+        r1a_obj.mpin_hash = hash_password("1212")
+        db.add(
+            CustomerPinModel(
+                customer_id=r1a_obj.public_id,
+                hashed_pin=r1a_obj.mpin_hash,
+                pin_length=4,
+                is_locked=False,
+                failed_attempts=0,
+                last_changed_at=r1a_obj.created_date,
+                tenant_id=r1a_obj.tenant_id,
+            )
+        )
+        await db.commit()
+
+    async def fake_wallet_update(db: AsyncSession, dto):
+        ret = (
+            await db.execute(select(RetailerWalletModel).where(RetailerWalletModel.retailer_id == uuid.UUID(str(dto.user_id))))
+        ).scalars().first()
+        bal_before = float(ret.wallet_balance)
+        amt = float(dto.amount)
+        ret.wallet_balance = bal_before - amt if dto.entry_type == "DEBIT" else bal_before + amt
+        return WalletAdjustmentResult(
+            success=True,
+            txn_id=f"WTXN-{uuid.uuid4().hex[:8].upper()}",
+            entry_type=dto.entry_type,
+            amount=amt,
+            payout_amount=float(dto.payout_amount or amt),
+            charge_amount=float(dto.charge_amount or 0),
+            gst_amount=float(dto.gst_amount or 0),
+            balance_before=bal_before,
+            balance_after=float(ret.wallet_balance),
+            status="SUCCESS",
+            service_name=dto.service_name or "BBPS",
+            wallet_type="MAIN",
+            user_ref_id=dto.user_ref_id,
+            user_type_ref_id=dto.user_type_ref_id,
+            user_code=dto.retailer_code,
+            user_name=dto.actor_name,
+            narration=dto.narration,
+            timestamp="2026-12-15T00:00:00Z",
+        )
+
+    async def fake_earthlypath_post(creds, endpoint: str, payload: Dict[str, Any]):
+        provider_calls.append((endpoint, dict(payload)))
+        cno = str(payload.get("consumerNo") or "")
+        if endpoint == "/BbpsBillFetch":
+            return {
+                "statusCode": "1",
+                "status": "TXN",
+                "statusMsg": "Bill Fetched Successfully..!",
+                "dataContent": {
+                    "billValidationId": f"VAL-{cno}",
+                    "consumerNo": cno,
+                    "consumerName": "MPIN Test User",
+                    "billDate": "01-Dec-2026",
+                    "dueDate": "20-Dec-2026",
+                    "billAmount": "500.00",
+                    "billNumber": "BN-MPIN1",
+                },
+            }
+        if endpoint == "/BbpsBillPayment":
+            if cno == "PAYTMO999":
+                raise httpx.ReadTimeout("Simulated payment gateway timeout")
+            return {
+                "statusCode": "TXN",
+                "status": "Success",
+                "statusMsg": "Bill Paid Successfully..!",
+                "dataContent": {"OrderId": payload.get("orderId"), "Status": "Success", "OperatorId": "OP-MPIN01"},
+            }
+        if endpoint == "/BbpsCheckStatus":
+            oid = str(payload.get("OrderId") or "")
+            return {
+                "statusCode": "TXN",
+                "status": "Success",
+                "statusMsg": "Provider confirmed timed-out transaction",
+                "dataContent": {"agentId": oid, "TransactionId": f"EPT-{oid[-6:]}", "OperatorId": "OP-SYNC01", "status": "Success", "Amount": 500},
+            }
+        raise AssertionError(f"Unexpected endpoint {endpoint}")
+
+    with (
+        patch("app.application.wallet_balance_service.WalletBalanceAdjustmentService.execute_wallet_balance_update", side_effect=fake_wallet_update),
+        patch("app.application.earthlypath_recharge_client.EarthlyPathRechargeClient.post", side_effect=fake_earthlypath_post),
+    ):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            h1a = {"Authorization": f"Bearer {utility_db['tok_r1a']}"}
+            h1b = {"Authorization": f"Bearer {utility_db['tok_r1b']}"}
+            h2a = {"Authorization": f"Bearer {utility_db['tok_r2a']}"}
+
+            # 1. Fetch bill for MPIN-enabled retailer
+            f1 = await client.post(
+                "/api/v1/bbps/utility/fetch-bill",
+                headers=h1a,
+                json={"category_code": "ELECTRICITY", "biller_id": "38", "inputs": {"consumerNo": "ELEC5555", "consumerMobileNo": "9888811101"}},
+            )
+            assert f1.status_code == 200
+            oid1 = f1.json()["bill"]["order_id"]
+
+            # 2. Wrong MPIN -> exact HTTP 400 (not 422), zero provider pay calls, zero wallet debit
+            calls_before = len(provider_calls)
+            bad_pin = await client.post(
+                "/api/v1/bbps/utility/pay",
+                headers=h1a,
+                json={"order_id": oid1, "idempotency_key": f"badpin-{oid1}", "mpin": "0000"},
+            )
+            assert bad_pin.status_code == 400, bad_pin.text
+            assert len(provider_calls) == calls_before
+            async with session_maker() as db:
+                w1 = (await db.execute(select(RetailerWalletModel).where(RetailerWalletModel.retailer_id == utility_db["r1a"]))).scalars().first()
+                assert float(w1.wallet_balance) == pytest.approx(25000.0)
+
+            # 3. Valid 4-digit MPIN succeeds and NEVER leaks MPIN to external biller client
+            ok_pin = await client.post(
+                "/api/v1/bbps/utility/pay",
+                headers=h1a,
+                json={"order_id": oid1, "idempotency_key": f"okpin-{oid1}", "mpin": "1212"},
+            )
+            assert ok_pin.status_code == 200, ok_pin.text
+            assert ok_pin.json()["transaction"]["bbps_status"] == "SUCCESS"
+            ep_pay, sent_payload = provider_calls[-1]
+            assert ep_pay == "/BbpsBillPayment"
+            assert "mpin" not in sent_payload and "1212" not in str(sent_payload)
+
+            # 4. Company / user isolation on paid/fetched orders
+            assert (await client.post("/api/v1/bbps/utility/pay", headers=h1b, json={"order_id": oid1, "idempotency_key": f"iso1-{oid1}", "mpin": "1212"})).status_code in (403, 404)
+            assert (await client.post("/api/v1/bbps/utility/pay", headers=h2a, json={"order_id": oid1, "idempotency_key": f"iso2-{oid1}", "mpin": "1212"})).status_code in (403, 404)
+            assert (await client.post(f"/api/v1/bbps/utility/status/{oid1}", headers=h2a)).status_code in (403, 404)
+
+            # 5. Provider timeout on pay -> PENDING without duplicate debit, resolved cleanly via /status
+            f2 = await client.post(
+                "/api/v1/bbps/utility/fetch-bill",
+                headers=h1a,
+                json={"category_code": "ELECTRICITY", "biller_id": "38", "inputs": {"consumerNo": "PAYTMO999", "consumerMobileNo": "9888811101"}},
+            )
+            assert f2.status_code == 200
+            oid2 = f2.json()["bill"]["order_id"]
+
+            tmo_pay = await client.post(
+                "/api/v1/bbps/utility/pay",
+                headers=h1a,
+                json={"order_id": oid2, "idempotency_key": f"tmo-{oid2}", "mpin": "1212"},
+            )
+            assert tmo_pay.status_code == 200, tmo_pay.text
+            assert tmo_pay.json()["transaction"]["bbps_status"] == "PENDING"
+
+            # Verify via status check instead of re-debiting
+            st_res = await client.post(f"/api/v1/bbps/utility/status/{oid2}", headers=h1a)
+            assert st_res.status_code == 200
+            assert st_res.json()["transaction"]["bbps_status"] == "SUCCESS"
+            async with session_maker() as db:
+                w1 = (await db.execute(select(RetailerWalletModel).where(RetailerWalletModel.retailer_id == utility_db["r1a"]))).scalars().first()
+                assert float(w1.wallet_balance) == pytest.approx(24000.0)

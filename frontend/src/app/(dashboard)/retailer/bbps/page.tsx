@@ -4,6 +4,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useCompanyBranding } from "@/hooks/useCompanyBranding";
 import { useRetailerStore } from "@/stores/use-retailer-store";
 import { UtilityReportView } from "@/components/retailer/UtilityReportView";
+import { ConfirmRechargeModal } from "@/components/recharge/ConfirmRechargeModal";
+import { RechargeStatusModal } from "@/components/recharge/RechargeStatusModal";
+import { MobileRechargeReceiptModal } from "@/components/recharge/MobileRechargeReceiptModal";
 import {
   extractUtilityError,
   utilityBbpsApi,
@@ -22,13 +25,11 @@ import {
   Clock,
   Flame,
   Info,
-  Lock,
   Printer,
   Receipt,
   RefreshCw,
   Search,
   Shield,
-  ShieldCheck,
   Smartphone,
   Tv,
   Wallet,
@@ -123,16 +124,21 @@ export default function UtilityBillPaymentsPage() {
   const [fetchingBill, setFetchingBill] = useState(false);
   const [fetchedBill, setFetchedBill] = useState<UtilityTransactionRecord | null>(null);
 
-  // Step 7 & 8: Mandatory Confirmation & Payment
+  // Step 7 & 8: Mandatory Confirmation & Automatic MPIN Payment
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [confirmedAmountInput, setConfirmedAmountInput] = useState<string>("");
-  const [mpinInput, setMpinInput] = useState("");
   const [paying, setPaying] = useState(false);
+  const [confirmStage, setConfirmStage] = useState<"INPUT" | "PROCESSING" | "VERIFYING_TIMEOUT" | "ERROR">("INPUT");
+  const [confirmError, setConfirmError] = useState<string | null>(null);
+  const [mpinLockedOut, setMpinLockedOut] = useState(false);
   const payLockRef = useRef(false);
   const idempotencyKeyRef = useRef<string>("");
 
+  const requiredMpinLength = mpinConfig?.mpin_length === 6 ? 6 : 4;
+
   // Step 9: Result & Receipt
   const [txnResult, setTxnResult] = useState<UtilityTransactionRecord | null>(null);
+  const [statusModalTxn, setStatusModalTxn] = useState<UtilityTransactionRecord | null>(null);
   const [receiptTxn, setReceiptTxn] = useState<UtilityTransactionRecord | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [syncingStatus, setSyncingStatus] = useState(false);
@@ -190,8 +196,11 @@ export default function UtilityBillPaymentsPage() {
     setFetchedBill(null);
     setConfirmOpen(false);
     setConfirmedAmountInput("");
-    setMpinInput("");
+    setConfirmError(null);
+    setMpinLockedOut(false);
+    setConfirmStage("INPUT");
     setTxnResult(null);
+    setStatusModalTxn(null);
     setDthPlans([]);
   }, []);
 
@@ -337,20 +346,49 @@ export default function UtilityBillPaymentsPage() {
     if (!fetchedBill) return;
     idempotencyKeyRef.current = `UTL-${fetchedBill.order_id}-${Date.now()}`;
     setConfirmedAmountInput(String(fetchedBill.bill_amount));
-    setMpinInput("");
+    setConfirmError(null);
+    setMpinLockedOut(false);
+    setConfirmStage("INPUT");
     setErrorBanner(null);
     setConfirmOpen(true);
   };
 
-  const handleConfirmAndPay = async () => {
-    if (!fetchedBill || payLockRef.current || paying) return;
-    if (mpinConfig?.mpin_enabled && !mpinInput.trim()) {
-      setErrorBanner(`Please enter your ${mpinConfig.mpin_length}-digit Retailer MPIN to authorize.`);
-      return;
+  const buildPendingVerificationFallback = (bill: UtilityTransactionRecord, message: string): UtilityTransactionRecord => ({
+    ...bill,
+    bbps_status: "PENDING",
+    wallet_debit_status: "UNKNOWN",
+    status_message: message,
+  });
+
+  const submitConfirmPayment = async (authorizedPin: string): Promise<boolean> => {
+    if (!fetchedBill || payLockRef.current) return false;
+
+    const cleanPin = authorizedPin.replace(/\D/g, "").slice(0, requiredMpinLength);
+    if (cleanPin.length !== requiredMpinLength) return false;
+
+    if (fetchedBill.is_variable_amount) {
+      const amtNum = Number(confirmedAmountInput);
+      const minP = Number(fetchedBill.min_permissible_amount || 0);
+      const maxP = Number(fetchedBill.max_permissible_amount || 0);
+      if (!Number.isFinite(amtNum) || amtNum <= 0 || (maxP > minP && (amtNum < minP || amtNum > maxP))) {
+        setConfirmStage("ERROR");
+        setConfirmError("Enter a valid payable bill amount within permissible bounds before entering MPIN.");
+        return false;
+      }
     }
 
+    const totalNeeded = confirmTotalDebit;
+    if (effectiveWalletBalance < totalNeeded) {
+      setConfirmStage("ERROR");
+      setConfirmError("Insufficient wallet balance for this utility payment.");
+      return false;
+    }
+
+    // Lock synchronously to prevent duplicate API calls during fast typing
     payLockRef.current = true;
     setPaying(true);
+    setConfirmError(null);
+    setConfirmStage("PROCESSING");
     setErrorBanner(null);
 
     try {
@@ -360,28 +398,73 @@ export default function UtilityBillPaymentsPage() {
         confirmed_amount: amtNum,
         consumer_mobile_no: formValues.consumerMobileNo,
         idempotency_key: idempotencyKeyRef.current,
-        mpin: mpinInput.trim() || undefined,
+        mpin: cleanPin,
       });
       setConfirmOpen(false);
+      setConfirmStage("INPUT");
       setTxnResult(res.transaction);
+      setStatusModalTxn(res.transaction);
       setReportRefreshTick((n) => n + 1);
       syncBalance?.();
       loadCatalog();
+      return true;
     } catch (err) {
-      setErrorBanner(extractUtilityError(err, "Utility bill payment could not be completed."));
+      const e = err as { code?: string; response?: { status?: number } };
+      const httpStatus = e?.response?.status;
+      const isTimeoutOrUnknown =
+        e?.code === "ECONNABORTED" ||
+        !e?.response ||
+        (typeof httpStatus === "number" && httpStatus >= 500);
+
+      if (isTimeoutOrUnknown) {
+        // Never resubmit payment automatically when final outcome is unknown; verify transaction status instead
+        setConfirmStage("VERIFYING_TIMEOUT");
+        try {
+          const statusRes = await utilityBbpsApi.checkStatus(fetchedBill.order_id);
+          setConfirmOpen(false);
+          setConfirmStage("INPUT");
+          setTxnResult(statusRes.transaction);
+          setStatusModalTxn(statusRes.transaction);
+          setReportRefreshTick((n) => n + 1);
+          syncBalance?.();
+          loadCatalog();
+        } catch {
+          const pendingFallback = buildPendingVerificationFallback(
+            fetchedBill,
+            "Pending Verification: Network timeout occurred while awaiting payment confirmation. Do not retry payment; click Verify Status to check settlement."
+          );
+          setConfirmOpen(false);
+          setConfirmStage("INPUT");
+          setTxnResult(pendingFallback);
+          setStatusModalTxn(pendingFallback);
+          setReportRefreshTick((n) => n + 1);
+        }
+        return true;
+      } else {
+        const safeErrMsg = extractUtilityError(err, "MPIN authorization or payment validation failed.");
+        setConfirmStage("ERROR");
+        setConfirmError(safeErrMsg);
+        if (httpStatus === 423 || /locked/i.test(safeErrMsg)) {
+          setMpinLockedOut(true);
+        }
+        return false;
+      }
     } finally {
       payLockRef.current = false;
       setPaying(false);
     }
   };
 
-  const handleSyncTxnStatus = async () => {
-    if (!txnResult) return;
+  const handleSyncTxnStatus = async (overrideOrderId?: string) => {
+    const targetOrderId = overrideOrderId || statusModalTxn?.order_id || txnResult?.order_id;
+    if (!targetOrderId) return;
     setSyncingStatus(true);
     setErrorBanner(null);
     try {
-      const res = await utilityBbpsApi.checkStatus(txnResult.order_id);
-      setTxnResult(res.transaction);
+      const res = await utilityBbpsApi.checkStatus(targetOrderId);
+      setTxnResult((prev) => (prev?.order_id === targetOrderId ? res.transaction : prev));
+      setStatusModalTxn((prev) => (prev?.order_id === targetOrderId ? res.transaction : prev));
+      setReceiptTxn((prev) => (prev?.order_id === targetOrderId ? res.transaction : prev));
       setReportRefreshTick((n) => n + 1);
       syncBalance?.();
       loadCatalog();
@@ -1126,7 +1209,7 @@ export default function UtilityBillPaymentsPage() {
                             {txnResult.bbps_status === "SUCCESS"
                               ? "Utility Payment Successful"
                               : txnResult.bbps_status === "PENDING"
-                              ? "Payment Pending Operator Confirmation"
+                              ? "Pending Verification — Operator Confirmation Awaited"
                               : txnResult.reversal_status === "REVERSED"
                               ? "Payment Failed — Wallet Reversed"
                               : "Payment Failed"}
@@ -1169,24 +1252,25 @@ export default function UtilityBillPaymentsPage() {
                     </div>
 
                     <div className="flex flex-wrap gap-2 pt-1">
-                      {txnResult.bbps_status === "PENDING" && (
+                      {txnResult.bbps_status === "PENDING" ? (
                         <button
                           type="button"
                           disabled={syncingStatus}
-                          onClick={handleSyncTxnStatus}
+                          onClick={() => void handleSyncTxnStatus(txnResult.order_id)}
                           className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#FF9933] text-[#1E1B1C] text-xs font-bold hover:bg-[#E68523] disabled:opacity-50"
                         >
                           <RefreshCw className={`w-3.5 h-3.5 ${syncingStatus ? "animate-spin" : ""}`} />
                           Check Final Status
                         </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setReceiptTxn(txnResult)}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#A20A3A] text-white text-xs font-bold hover:bg-[#880830]"
+                        >
+                          <Printer className="w-3.5 h-3.5" /> View Receipt
+                        </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => setReceiptTxn(txnResult)}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#A20A3A] text-white text-xs font-bold hover:bg-[#880830]"
-                      >
-                        <Printer className="w-3.5 h-3.5" /> View Receipt
-                      </button>
                       <button
                         type="button"
                         onClick={resetWorkflowState}
@@ -1215,152 +1299,98 @@ export default function UtilityBillPaymentsPage() {
           />
         )}
 
-        {/* Mandatory Payment Confirmation Modal */}
+        {/* Shared Recharge Confirmation & Auto-MPIN Authorization Modal */}
         {confirmOpen && fetchedBill && (
-          <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-            <div className="bg-white rounded-2xl border border-[#E6E1E4] max-w-md w-full shadow-2xl overflow-hidden">
-              <div className="bg-[#FAF8F9] px-6 py-4 border-b border-[#E6E1E4] flex items-start justify-between gap-3">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-9 h-9 rounded-xl bg-[#A20A3A]/10 text-[#A20A3A] flex items-center justify-center shrink-0">
-                    <ShieldCheck className="w-5 h-5" />
-                  </div>
-                  <div className="flex items-center gap-3 min-w-0">
-                    <UtilityBillerLogo
-                      billerId={fetchedBill.biller_id}
-                      billerName={fetchedBill.biller_name}
-                      size="lg"
-                    />
-                    <div className="min-w-0">
-                      <h3 className="text-base font-bold text-[#1E1B1C]">Confirm Utility Payment</h3>
-                      <p className="text-xs text-[#5C5559] truncate">{fetchedBill.category_name} • {fetchedBill.biller_name}</p>
-                    </div>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  aria-label="Close confirmation"
-                  disabled={paying}
-                  onClick={() => setConfirmOpen(false)}
-                  className="p-1 rounded-lg text-[#5C5559] hover:bg-white"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
+          <ConfirmRechargeModal
+            serviceMode="UTILITY"
+            mobileNumber={fetchedBill.masked_identifier}
+            operatorCode={fetchedBill.biller_id}
+            operatorName={fetchedBill.biller_name}
+            customOperatorLogo={
+              <UtilityBillerLogo
+                billerId={fetchedBill.biller_id}
+                billerName={fetchedBill.biller_name}
+                size="sm"
+              />
+            }
+            modalTitle="Confirm Utility Payment"
+            processingText={
+              confirmStage === "VERIFYING_TIMEOUT"
+                ? "Timeout detected — Verifying Transaction Status..."
+                : "Verifying MPIN & Processing Payment..."
+            }
+            utilityDetails={{
+              categoryName: fetchedBill.category_name,
+              customerReference: fetchedBill.masked_identifier,
+              customerName: fetchedBill.customer_name,
+              billReference: fetchedBill.bill_number || fetchedBill.order_id,
+              billDate: fetchedBill.bill_date,
+              dueDate: fetchedBill.due_date,
+              convenienceFee: fetchedBill.service_charge,
+              gstAmount: fetchedBill.gst_amount,
+              lateCharges: fetchedBill.late_charges,
+              isVariableAmount: fetchedBill.is_variable_amount,
+              minAmount: fetchedBill.min_permissible_amount,
+              maxAmount: fetchedBill.max_permissible_amount,
+              editableAmount: confirmedAmountInput,
+              onEditableAmountChange: setConfirmedAmountInput,
+              billExpired,
+            }}
+            principalAmount={confirmBillAmt}
+            walletDebitTotal={confirmTotalDebit}
+            walletBalance={effectiveWalletBalance}
+            pinLength={requiredMpinLength === 6 ? 6 : 4}
+            mpinLocked={mpinLockedOut}
+            submitting={paying}
+            errorMessage={
+              confirmError ||
+              (insufficientBalance
+                ? "Insufficient wallet balance. Top up wallet before authorizing payment."
+                : null)
+            }
+            companyLogoUrl={branding?.logo_url}
+            companyName={branding?.display_name || branding?.company_name}
+            onClearError={() => {
+              if (confirmError) setConfirmError(null);
+              if (confirmStage === "ERROR") setConfirmStage("INPUT");
+            }}
+            onClose={() => {
+              if (!paying && !payLockRef.current) {
+                setConfirmError(null);
+                setConfirmOpen(false);
+              }
+            }}
+            onAutoSubmit={submitConfirmPayment}
+          />
+        )}
 
-              <div className="p-6 space-y-4">
-                <div className="bg-[#FAF8F9] rounded-xl border border-[#E6E1E4] p-3.5 space-y-2 text-xs">
-                  <div className="flex justify-between gap-2">
-                    <span className="text-[#5C5559]">Service & Biller</span>
-                    <strong className="text-[#1E1B1C] text-right">{fetchedBill.category_name} · {fetchedBill.biller_name}</strong>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <span className="text-[#5C5559]">Customer Reference</span>
-                    <strong className="font-mono text-[#1E1B1C]">{fetchedBill.masked_identifier}</strong>
-                  </div>
-                  {fetchedBill.customer_name && (
-                    <div className="flex justify-between gap-2">
-                      <span className="text-[#5C5559]">Customer Name</span>
-                      <strong className="text-[#1E1B1C]">{fetchedBill.customer_name}</strong>
-                    </div>
-                  )}
-                  <div className="flex justify-between gap-2">
-                    <span className="text-[#5C5559]">Bill Reference</span>
-                    <strong className="font-mono text-[#1E1B1C]">{fetchedBill.bill_number || fetchedBill.order_id}</strong>
-                  </div>
-
-                  <div className="border-t border-[#E6E1E4] pt-2 space-y-1.5">
-                    <div className="flex justify-between">
-                      <span className="text-[#5C5559]">Bill Amount</span>
-                      <strong className="text-[#1E1B1C] tabular-nums">{inr(confirmBillAmt)}</strong>
-                    </div>
-                    {fetchedBill.late_charges > 0 && (
-                      <div className="flex justify-between">
-                        <span className="text-[#5C5559]">Late Charges</span>
-                        <strong className="text-[#1E1B1C] tabular-nums">{inr(fetchedBill.late_charges)}</strong>
-                      </div>
-                    )}
-                    <div className="flex justify-between">
-                      <span className="text-[#5C5559]">Convenience Fee</span>
-                      <strong className="text-[#1E1B1C] tabular-nums">{inr(fetchedBill.service_charge)}</strong>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-[#5C5559]">Applicable GST</span>
-                      <strong className="text-[#1E1B1C] tabular-nums">{inr(fetchedBill.gst_amount)}</strong>
-                    </div>
-                  </div>
-
-                  <div className="flex justify-between border-t border-[#E6E1E4] pt-2 text-sm font-extrabold">
-                    <span className="text-[#1E1B1C]">Total Debit</span>
-                    <span className="text-[#A20A3A] tabular-nums">{inr(confirmTotalDebit)}</span>
-                  </div>
-
-                  <div className="border-t border-[#E6E1E4] pt-2 space-y-1 text-[11px]">
-                    <div className="flex justify-between">
-                      <span className="text-[#5C5559]">Available Wallet Balance</span>
-                      <strong className="text-[#1E1B1C] tabular-nums">{inr(effectiveWalletBalance)}</strong>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-[#5C5559]">Est. Wallet Balance After Debit</span>
-                      <strong className={`tabular-nums ${effectiveWalletBalance < confirmTotalDebit ? "text-rose-700" : "text-[#1E1B1C]"}`}>
-                        {inr(confirmEstimatedAfter)}
-                      </strong>
-                    </div>
-                  </div>
-                </div>
-
-                {fetchedBill.is_variable_amount && (
-                  <div>
-                    <label className="ent-label !text-[#1E1B1C]">
-                      Payable Amount (Range: ₹{fetchedBill.min_permissible_amount} – ₹{fetchedBill.max_permissible_amount})
-                    </label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={confirmedAmountInput}
-                      onChange={(e) => setConfirmedAmountInput(e.target.value)}
-                      className={`${INPUT_CLS} text-sm font-semibold`}
-                    />
-                  </div>
-                )}
-
-                {mpinConfig?.mpin_enabled && (
-                  <div>
-                    <label className="ent-label !text-[#1E1B1C] flex items-center gap-1.5">
-                      <Lock className="w-3.5 h-3.5 text-[#A20A3A]" /> Enter {mpinConfig.mpin_length}-Digit Retailer MPIN
-                    </label>
-                    <input
-                      type="password"
-                      inputMode="numeric"
-                      maxLength={mpinConfig.mpin_length}
-                      value={mpinInput}
-                      onChange={(e) => setMpinInput(e.target.value.replace(/\D/g, ""))}
-                      placeholder={`Enter ${mpinConfig.mpin_length}-digit MPIN`}
-                      className={`${INPUT_CLS} text-sm tracking-widest font-mono`}
-                    />
-                  </div>
-                )}
-
-                <div className="flex items-center gap-2.5 pt-1">
-                  <button
-                    type="button"
-                    disabled={paying}
-                    onClick={() => setConfirmOpen(false)}
-                    className="flex-1 py-2.5 px-4 rounded-xl bg-white border border-[#D7D0D4] text-sm font-bold text-[#1E1B1C] hover:bg-[#FAF8F9] disabled:opacity-50"
-                  >
-                    CANCEL
-                  </button>
-                  <button
-                    type="button"
-                    disabled={paying || effectiveWalletBalance < confirmTotalDebit}
-                    onClick={handleConfirmAndPay}
-                    className="flex-1 py-2.5 px-4 rounded-xl bg-[#A20A3A] hover:bg-[#880830] text-white text-sm font-bold disabled:opacity-60 disabled:cursor-not-allowed"
-                  >
-                    {paying ? "Processing..." : "CONFIRM & PAY"}
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
+        {/* Shared Recharge Result / Status Modal (Success / Pending / Timeout / Failure & Reversal) */}
+        {statusModalTxn && (
+          <RechargeStatusModal
+            mode="UTILITY"
+            utilityTransaction={statusModalTxn}
+            billerLogo={
+              <UtilityBillerLogo
+                billerId={statusModalTxn.biller_id}
+                billerName={statusModalTxn.biller_name}
+                size="sm"
+              />
+            }
+            companyLogoUrl={branding?.logo_url}
+            companyName={branding?.display_name || branding?.company_name}
+            checkingStatus={syncingStatus}
+            onCheckStatus={() => void handleSyncTxnStatus(statusModalTxn.order_id)}
+            onViewReceipt={
+              statusModalTxn.bbps_status !== "PENDING" && statusModalTxn.bbps_status !== "INITIATED"
+                ? () => {
+                    const target = statusModalTxn;
+                    setStatusModalTxn(null);
+                    setReceiptTxn(target);
+                  }
+                : undefined
+            }
+            onClose={() => setStatusModalTxn(null)}
+          />
         )}
 
         {/* DTH Plans Browse Modal */}
@@ -1416,60 +1446,14 @@ export default function UtilityBillPaymentsPage() {
           </div>
         )}
 
-        {/* Printable Receipt Modal */}
-        {receiptTxn && (
-          <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-            <div className="bg-white rounded-2xl border border-[#E6E1E4] max-w-md w-full shadow-2xl p-6 space-y-4 print:shadow-none">
-              <div className="flex items-start justify-between gap-3 border-b border-[#E6E1E4] pb-3">
-                <div className="flex items-center gap-3 min-w-0">
-                  <UtilityBillerLogo
-                    billerId={receiptTxn.biller_id}
-                    billerName={receiptTxn.biller_name}
-                    size="lg"
-                  />
-                  <div className="min-w-0">
-                    <p className="text-xs font-bold uppercase text-[#A20A3A]">{branding.display_name || "Utility"} Payment Receipt</p>
-                    <h3 className="text-base font-bold text-[#1E1B1C] truncate">{receiptTxn.biller_name}</h3>
-                  </div>
-                </div>
-                <button type="button" onClick={() => setReceiptTxn(null)} className="p-1 rounded text-[#5C5559] hover:bg-[#FAF8F9] print:hidden">
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-              <div className="text-xs space-y-1.5 bg-[#FAF8F9] p-3.5 rounded-xl border border-[#E6E1E4]">
-                <div className="flex justify-between"><span className="text-[#5C5559]">Order ID:</span> <strong className="font-mono text-[#1E1B1C]">{receiptTxn.order_id}</strong></div>
-                <div className="flex justify-between"><span className="text-[#5C5559]">Date:</span> <strong className="text-[#1E1B1C]">{receiptTxn.created_at ? new Date(receiptTxn.created_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) : "-"}</strong></div>
-                <div className="flex justify-between"><span className="text-[#5C5559]">Category:</span> <strong className="text-[#1E1B1C]">{receiptTxn.category_name}</strong></div>
-                <div className="flex justify-between"><span className="text-[#5C5559]">Customer Ref:</span> <strong className="font-mono text-[#1E1B1C]">{receiptTxn.masked_identifier}</strong></div>
-                <div className="flex justify-between"><span className="text-[#5C5559]">Bill Number:</span> <strong className="font-mono text-[#1E1B1C]">{receiptTxn.bill_number || "-"}</strong></div>
-                <div className="flex justify-between"><span className="text-[#5C5559]">Operator Ref:</span> <strong className="font-mono text-[#1E1B1C]">{receiptTxn.bbps_operator_id || receiptTxn.bbps_txn_id || "-"}</strong></div>
-                <div className="flex justify-between"><span className="text-[#5C5559]">Status:</span> <strong className="text-[#1E1B1C]">{receiptTxn.reversal_status === "REVERSED" ? "REVERSED" : receiptTxn.bbps_status}</strong></div>
-                <div className="flex justify-between"><span className="text-[#5C5559]">Bill Amount:</span> <strong className="text-[#1E1B1C] tabular-nums">{inr(receiptTxn.bill_amount)}</strong></div>
-                <div className="flex justify-between"><span className="text-[#5C5559]">Charges + GST:</span> <strong className="text-[#1E1B1C] tabular-nums">{inr(receiptTxn.service_charge + receiptTxn.gst_amount)}</strong></div>
-                <div className="flex justify-between border-t border-[#E6E1E4] pt-2 text-sm font-extrabold">
-                  <span className="text-[#1E1B1C]">Total Paid:</span>
-                  <span className="text-[#A20A3A] tabular-nums">{inr(receiptTxn.total_debit)}</span>
-                </div>
-              </div>
-              <div className="flex justify-end gap-2 print:hidden">
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#A20A3A] text-white text-xs font-bold hover:bg-[#880830]"
-                >
-                  <Printer className="w-3.5 h-3.5" /> Print Receipt
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setReceiptTxn(null)}
-                  className="px-4 py-2 rounded-xl bg-white border border-[#D7D0D4] text-xs font-semibold text-[#1E1B1C] hover:bg-[#FAF8F9]"
-                >
-                  Close
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
+        {/* Shared Official Receipt Modal (Print / PDF Download / Share) */}
+        <MobileRechargeReceiptModal
+          open={Boolean(receiptTxn)}
+          utilityTransaction={receiptTxn}
+          onClose={() => setReceiptTxn(null)}
+          onSyncPending={(oid) => void handleSyncTxnStatus(oid)}
+          syncingPending={syncingStatus}
+        />
       </div>
     </div>
   );

@@ -9,9 +9,12 @@ import {
   Clock,
   CloudOff,
   Copy,
+  Printer,
+  RefreshCw,
   X,
 } from "lucide-react";
 import type { MobileRechargeTransaction } from "@/services/mobile-recharge-api";
+import type { UtilityTransactionRecord } from "@/services/utility-bbps-api";
 import { notificationSoundService } from "@/services/notification-sound-service";
 
 const formatInr = (val?: number | null) =>
@@ -21,16 +24,28 @@ const formatInr = (val?: number | null) =>
   })}`;
 
 export interface RechargeStatusModalProps {
-  transaction: MobileRechargeTransaction;
+  transaction?: MobileRechargeTransaction | null;
+  utilityTransaction?: UtilityTransactionRecord | null;
+  mode?: "RECHARGE" | "UTILITY";
+  billerLogo?: React.ReactNode;
   companyLogoUrl?: string | null;
   companyName?: string | null;
+  checkingStatus?: boolean;
+  onCheckStatus?: () => void;
+  onViewReceipt?: () => void;
   onClose: () => void;
 }
 
 export function RechargeStatusModal({
   transaction,
+  utilityTransaction,
+  mode = utilityTransaction ? "UTILITY" : "RECHARGE",
+  billerLogo,
   companyLogoUrl,
   companyName,
+  checkingStatus = false,
+  onCheckStatus,
+  onViewReceipt,
   onClose,
 }: RechargeStatusModalProps) {
   const [companyLogoFailed, setCompanyLogoFailed] = useState(false);
@@ -41,24 +56,43 @@ export function RechargeStatusModal({
   const logoSrc = (companyLogoUrl || "/branding/logo.svg").trim();
   const showCompanyLogoImg = Boolean(logoSrc && !companyLogoFailed);
 
-  const statusUp = String(transaction.status || "FAILED").toUpperCase();
-  const revStatusUp = String(transaction.reversal_status || "").toUpperCase();
+  const isUtility = mode === "UTILITY" && Boolean(utilityTransaction);
+  const orderId = utilityTransaction?.order_id || transaction?.order_id || "";
+  const rawRevStatusUp = String(
+    utilityTransaction?.reversal_status || transaction?.reversal_status || ""
+  ).toUpperCase();
+  const rawStatusUp = isUtility
+    ? rawRevStatusUp === "REVERSED"
+      ? "REVERSED"
+      : String(utilityTransaction?.bbps_status || "FAILED").toUpperCase()
+    : String(transaction?.status || "FAILED").toUpperCase();
+  const statusUp = rawStatusUp;
+  const revStatusUp = rawRevStatusUp;
+
+  const reversalTxnId = utilityTransaction?.reversal_txn_id || transaction?.reversal_txn_id;
 
   // Only confirm reversal success when backend actually persisted wallet reversal confirmation
   const isReversalConfirmed = Boolean(
     statusUp === "REVERSED" &&
       revStatusUp === "REVERSED" &&
-      transaction.reversal_txn_id &&
-      (transaction.reversal_confirmed === undefined || transaction.reversal_confirmed === true)
+      reversalTxnId &&
+      (transaction?.reversal_confirmed === undefined || transaction.reversal_confirmed === true)
   );
 
   const reversedAmountValue = Number(
-    transaction.reversal_amount ?? transaction.total_debit_amount ?? transaction.recharge_amount ?? 0
+    utilityTransaction?.reversal_amount ??
+      utilityTransaction?.total_debit ??
+      utilityTransaction?.bill_amount ??
+      transaction?.reversal_amount ??
+      transaction?.total_debit_amount ??
+      transaction?.recharge_amount ??
+      0
   );
 
   const rawCustomerMessage = (
-    transaction.customer_message ||
-    transaction.status_message ||
+    utilityTransaction?.status_message ||
+    transaction?.customer_message ||
+    transaction?.status_message ||
     ""
   ).trim();
 
@@ -69,34 +103,49 @@ export function RechargeStatusModal({
     );
 
   const isSuccess = statusUp === "SUCCESS";
-  const isPending = statusUp === "PENDING";
+  const isPending = statusUp === "PENDING" || statusUp === "INITIATED";
 
-  const headingText = isSuccess
-    ? "Recharge Successful"
-    : isPending
-      ? "Transaction Pending"
-      : isReversalConfirmed
-        ? "Transaction Failed & Reversed"
-        : "Transaction Failed";
+  const headingText = isUtility
+    ? isSuccess
+      ? "Utility Payment Successful"
+      : isPending
+        ? "Pending Verification"
+        : isReversalConfirmed
+          ? "Payment Failed — Wallet Reversed"
+          : "Utility Payment Failed"
+    : isSuccess
+      ? "Recharge Successful"
+      : isPending
+        ? "Transaction Pending"
+        : isReversalConfirmed
+          ? "Transaction Failed & Reversed"
+          : "Transaction Failed";
 
   const calloutTitle = isSuccess
     ? "Payment Completed"
     : isPending
-      ? "Confirmation In Progress"
-      : transaction.customer_title && !containsInternalVendorText
+      ? "Operator Confirmation Awaited"
+      : transaction?.customer_title && !containsInternalVendorText
         ? transaction.customer_title
-        : "Service Temporary Down";
+        : isUtility
+          ? "Payment Declined"
+          : "Service Temporary Down";
 
   const primaryCalloutLine = (() => {
     if (isSuccess) {
-      return `${transaction.operator_name} • ${transaction.mobile_number || transaction.masked_mobile} • ${formatInr(
-        transaction.recharge_amount
+      if (isUtility && utilityTransaction) {
+        return `${utilityTransaction.biller_name} • ${utilityTransaction.masked_identifier} • ${formatInr(
+          utilityTransaction.total_debit
+        )}`;
+      }
+      return `${transaction?.operator_name || ""} • ${transaction?.mobile_number || transaction?.masked_mobile || ""} • ${formatInr(
+        transaction?.recharge_amount
       )}`;
     }
     if (isPending) {
       return !containsInternalVendorText && rawCustomerMessage
         ? rawCustomerMessage
-        : "Awaiting operator confirmation. Please use Status Check shortly.";
+        : "Awaiting operator confirmation. Please use Check Final Status shortly.";
     }
     if (containsInternalVendorText || !rawCustomerMessage) {
       return "Service Temporarily Unavailable.";
@@ -109,7 +158,9 @@ export function RechargeStatusModal({
 
   const secondaryCalloutLine = (() => {
     if (isReversalConfirmed) {
-      return `Your amount of ${formatInr(reversedAmountValue)} has been reversed to your wallet.`;
+      return `Your amount of ${formatInr(reversedAmountValue)} has been reversed to your wallet${
+        reversalTxnId ? ` (Ref: ${reversalTxnId})` : ""
+      }.`;
     }
     if (!isSuccess && !isPending) {
       if (revStatusUp === "REVERSAL_PENDING") {
@@ -122,7 +173,7 @@ export function RechargeStatusModal({
 
   // Play appropriate notification sound once per modal transaction outcome
   useEffect(() => {
-    const soundKey = `mr-status-modal-${transaction.order_id}-${statusUp}`;
+    const soundKey = `${isUtility ? "utl" : "mr"}-status-modal-${orderId}-${statusUp}`;
     if (playedSoundForRef.current === soundKey) return;
     playedSoundForRef.current = soundKey;
     if (isSuccess) {
@@ -132,7 +183,7 @@ export function RechargeStatusModal({
     } else {
       notificationSoundService.playError(soundKey);
     }
-  }, [transaction.order_id, statusUp, isSuccess, isPending]);
+  }, [orderId, statusUp, isSuccess, isPending, isUtility]);
 
   // Support Escape key dismissal
   useEffect(() => {
@@ -146,9 +197,9 @@ export function RechargeStatusModal({
   }, [onClose]);
 
   const handleCopyTid = async () => {
-    if (!transaction.order_id) return;
+    if (!orderId) return;
     try {
-      await navigator.clipboard.writeText(transaction.order_id);
+      await navigator.clipboard.writeText(orderId);
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch {
@@ -225,7 +276,7 @@ export function RechargeStatusModal({
                 id="recharge-status-modal-title"
                 className="text-[14px] sm:text-[15.5px] font-bold tracking-tight text-white truncate"
               >
-                Recharge Status
+                {isUtility ? "Utility Payment Status" : "Recharge Status"}
               </h3>
             </div>
           </div>
@@ -293,7 +344,7 @@ export function RechargeStatusModal({
                 className="text-xs sm:text-[13.5px] font-extrabold tracking-wide tabular-nums break-all"
                 style={{ color: "var(--company-primary, #A20A3A)" }}
               >
-                {transaction.order_id}
+                {orderId}
               </span>
               <button
                 type="button"
@@ -321,13 +372,15 @@ export function RechargeStatusModal({
             }}
           >
             <div
-              className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 mt-0.5"
+              className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 mt-0.5 overflow-hidden"
               style={{
-                backgroundColor: isSuccess
-                  ? "rgba(22, 163, 74, 0.10)"
-                  : isPending
-                    ? "rgba(217, 119, 6, 0.12)"
-                    : "rgba(162, 10, 58, 0.08)",
+                backgroundColor: billerLogo
+                  ? "#FFFFFF"
+                  : isSuccess
+                    ? "rgba(22, 163, 74, 0.10)"
+                    : isPending
+                      ? "rgba(217, 119, 6, 0.12)"
+                      : "rgba(162, 10, 58, 0.08)",
                 color: isSuccess
                   ? "#15803D"
                   : isPending
@@ -335,7 +388,9 @@ export function RechargeStatusModal({
                     : "var(--company-primary, #A20A3A)",
               }}
             >
-              {isSuccess ? (
+              {billerLogo ? (
+                billerLogo
+              ) : isSuccess ? (
                 <CheckCircle2 className="w-5 h-5" aria-hidden="true" />
               ) : isPending ? (
                 <Clock className="w-5 h-5" aria-hidden="true" />
@@ -355,6 +410,11 @@ export function RechargeStatusModal({
               <p className="text-xs sm:text-[13px] font-medium text-slate-700 leading-relaxed">
                 {primaryCalloutLine}
               </p>
+              {isUtility && utilityTransaction && (utilityTransaction.bbps_operator_id || utilityTransaction.bbps_txn_id) && (
+                <p className="text-[11px] font-mono text-slate-500">
+                  Operator Ref: <strong className="text-slate-800">{utilityTransaction.bbps_operator_id || utilityTransaction.bbps_txn_id}</strong>
+                </p>
+              )}
               {secondaryCalloutLine && (
                 <p
                   data-testid="recharge-status-reversal-note"
@@ -366,20 +426,59 @@ export function RechargeStatusModal({
             </div>
           </div>
 
-          {/* Primary Gradient Close CTA */}
-          <button
-            type="button"
-            onClick={onClose}
-            data-testid="recharge-status-close-btn"
-            className="w-full h-11 sm:h-12 rounded-full text-sm sm:text-[15px] font-bold text-white shadow-md hover:opacity-95 active:scale-[0.99] transition-all cursor-pointer"
-            style={{
-              background:
-                "linear-gradient(120deg, var(--company-primary, #A20A3A) 0%, #D94E28 52%, var(--company-secondary, #FF9933) 100%)",
-              boxShadow: "0 10px 24px -6px rgba(162, 10, 58, 0.42)",
-            }}
-          >
-            Close
-          </button>
+          {/* Action Buttons */}
+          <div className="w-full flex flex-col sm:flex-row gap-2.5">
+            {isPending && onCheckStatus && (
+              <button
+                type="button"
+                disabled={checkingStatus}
+                onClick={onCheckStatus}
+                className="w-full sm:w-auto sm:flex-1 h-11 sm:h-12 shrink-0 rounded-full text-sm font-bold bg-[#FF9933] hover:bg-[#EA8A24] text-[#1E1B1C] shadow-sm inline-flex items-center justify-center gap-2 transition-all disabled:opacity-60 cursor-pointer"
+              >
+                <RefreshCw className={`w-4 h-4 ${checkingStatus ? "animate-spin" : ""}`} />
+                <span>{checkingStatus ? "Checking Status..." : "Check Final Status"}</span>
+              </button>
+            )}
+
+            {!isPending && onViewReceipt && (
+              <button
+                type="button"
+                onClick={onViewReceipt}
+                className="w-full sm:w-auto sm:flex-1 h-11 sm:h-12 shrink-0 rounded-full text-sm font-bold text-white shadow-md hover:opacity-95 active:scale-[0.99] inline-flex items-center justify-center gap-2 transition-all cursor-pointer"
+                style={{
+                  background:
+                    "linear-gradient(120deg, var(--company-primary, #A20A3A) 0%, #D94E28 52%, var(--company-secondary, #FF9933) 100%)",
+                  boxShadow: "0 10px 24px -6px rgba(162, 10, 58, 0.42)",
+                }}
+              >
+                <Printer className="w-4 h-4" />
+                <span>View Receipt</span>
+              </button>
+            )}
+
+            {/* Primary / Secondary Close CTA */}
+            <button
+              type="button"
+              onClick={onClose}
+              data-testid="recharge-status-close-btn"
+              className={`${
+                (isPending && onCheckStatus) || (!isPending && onViewReceipt)
+                  ? "w-full sm:w-36 h-11 sm:h-12 shrink-0 rounded-full text-sm font-bold bg-white border border-slate-300 text-slate-800 hover:bg-slate-50 transition-all cursor-pointer"
+                  : "w-full h-11 sm:h-12 shrink-0 rounded-full text-sm sm:text-[15px] font-bold text-white shadow-md hover:opacity-95 active:scale-[0.99] transition-all cursor-pointer"
+              }`}
+              style={
+                (isPending && onCheckStatus) || (!isPending && onViewReceipt)
+                  ? undefined
+                  : {
+                      background:
+                        "linear-gradient(120deg, var(--company-primary, #A20A3A) 0%, #D94E28 52%, var(--company-secondary, #FF9933) 100%)",
+                      boxShadow: "0 10px 24px -6px rgba(162, 10, 58, 0.42)",
+                    }
+              }
+            >
+              Close
+            </button>
+          </div>
         </div>
       </div>
     </div>

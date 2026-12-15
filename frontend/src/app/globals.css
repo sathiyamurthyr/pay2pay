@@ -997,3 +997,29 @@ html {
 .recharge-confirm-modal *::after {
   box-sizing: border-box;
 }
+
+@media print {
+  body.receipt-print-active > *:not([data-testid="mobile-recharge-receipt-backdrop"]) {
+    display: none !important;
+  }
+  [data-testid="mobile-recharge-receipt-backdrop"] {
+    position: static !important;
+    inset: auto !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    overflow: visible !important;
+  }
+  [data-testid="mobile-recharge-receipt-dialog"] {
+    width: 100% !important;
+    max-width: 100% !important;
+    max-height: none !important;
+    box-shadow: none !important;
+    overflow: visible !important;
+  }
+  [data-testid="mobile-recharge-receipt-scroll"] {
+    overflow: visible !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+}

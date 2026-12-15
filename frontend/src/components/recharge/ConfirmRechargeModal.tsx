@@ -10,6 +10,7 @@ import {
   Loader2,
   Lock,
   Phone,
+  Receipt,
   ShieldCheck,
   Smartphone,
   Wallet,
@@ -22,13 +23,36 @@ const formatInr = (val?: number | null) =>
     maximumFractionDigits: 2,
   })}`;
 
+export interface UtilityConfirmDetails {
+  categoryName: string;
+  customerReference: string;
+  customerName?: string | null;
+  billReference: string;
+  billDate?: string | null;
+  dueDate?: string | null;
+  convenienceFee: number;
+  gstAmount: number;
+  lateCharges?: number;
+  isVariableAmount?: boolean;
+  minAmount?: number;
+  maxAmount?: number;
+  editableAmount?: string;
+  onEditableAmountChange?: (val: string) => void;
+  billExpired?: boolean;
+}
+
 export interface ConfirmRechargeModalProps {
-  serviceMode: "PREPAID" | "POSTPAID";
+  serviceMode: "PREPAID" | "POSTPAID" | "UTILITY";
   mobileNumber: string;
   operatorCode: string;
   providerOpCode?: string | null;
   operatorName: string;
   operatorLogoUrl?: string | null;
+  customOperatorLogo?: React.ReactNode;
+  modalTitle?: string;
+  processingText?: string | null;
+  utilityDetails?: UtilityConfirmDetails;
+  onClearError?: () => void;
   principalAmount: number;
   serviceFeeAndGst?: number;
   commissionAmount?: number;
@@ -59,6 +83,11 @@ export function ConfirmRechargeModal({
   providerOpCode,
   operatorName,
   operatorLogoUrl,
+  customOperatorLogo,
+  modalTitle,
+  processingText,
+  utilityDetails,
+  onClearError,
   principalAmount,
   serviceFeeAndGst = 0,
   commissionAmount = 0,
@@ -78,6 +107,14 @@ export function ConfirmRechargeModal({
   onAutoSubmit,
 }: ConfirmRechargeModalProps) {
   const effectiveLength: 4 | 6 = pinLength === 6 ? 6 : 4;
+  const isUtility = serviceMode === "UTILITY" && Boolean(utilityDetails);
+  const insufficientUtilityBalance = Boolean(
+    isUtility && typeof walletBalance === "number" && walletBalance < walletDebitTotal
+  );
+  const isUtilityBlocked = Boolean(
+    isUtility && (utilityDetails?.billExpired || insufficientUtilityBalance)
+  );
+  const pinDisabled = submitting || mpinLocked || isUtilityBlocked;
   const [digits, setDigits] = useState<string[]>(() => Array(effectiveLength).fill(""));
   const [companyLogoFailed, setCompanyLogoFailed] = useState(false);
   const digitsRef = useRef<string[]>(Array(effectiveLength).fill(""));
@@ -92,11 +129,13 @@ export function ConfirmRechargeModal({
   const resolvedTotalDr = round2(totalDebitEntries ?? computedTotalDr);
   const resolvedTotalCr = round2(totalCreditEntries ?? commissionAmount);
   const resolvedNetDebit = round2(walletDebitTotal);
+  const estimatedAfterDebit =
+    typeof walletBalance === "number" ? Math.max(0, round2(walletBalance - resolvedNetDebit)) : null;
 
   // Focus first PIN box on open and clear digits cleanly on unmount
   useEffect(() => {
     const raf = window.requestAnimationFrame(() => {
-      if (!mpinLocked) {
+      if (!mpinLocked && !isUtilityBlocked) {
         inputRefs.current[0]?.focus();
       }
     });
@@ -105,7 +144,7 @@ export function ConfirmRechargeModal({
       digitsRef.current = Array(effectiveLength).fill("");
       localSubmitGuardRef.current = false;
     };
-  }, [effectiveLength, mpinLocked]);
+  }, [effectiveLength, isUtilityBlocked, mpinLocked]);
 
   // Allow Escape to close ONLY when authorization is not actively in flight
   useEffect(() => {
@@ -133,7 +172,7 @@ export function ConfirmRechargeModal({
   const triggerAutoSubmit = useCallback(
     async (completePin: string) => {
       // Strict synchronous lock prevents double API calls across rapid events/rerenders/paste
-      if (localSubmitGuardRef.current || submitting || mpinLocked) {
+      if (localSubmitGuardRef.current || submitting || mpinLocked || isUtilityBlocked) {
         return;
       }
       if (!/^\d+$/.test(completePin) || completePin.length !== effectiveLength) {
@@ -145,12 +184,13 @@ export function ConfirmRechargeModal({
         resetDigitsForRetry();
       }
     },
-    [effectiveLength, mpinLocked, onAutoSubmit, resetDigitsForRetry, submitting]
+    [effectiveLength, isUtilityBlocked, mpinLocked, onAutoSubmit, resetDigitsForRetry, submitting]
   );
 
   const applyDigitsFromIndex = (startIndex: number, numericChars: string) => {
-    if (localSubmitGuardRef.current || submitting || mpinLocked) return;
+    if (localSubmitGuardRef.current || pinDisabled) return;
     if (!numericChars) return;
+    onClearError?.();
 
     const next = [...digitsRef.current];
     const chars = numericChars.split("");
@@ -185,9 +225,10 @@ export function ConfirmRechargeModal({
   };
 
   const handleBoxChange = (idx: number, rawValue: string) => {
-    if (localSubmitGuardRef.current || submitting || mpinLocked) return;
+    if (localSubmitGuardRef.current || pinDisabled) return;
     const clean = rawValue.replace(/\D/g, "");
     if (!clean) {
+      onClearError?.();
       const next = [...digitsRef.current];
       next[idx] = "";
       digitsRef.current = next;
@@ -206,7 +247,7 @@ export function ConfirmRechargeModal({
   };
 
   const handleBoxKeyDown = (idx: number, e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (localSubmitGuardRef.current || submitting || mpinLocked) {
+    if (localSubmitGuardRef.current || pinDisabled) {
       e.preventDefault();
       return;
     }
@@ -238,7 +279,7 @@ export function ConfirmRechargeModal({
 
   const handlePaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
     e.preventDefault();
-    if (localSubmitGuardRef.current || submitting || mpinLocked) return;
+    if (localSubmitGuardRef.current || pinDisabled) return;
     const pasted = e.clipboardData.getData("text").replace(/\D/g, "").slice(0, effectiveLength);
     if (!pasted) return;
     applyDigitsFromIndex(0, pasted);
@@ -304,15 +345,22 @@ export function ConfirmRechargeModal({
 
             <div className="flex items-center gap-2 min-w-0">
               <span className="w-7 h-7 rounded-lg bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
-                <Smartphone className="w-4 h-4 text-white" aria-hidden="true" />
+                {isUtility ? (
+                  <Receipt className="w-4 h-4 text-white" aria-hidden="true" />
+                ) : (
+                  <Smartphone className="w-4 h-4 text-white" aria-hidden="true" />
+                )}
               </span>
               <h3
                 id="confirm-recharge-modal-title"
                 className="text-[13.5px] sm:text-[15px] font-bold tracking-tight text-white truncate"
               >
-                {serviceMode === "PREPAID"
-                  ? "Confirm Mobile Recharge"
-                  : "Confirm Postpaid Bill Payment"}
+                {modalTitle ||
+                  (serviceMode === "UTILITY"
+                    ? "Confirm Utility Payment"
+                    : serviceMode === "PREPAID"
+                      ? "Confirm Mobile Recharge"
+                      : "Confirm Postpaid Bill Payment")}
               </h3>
             </div>
           </div>
@@ -329,8 +377,137 @@ export function ConfirmRechargeModal({
         </div>
 
         {/* Modal Body */}
-        <div className="relative p-3.5 sm:p-5 space-y-3.5 sm:space-y-4">
-          {/* 2. Frosted Transaction Summary Panel */}
+        <div className="relative p-3.5 sm:p-5 space-y-3 sm:space-y-3.5 max-h-[calc(100dvh-92px)] overflow-y-auto">
+          {isUtility && utilityDetails ? (
+            <div
+              className="rounded-2xl bg-white/80 backdrop-blur-md border border-white/90 px-3.5 sm:px-4 py-1 divide-y divide-slate-200/65"
+              style={{
+                boxShadow:
+                  "0 6px 22px rgba(162, 10, 58, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.9)",
+              }}
+            >
+              <div className="py-2 flex items-center justify-between gap-3 text-xs sm:text-[13px] min-w-0">
+                <span className="text-slate-600 font-medium shrink-0">Service / Biller</span>
+                <span className="inline-flex items-center justify-end gap-2 font-semibold text-slate-900 min-w-0">
+                  {customOperatorLogo || (
+                    <OperatorLogo
+                      operatorCode={operatorCode}
+                      providerOpCode={providerOpCode}
+                      operatorName={operatorName}
+                      logoUrl={operatorLogoUrl}
+                      size="sm"
+                    />
+                  )}
+                  <span className="text-right leading-tight">
+                    <span className="block break-words">{operatorName}</span>
+                    <span className="block text-[10px] font-medium text-slate-500">
+                      {utilityDetails.categoryName}
+                    </span>
+                  </span>
+                </span>
+              </div>
+
+              <div className="py-1.5 flex items-center justify-between gap-3 text-xs min-w-0">
+                <span className="text-slate-600 font-medium shrink-0">Customer Reference</span>
+                <span className="font-bold font-mono text-slate-900 tabular-nums text-right truncate">
+                  {utilityDetails.customerReference}
+                </span>
+              </div>
+
+              {utilityDetails.customerName && (
+                <div className="py-1.5 flex items-center justify-between gap-3 text-xs min-w-0">
+                  <span className="text-slate-600 font-medium shrink-0">Customer Name</span>
+                  <span className="font-bold text-slate-900 text-right truncate">
+                    {utilityDetails.customerName}
+                  </span>
+                </div>
+              )}
+
+              <div className="py-1.5 flex items-center justify-between gap-3 text-xs min-w-0">
+                <span className="text-slate-600 font-medium shrink-0">Bill Reference</span>
+                <span className="font-semibold font-mono text-slate-900 text-right truncate">
+                  {utilityDetails.billReference}
+                </span>
+              </div>
+
+              {(utilityDetails.billDate || utilityDetails.dueDate) && (
+                <div className="py-1.5 flex items-center justify-between gap-3 text-[11px] min-w-0">
+                  <span className="text-slate-500 font-medium">
+                    Bill Date: <strong className="text-slate-800">{utilityDetails.billDate || "—"}</strong>
+                  </span>
+                  <span className="text-slate-500 font-medium text-right">
+                    Due Date: <strong className="text-slate-800">{utilityDetails.dueDate || "—"}</strong>
+                  </span>
+                </div>
+              )}
+
+              <div className="py-1.5 flex items-center justify-between gap-3 text-xs min-w-0">
+                <span className="text-slate-600 font-medium">Bill Amount</span>
+                <span className="font-bold text-slate-900 tabular-nums">{formatInr(principalAmount)}</span>
+              </div>
+
+              {Number(utilityDetails.lateCharges || 0) > 0 && (
+                <div className="py-1.5 flex items-center justify-between gap-3 text-xs min-w-0">
+                  <span className="text-slate-600 font-medium">Late Charges</span>
+                  <span className="font-semibold text-rose-700 tabular-nums">
+                    {formatInr(utilityDetails.lateCharges)}
+                  </span>
+                </div>
+              )}
+
+              <div className="py-1.5 flex items-center justify-between gap-3 text-xs min-w-0">
+                <span className="text-slate-600 font-medium">Convenience Fee &amp; GST</span>
+                <span className="font-semibold text-slate-900 tabular-nums">
+                  {formatInr(utilityDetails.convenienceFee)} + {formatInr(utilityDetails.gstAmount)}
+                </span>
+              </div>
+
+              {utilityDetails.isVariableAmount && utilityDetails.onEditableAmountChange && (
+                <div className="py-2 space-y-1">
+                  <label
+                    htmlFor="confirm-variable-amount"
+                    className="block text-[11px] font-bold text-slate-700"
+                  >
+                    Payable Amount (₹{utilityDetails.minAmount ?? 0} – ₹{utilityDetails.maxAmount ?? 0})
+                  </label>
+                  <input
+                    id="confirm-variable-amount"
+                    type="number"
+                    step="0.01"
+                    disabled={submitting}
+                    value={utilityDetails.editableAmount || ""}
+                    onChange={(e) => utilityDetails.onEditableAmountChange?.(e.target.value)}
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-sm font-bold text-slate-900 tabular-nums focus:outline-none focus:border-[#A20A3A]"
+                  />
+                </div>
+              )}
+
+              <div className="py-2 flex items-center justify-between gap-3 text-xs sm:text-[13px] min-w-0">
+                <span className="flex items-center gap-2 text-slate-800 font-bold shrink-0">
+                  <Wallet
+                    className="w-4 h-4 shrink-0"
+                    style={{ color: "var(--company-primary, #A20A3A)" }}
+                    aria-hidden="true"
+                  />
+                  <span className="flex flex-col leading-tight">
+                    <span>Total Wallet Debit</span>
+                    <span className="text-[10px] font-medium text-slate-500">
+                      {typeof walletBalance === "number" ? `Avail: ${formatInr(walletBalance)}` : ""}
+                      {estimatedAfterDebit !== null ? ` · Est. After: ${formatInr(estimatedAfterDebit)}` : ""}
+                    </span>
+                  </span>
+                </span>
+                <span
+                  className="text-base font-extrabold tabular-nums shrink-0"
+                  style={{ color: "var(--company-primary, #A20A3A)" }}
+                  data-testid="confirm-net-wallet-debit"
+                >
+                  {formatInr(resolvedNetDebit)}
+                </span>
+              </div>
+            </div>
+          ) : (
+          /* 2. Frosted Transaction Summary Panel */
           <div
             className="rounded-2xl bg-white/75 backdrop-blur-md border border-white/90 px-3.5 sm:px-4 py-0.5 divide-y divide-slate-200/65"
             style={{
@@ -482,6 +659,7 @@ export function ConfirmRechargeModal({
               </span>
             </div>
           </div>
+          )}
 
           {/* 3. Operator MPIN Primary Authorization Control */}
           <div className="space-y-2.5 sm:space-y-3">
@@ -530,7 +708,7 @@ export function ConfirmRechargeModal({
                     autoComplete={idx === 0 ? "one-time-code" : "off"}
                     maxLength={effectiveLength}
                     value={digit}
-                    disabled={submitting || mpinLocked}
+                    disabled={pinDisabled}
                     aria-label={`Operator MPIN digit ${idx + 1} of ${effectiveLength}`}
                     placeholder="•"
                     data-testid={`mpin-digit-${idx}`}
@@ -584,7 +762,7 @@ export function ConfirmRechargeModal({
                   }}
                 >
                   <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
-                  <span>Authorizing transaction...</span>
+                  <span>{processingText || "Authorizing transaction..."}</span>
                 </div>
               </div>
             ) : (

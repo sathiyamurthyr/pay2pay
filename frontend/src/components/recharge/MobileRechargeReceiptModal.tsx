@@ -13,6 +13,7 @@ import {
   Globe,
   Mail,
   Phone,
+  Printer,
   QrCode,
   RefreshCw,
   Share2,
@@ -20,16 +21,29 @@ import {
   X,
 } from "lucide-react";
 import { OperatorLogo } from "@/components/recharge/OperatorLogo";
+import { UtilityBillerLogo } from "@/components/retailer/UtilityBillerLogo";
 import { useCompanyBranding } from "@/hooks/useCompanyBranding";
+import { generateUtilityReceiptPdfBlob } from "@/utils/utilityReceiptPdf";
 import {
   extractApiError,
   mobileRechargeApi,
   type MobileRechargeReceiptPayload,
   type MobileRechargeTransaction,
 } from "@/services/mobile-recharge-api";
+import {
+  utilityBbpsApi,
+  type UtilityTransactionRecord,
+} from "@/services/utility-bbps-api";
+
+const fmtInr = (val?: number | null) =>
+  `₹${Number(val || 0).toLocaleString("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
 
 export interface MobileRechargeReceiptCardProps {
   transaction?: MobileRechargeTransaction | null;
+  utilityTransaction?: UtilityTransactionRecord | null;
   receiptPayload?: MobileRechargeReceiptPayload | null;
   loading?: boolean;
   onSyncPending?: (orderId: string) => void;
@@ -68,6 +82,7 @@ function extractFilenameFromHeader(header: string, fallback: string): string {
 
 export function MobileRechargeReceiptCard({
   transaction,
+  utilityTransaction,
   receiptPayload,
   loading = false,
   onSyncPending,
@@ -88,48 +103,80 @@ export function MobileRechargeReceiptCard({
     }, 3500);
   }, []);
 
+  const isUtility = Boolean(utilityTransaction);
   const t = receiptPayload?.transaction;
-  const orderId = t?.order_id || transaction?.order_id || "";
-  const tid =
-    t?.tid ||
-    transaction?.wallet_debit_txn_id ||
-    transaction?.vendor_txn_id ||
-    transaction?.order_id ||
-    "";
-  const statusUp = String(t?.status || transaction?.status || "PENDING").toUpperCase();
+  const orderId = utilityTransaction?.order_id || t?.order_id || transaction?.order_id || "";
+  const tid = isUtility
+    ? utilityTransaction?.wallet_debit_txn_id ||
+      utilityTransaction?.bbps_txn_id ||
+      utilityTransaction?.order_id ||
+      ""
+    : t?.tid ||
+      transaction?.wallet_debit_txn_id ||
+      transaction?.vendor_txn_id ||
+      transaction?.order_id ||
+      "";
+  const statusUp = isUtility
+    ? String(
+        utilityTransaction?.reversal_status === "REVERSED"
+          ? "REVERSED"
+          : utilityTransaction?.bbps_status || "PENDING"
+      ).toUpperCase()
+    : String(t?.status || transaction?.status || "PENDING").toUpperCase();
   const isSuccess = statusUp === "SUCCESS";
   const isPending = statusUp === "PENDING" || statusUp === "INITIATED" || statusUp === "PROCESSING";
   const isReversed = statusUp === "REVERSED" || statusUp === "REFUNDED";
 
   const serviceMode = String(t?.service_mode || transaction?.service_mode || "PREPAID").toUpperCase();
-  const serviceLabel =
-    t?.service_type_label || (serviceMode === "POSTPAID" ? "Postpaid Payment" : "Prepaid Recharge");
+  const serviceLabel = isUtility
+    ? utilityTransaction?.category_name || utilityTransaction?.service_name || "Utility Bill"
+    : t?.service_type_label || (serviceMode === "POSTPAID" ? "Postpaid Payment" : "Prepaid Recharge");
   const operatorCode = t?.operator_code || transaction?.operator_code || "";
-  const operatorName = t?.operator_name || transaction?.operator_name || "Telecom Operator";
+  const operatorName = isUtility
+    ? utilityTransaction?.biller_name || "Utility Biller"
+    : t?.operator_name || transaction?.operator_name || "Telecom Operator";
   const operatorLogoUrl = t?.logo_url ?? transaction?.logo_url;
   const circleName = t?.circle_name || transaction?.circle_name || "—";
-  const operatorRef = t?.operator_ref || transaction?.operator_ref || "—";
-  const amountVal = Number(t?.recharge_amount ?? transaction?.recharge_amount ?? 0);
-  const rawMobile =
-    t?.mobile_number ||
-    transaction?.mobile_number ||
-    transaction?.masked_mobile ||
-    "--";
+  const operatorRef = isUtility
+    ? utilityTransaction?.bbps_operator_id || utilityTransaction?.bbps_txn_id || "—"
+    : t?.operator_ref || transaction?.operator_ref || "—";
+  const amountVal = isUtility
+    ? Number(utilityTransaction?.total_debit ?? utilityTransaction?.bill_amount ?? 0)
+    : Number(t?.recharge_amount ?? transaction?.recharge_amount ?? 0);
+  const rawMobile = isUtility
+    ? utilityTransaction?.masked_identifier || "--"
+    : t?.mobile_number ||
+      transaction?.mobile_number ||
+      transaction?.masked_mobile ||
+      "--";
 
-  const ist = formatIstParts(t?.completed_at || t?.created_at || transaction?.completed_at || transaction?.created_at);
+  const ist = formatIstParts(
+    isUtility
+      ? utilityTransaction?.updated_at || utilityTransaction?.created_at
+      : t?.completed_at || t?.created_at || transaction?.completed_at || transaction?.created_at
+  );
   const txDate = t?.transaction_date || ist.date;
   const txTime = t?.transaction_time || ist.time;
   const txDateTime = t?.date_time || ist.dateTime;
 
   const retailerName =
-    t?.retailer_name || transaction?.retailer_name || "Retailer Partner";
-  const retailerId =
-    t?.retailer_id ||
-    transaction?.retailer_code ||
-    (transaction?.user_ref_id ? `RT-${transaction.user_ref_id}` : "--");
+    (isUtility ? utilityTransaction?.retailer_name : undefined) ||
+    t?.retailer_name ||
+    transaction?.retailer_name ||
+    "Retailer Partner";
+  const retailerId = isUtility
+    ? utilityTransaction?.retailer_code ||
+      (utilityTransaction?.user_ref_id ? `RT-${utilityTransaction.user_ref_id}` : "--")
+    : t?.retailer_id ||
+      transaction?.retailer_code ||
+      (transaction?.user_ref_id ? `RT-${transaction.user_ref_id}` : "--");
 
   const brandInfo = receiptPayload?.brand;
-  const brandDisplayName = brandInfo?.display_name || branding?.display_name || "Near4You";
+  const brandDisplayName =
+    (isUtility ? utilityTransaction?.company_name : undefined) ||
+    brandInfo?.display_name ||
+    branding?.display_name ||
+    "Near4You";
   const brandLogoUrl =
     brandInfo?.logo_url ||
     branding?.logo_url ||
@@ -146,7 +193,9 @@ export function MobileRechargeReceiptCard({
   const qrDataUri = receiptPayload?.verification?.qr_data_uri || "";
   const pdfFilename =
     receiptPayload?.pdf_filename ||
-    `${brandDisplayName.replace(/[^A-Za-z0-9]/g, "") || "Near4You"}_Recharge_Receipt_${(tid || orderId).replace(/[^A-Za-z0-9_-]/g, "")}.pdf`;
+    `${brandDisplayName.replace(/[^A-Za-z0-9]/g, "") || "Near4You"}_${
+      isUtility ? "Utility" : "Recharge"
+    }_Receipt_${(tid || orderId).replace(/[^A-Za-z0-9_-]/g, "")}.pdf`;
 
   const handleCopy = async (val: string, fieldKey: string, label: string) => {
     if (!val || val === "—" || val === "--") return;
@@ -164,6 +213,32 @@ export function MobileRechargeReceiptCard({
     if (!orderId) return;
     setDownloadingPdf(true);
     try {
+      if (isUtility && utilityTransaction) {
+        if (isPending) {
+          showNotice("err", "Verify pending transaction status before downloading final receipt.");
+          return;
+        }
+        const { blob, filename } = await generateUtilityReceiptPdfBlob({
+          transaction: utilityTransaction,
+          brandName: brandDisplayName,
+          primaryColor,
+          secondaryColor,
+          supportPhone,
+          supportEmail,
+          website,
+        });
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.URL.revokeObjectURL(url);
+        showNotice("ok", "PDF receipt downloaded.");
+        return;
+      }
+
       const { blob, contentDisposition } = await mobileRechargeApi.downloadReceiptPdf(orderId);
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -181,29 +256,55 @@ export function MobileRechargeReceiptCard({
     }
   };
 
+  const handlePrintReceipt = () => {
+    if (typeof window === "undefined") return;
+    document.body.classList.add("receipt-print-active");
+    window.print();
+    window.setTimeout(() => {
+      document.body.classList.remove("receipt-print-active");
+    }, 500);
+  };
+
   const handleShareReceipt = async () => {
     if (!orderId) return;
     setSharingReceipt(true);
     try {
-      const shareText = [
-        `${brandDisplayName} Mobile Recharge Receipt`,
-        `Status: ${statusUp}`,
-        `Operator: ${operatorName} (${serviceLabel})`,
-        `Mobile: ${rawMobile}`,
-        `Amount: ₹${amountVal.toFixed(2)}`,
-        `TID: ${tid}`,
-        `Order ID: ${orderId}`,
-      ].join(" | ");
+      const shareText = isUtility
+        ? [
+            `${brandDisplayName} Utility Payment Receipt`,
+            `Status: ${statusUp}`,
+            `Biller: ${operatorName} (${serviceLabel})`,
+            `Customer Ref: ${rawMobile}`,
+            `Total Debit: ₹${amountVal.toFixed(2)}`,
+            `Order ID: ${orderId}`,
+          ].join(" | ")
+        : [
+            `${brandDisplayName} Mobile Recharge Receipt`,
+            `Status: ${statusUp}`,
+            `Operator: ${operatorName} (${serviceLabel})`,
+            `Mobile: ${rawMobile}`,
+            `Amount: ₹${amountVal.toFixed(2)}`,
+            `TID: ${tid}`,
+            `Order ID: ${orderId}`,
+          ].join(" | ");
 
       if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
         // Prefer native PDF file share when supported by the browser/device
-        if (!isPublicVerification && typeof navigator.canShare === "function") {
+        if (!isPublicVerification && !(isUtility && isPending) && typeof navigator.canShare === "function") {
           try {
-            const { blob } = await mobileRechargeApi.downloadReceiptPdf(orderId);
+            const { blob } =
+              isUtility && utilityTransaction
+                ? await generateUtilityReceiptPdfBlob({
+                    transaction: utilityTransaction,
+                    brandName: brandDisplayName,
+                    primaryColor,
+                    secondaryColor,
+                  })
+                : await mobileRechargeApi.downloadReceiptPdf(orderId);
             const pdfFile = new File([blob], pdfFilename, { type: "application/pdf" });
             if (navigator.canShare({ files: [pdfFile] })) {
               await navigator.share({
-                title: "Mobile Recharge Receipt",
+                title: isUtility ? "Utility Payment Receipt" : "Mobile Recharge Receipt",
                 text: shareText,
                 files: [pdfFile],
               });
@@ -217,7 +318,7 @@ export function MobileRechargeReceiptCard({
 
         try {
           await navigator.share({
-            title: "Mobile Recharge Receipt",
+            title: isUtility ? "Utility Payment Receipt" : "Mobile Recharge Receipt",
             text: shareText,
             ...(verifyUrl ? { url: verifyUrl } : {}),
           });
@@ -242,7 +343,7 @@ export function MobileRechargeReceiptCard({
     }
   };
 
-  if (!transaction && !t) return null;
+  if (!transaction && !t && !utilityTransaction) return null;
 
   return (
     <div
@@ -310,7 +411,11 @@ export function MobileRechargeReceiptCard({
 
         <div className="mt-1.5 flex items-center justify-center gap-2 flex-wrap">
           <h2 className="text-xs sm:text-sm font-extrabold tracking-[0.12em] uppercase text-slate-900">
-            MOBILE RECHARGE RECEIPT
+            {isUtility
+              ? isPending
+                ? "UTILITY PAYMENT ADVICE"
+                : "UTILITY BILL PAYMENT RECEIPT"
+              : "MOBILE RECHARGE RECEIPT"}
           </h2>
           {(t?.is_mock ?? transaction?.is_mock) && (
             <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
@@ -357,20 +462,33 @@ export function MobileRechargeReceiptCard({
             </div>
             <div className="min-w-0">
               <h3 className="text-sm sm:text-[15px] font-extrabold leading-tight">
-                {isSuccess
-                  ? "Recharge Successful"
-                  : isPending
-                    ? "Recharge Pending"
-                    : isReversed
-                      ? "Transaction Failed & Reversed"
-                      : "Recharge Failed"}
+                {isUtility
+                  ? isSuccess
+                    ? "Utility Payment Successful"
+                    : isPending
+                      ? "Utility Payment Pending"
+                      : isReversed
+                        ? "Payment Failed & Reversed"
+                        : "Utility Payment Failed"
+                  : isSuccess
+                    ? "Recharge Successful"
+                    : isPending
+                      ? "Recharge Pending"
+                      : isReversed
+                        ? "Transaction Failed & Reversed"
+                        : "Recharge Failed"}
               </h3>
               <p className="text-[11px] sm:text-xs opacity-90 leading-snug">
-                {isSuccess
-                  ? "Your mobile recharge has been completed successfully."
-                  : t?.status_message ||
-                    transaction?.customer_message ||
-                    "Please check transaction status for latest operator confirmation."}
+                {isUtility
+                  ? isSuccess
+                    ? "Your utility bill payment has been completed and settled."
+                    : utilityTransaction?.status_message ||
+                      "Please verify transaction status before treating as settled."
+                  : isSuccess
+                    ? "Your mobile recharge has been completed successfully."
+                    : t?.status_message ||
+                      transaction?.customer_message ||
+                      "Please check transaction status for latest operator confirmation."}
               </p>
             </div>
           </div>
@@ -395,15 +513,23 @@ export function MobileRechargeReceiptCard({
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2.5 sm:gap-3 items-center">
             <div className="min-w-0">
               <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 leading-none">
-                Operator
+                {isUtility ? "Biller" : "Operator"}
               </p>
               <div className="mt-1 flex items-center gap-2 min-w-0">
-                <OperatorLogo
-                  operatorCode={operatorCode}
-                  operatorName={operatorName}
-                  logoUrl={operatorLogoUrl}
-                  size="xs"
-                />
+                {isUtility && utilityTransaction ? (
+                  <UtilityBillerLogo
+                    billerId={utilityTransaction.biller_id}
+                    billerName={utilityTransaction.biller_name}
+                    size="xs"
+                  />
+                ) : (
+                  <OperatorLogo
+                    operatorCode={operatorCode}
+                    operatorName={operatorName}
+                    logoUrl={operatorLogoUrl}
+                    size="xs"
+                  />
+                )}
                 <div className="min-w-0">
                   <p className="text-xs font-bold text-slate-900 truncate leading-tight">
                     {operatorName}
@@ -415,7 +541,7 @@ export function MobileRechargeReceiptCard({
 
             <div className="min-w-0">
               <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 leading-none">
-                Mobile Number
+                {isUtility ? "Customer Reference" : "Mobile Number"}
               </p>
               <p
                 data-testid="receipt-unmasked-mobile"
@@ -423,11 +549,16 @@ export function MobileRechargeReceiptCard({
               >
                 {rawMobile}
               </p>
+              {isUtility && utilityTransaction?.customer_name && (
+                <p className="text-[10px] font-semibold text-slate-600 truncate leading-tight">
+                  {utilityTransaction.customer_name}
+                </p>
+              )}
             </div>
 
             <div className="min-w-0">
               <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 leading-none">
-                Recharge Amount
+                {isUtility ? "Total Wallet Debit" : "Recharge Amount"}
               </p>
               <p
                 className="mt-0.5 text-base sm:text-lg font-black tabular-nums leading-tight"
@@ -524,37 +655,99 @@ export function MobileRechargeReceiptCard({
               </div>
 
               <div className="py-1 border-b border-slate-100 flex items-center justify-between gap-2 min-w-0">
-                <span className="text-slate-500 shrink-0">Service Type</span>
+                <span className="text-slate-500 shrink-0">{isUtility ? "Service Category" : "Service Type"}</span>
                 <span className="font-bold text-slate-900 text-right truncate">{serviceLabel}</span>
               </div>
 
               <div className="py-1 border-b border-slate-100 flex items-center justify-between gap-2 min-w-0">
-                <span className="text-slate-500 shrink-0">Operator</span>
+                <span className="text-slate-500 shrink-0">{isUtility ? "Biller Name" : "Operator"}</span>
                 <span className="inline-flex items-center gap-1.5 font-bold text-slate-900 min-w-0">
-                  <OperatorLogo
-                    operatorCode={operatorCode}
-                    operatorName={operatorName}
-                    logoUrl={operatorLogoUrl}
-                    size="xs"
-                  />
+                  {isUtility && utilityTransaction ? (
+                    <UtilityBillerLogo
+                      billerId={utilityTransaction.biller_id}
+                      billerName={utilityTransaction.biller_name}
+                      size="xs"
+                    />
+                  ) : (
+                    <OperatorLogo
+                      operatorCode={operatorCode}
+                      operatorName={operatorName}
+                      logoUrl={operatorLogoUrl}
+                      size="xs"
+                    />
+                  )}
                   <span className="truncate">{operatorName}</span>
                 </span>
               </div>
 
               <div className="py-1 border-b border-slate-100 flex items-center justify-between gap-2 min-w-0">
-                <span className="text-slate-500 shrink-0">Mobile Number</span>
+                <span className="text-slate-500 shrink-0">
+                  {isUtility ? "Customer Reference" : "Mobile Number"}
+                </span>
                 <span className="font-bold font-mono text-slate-900 break-all text-right">
                   {rawMobile}
                 </span>
               </div>
 
-              <div className="py-1 border-b border-slate-100 flex items-center justify-between gap-2 min-w-0">
-                <span className="text-slate-500 shrink-0">Circle</span>
-                <span className="font-semibold text-slate-900 text-right truncate">{circleName}</span>
-              </div>
+              {isUtility && utilityTransaction ? (
+                <>
+                  <div className="py-1 border-b border-slate-100 flex items-center justify-between gap-2 min-w-0">
+                    <span className="text-slate-500 shrink-0">Customer Name</span>
+                    <span className="font-semibold text-slate-900 text-right truncate">
+                      {utilityTransaction.customer_name || "—"}
+                    </span>
+                  </div>
+                  <div className="py-1 border-b border-slate-100 flex items-center justify-between gap-2 min-w-0">
+                    <span className="text-slate-500 shrink-0">Bill Reference</span>
+                    <span className="font-semibold font-mono text-slate-900 text-right break-all">
+                      {utilityTransaction.bill_number || "—"}
+                    </span>
+                  </div>
+                  <div className="py-1 border-b border-slate-100 flex items-center justify-between gap-2 min-w-0">
+                    <span className="text-slate-500 shrink-0">Bill Date</span>
+                    <span className="font-semibold text-slate-900 text-right">
+                      {utilityTransaction.bill_date || "—"}
+                    </span>
+                  </div>
+                  <div className="py-1 border-b border-slate-100 flex items-center justify-between gap-2 min-w-0">
+                    <span className="text-slate-500 shrink-0">Bill Amount</span>
+                    <span className="font-bold text-slate-900 tabular-nums text-right">
+                      {fmtInr(utilityTransaction.bill_amount)}
+                    </span>
+                  </div>
+                  <div className="py-1 border-b border-slate-100 flex items-center justify-between gap-2 min-w-0">
+                    <span className="text-slate-500 shrink-0">Convenience Fee &amp; GST</span>
+                    <span className="font-semibold text-slate-900 tabular-nums text-right">
+                      {fmtInr(utilityTransaction.service_charge)} + {fmtInr(utilityTransaction.gst_amount)}
+                    </span>
+                  </div>
+                  {(typeof utilityTransaction.wallet_balance_before === "number" ||
+                    typeof (utilityTransaction.wallet_balance_after ?? utilityTransaction.balance_after_debit) === "number") && (
+                    <div className="py-1 border-b border-slate-100 flex items-center justify-between gap-2 min-w-0">
+                      <span className="text-slate-500 shrink-0">Wallet Balance (Pre → Post)</span>
+                      <span className="font-semibold text-slate-900 tabular-nums text-right">
+                        {typeof utilityTransaction.wallet_balance_before === "number"
+                          ? fmtInr(utilityTransaction.wallet_balance_before)
+                          : "—"}{" "}
+                        →{" "}
+                        {typeof (utilityTransaction.wallet_balance_after ?? utilityTransaction.balance_after_debit) === "number"
+                          ? fmtInr(utilityTransaction.wallet_balance_after ?? utilityTransaction.balance_after_debit)
+                          : "—"}
+                      </span>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="py-1 border-b border-slate-100 flex items-center justify-between gap-2 min-w-0">
+                  <span className="text-slate-500 shrink-0">Circle</span>
+                  <span className="font-semibold text-slate-900 text-right truncate">{circleName}</span>
+                </div>
+              )}
 
               <div className="py-1 border-b border-slate-100 flex items-center justify-between gap-2 min-w-0">
-                <span className="text-slate-500 shrink-0">Operator Reference</span>
+                <span className="text-slate-500 shrink-0">
+                  {isUtility ? "Provider Reference" : "Operator Reference"}
+                </span>
                 <div className="flex items-center gap-1 min-w-0">
                   <span className="font-semibold font-mono text-slate-900 break-all text-right">
                     {operatorRef}
@@ -623,23 +816,30 @@ export function MobileRechargeReceiptCard({
                   className="w-24 h-24 sm:w-28 sm:h-28 object-contain"
                 />
               </div>
-            ) : loading ? (
+            ) : !isUtility && loading ? (
               <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-xl bg-slate-200 animate-pulse" />
             ) : (
               <div className="w-full p-2.5 rounded-xl bg-white border border-dashed border-slate-300 text-[11px] text-slate-500">
                 Verification Reference:
                 <p className="font-mono font-bold text-slate-800 mt-1 break-all">{orderId}</p>
+                {isUtility && operatorRef !== "—" && (
+                  <p className="text-[10px] text-slate-500 mt-1">
+                    Provider Ref: <strong className="font-mono text-slate-700">{operatorRef}</strong>
+                  </p>
+                )}
               </div>
             )}
 
-            <p className="text-[11px] font-bold text-slate-800 mt-1.5 leading-tight">Scan QR to verify</p>
+            <p className="text-[11px] font-bold text-slate-800 mt-1.5 leading-tight">
+              {qrDataUri ? "Scan QR to verify" : isUtility ? "BBPS Receipt Reference" : "Scan QR to verify"}
+            </p>
             <p className="text-[10px] text-slate-500 mt-0.5 break-all font-mono leading-tight">{orderId}</p>
           </div>
         </div>
 
-        {/* 8 & 9. Share Receipt & Download PDF Actions */}
+        {/* 8 & 9. Share, Print & Download PDF Actions */}
         {!isPublicVerification && (
-          <div className="pt-0.5 flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-2.5">
+          <div className="no-print pt-0.5 flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-2.5">
             {isPending && onSyncPending && (
               <button
                 type="button"
@@ -664,19 +864,33 @@ export function MobileRechargeReceiptCard({
               <span>{sharingReceipt ? "Sharing..." : "Share Receipt"}</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => void handleDownloadPdf()}
-              disabled={downloadingPdf}
-              data-testid="receipt-download-pdf-btn"
-              className="inline-flex items-center justify-center gap-2 px-5 py-2 rounded-full text-xs sm:text-[13px] font-bold text-white shadow-md hover:opacity-95 transition-all disabled:opacity-60 cursor-pointer"
-              style={{
-                background: `linear-gradient(120deg, ${primaryColor} 0%, #EA580C 60%, ${secondaryColor} 100%)`,
-              }}
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>{downloadingPdf ? "Generating PDF..." : "Download PDF"}</span>
-            </button>
+            {!(isUtility && isPending) && (
+              <button
+                type="button"
+                onClick={handlePrintReceipt}
+                data-testid="receipt-print-btn"
+                className="inline-flex items-center justify-center gap-2 px-5 py-2 rounded-full text-xs sm:text-[13px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 transition-all cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Print Receipt</span>
+              </button>
+            )}
+
+            {!(isUtility && isPending) && (
+              <button
+                type="button"
+                onClick={() => void handleDownloadPdf()}
+                disabled={downloadingPdf}
+                data-testid="receipt-download-pdf-btn"
+                className="inline-flex items-center justify-center gap-2 px-5 py-2 rounded-full text-xs sm:text-[13px] font-bold text-white shadow-md hover:opacity-95 transition-all disabled:opacity-60 cursor-pointer"
+                style={{
+                  background: `linear-gradient(120deg, ${primaryColor} 0%, #EA580C 60%, ${secondaryColor} 100%)`,
+                }}
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{downloadingPdf ? "Generating PDF..." : "Download PDF"}</span>
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -726,7 +940,8 @@ export function MobileRechargeReceiptCard({
 
 export interface MobileRechargeReceiptModalProps {
   open: boolean;
-  transaction: MobileRechargeTransaction | null;
+  transaction?: MobileRechargeTransaction | null;
+  utilityTransaction?: UtilityTransactionRecord | null;
   onClose: () => void;
   onSyncPending?: (orderId: string) => void;
   syncingPending?: boolean;
@@ -734,20 +949,48 @@ export interface MobileRechargeReceiptModalProps {
 
 export function MobileRechargeReceiptModal({
   open,
-  transaction,
+  transaction = null,
+  utilityTransaction = null,
   onClose,
   onSyncPending,
   syncingPending = false,
 }: MobileRechargeReceiptModalProps) {
   const [payload, setPayload] = useState<MobileRechargeReceiptPayload | null>(null);
+  const [liveUtilityTxn, setLiveUtilityTxn] = useState<UtilityTransactionRecord | null>(null);
   const [loading, setLoading] = useState(false);
 
-  const orderId = transaction?.order_id || "";
+  const isUtility = Boolean(utilityTransaction);
+  const orderId = utilityTransaction?.order_id || transaction?.order_id || "";
 
   useEffect(() => {
     if (!open || !orderId) {
       return;
     }
+    if (isUtility) {
+      let active = true;
+      const timer = setTimeout(() => {
+        setLoading(true);
+        utilityBbpsApi
+          .getTransactionDetail(orderId)
+          .then((res) => {
+            if (active && res?.transaction) {
+              setLiveUtilityTxn(res.transaction);
+            }
+          })
+          .catch(() => {
+            // Graceful fallback to passed saved utilityTransaction snapshot
+          })
+          .finally(() => {
+            if (active) setLoading(false);
+          });
+      }, 0);
+      return () => {
+        active = false;
+        clearTimeout(timer);
+        setLiveUtilityTxn(null);
+      };
+    }
+
     const controller = new AbortController();
     const timer = setTimeout(() => {
       setLoading(true);
@@ -773,7 +1016,7 @@ export function MobileRechargeReceiptModal({
       controller.abort();
       setPayload(null);
     };
-  }, [open, orderId]);
+  }, [open, orderId, isUtility]);
 
   useEffect(() => {
     if (!open) return;
@@ -785,7 +1028,7 @@ export function MobileRechargeReceiptModal({
   }, [open, onClose]);
 
   useEffect(() => {
-    if (!open || !transaction) return;
+    if (!open || (!transaction && !utilityTransaction)) return;
     const prevBodyOverflow = document.body.style.overflow;
     const prevHtmlOverflow = document.documentElement.style.overflow;
     document.body.style.overflow = "hidden";
@@ -794,9 +1037,9 @@ export function MobileRechargeReceiptModal({
       document.body.style.overflow = prevBodyOverflow;
       document.documentElement.style.overflow = prevHtmlOverflow;
     };
-  }, [open, transaction]);
+  }, [open, transaction, utilityTransaction]);
 
-  if (!open || !transaction || typeof document === "undefined") return null;
+  if (!open || (!transaction && !utilityTransaction) || typeof document === "undefined") return null;
 
   return createPortal(
     <div
@@ -804,7 +1047,7 @@ export function MobileRechargeReceiptModal({
       className="fixed inset-0 z-[1350] flex items-center justify-center p-3 sm:p-4 box-border bg-slate-950/55 backdrop-blur-sm overflow-hidden"
       role="dialog"
       aria-modal="true"
-      aria-label="Mobile Recharge Receipt"
+      aria-label={isUtility ? "Utility Bill Payment Receipt" : "Mobile Recharge Receipt"}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -821,7 +1064,7 @@ export function MobileRechargeReceiptModal({
           type="button"
           onClick={onClose}
           aria-label="Close receipt modal"
-          className="absolute right-2.5 top-2.5 z-30 w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-white/95 hover:bg-white border border-slate-200 text-slate-700 shadow-md flex items-center justify-center cursor-pointer"
+          className="no-print absolute right-2.5 top-2.5 z-30 w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-white/95 hover:bg-white border border-slate-200 text-slate-700 shadow-md flex items-center justify-center cursor-pointer"
         >
           <X className="w-4 h-4" />
         </button>
@@ -832,6 +1075,7 @@ export function MobileRechargeReceiptModal({
         >
           <MobileRechargeReceiptCard
             transaction={transaction}
+            utilityTransaction={liveUtilityTxn || utilityTransaction}
             receiptPayload={payload}
             loading={loading}
             onSyncPending={onSyncPending}
