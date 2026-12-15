@@ -111,6 +111,7 @@ export interface UpdateRetailerCardPayload {
 export interface CardPaymentItemInput {
   card_ref_id: number;
   bill_amount?: number;
+  mock_scenario?: string;
 }
 
 export interface CardPaymentBreakdownItem {
@@ -147,10 +148,117 @@ export interface CardPaymentQuoteResponse {
   };
 }
 
+export interface CardBatchSummary {
+  total_selected_cards: number;
+  success_count: number;
+  failed_count: number;
+  reversed_count: number;
+  pending_count: number;
+  total_attempted_amount: number;
+  batch_status: string;
+}
+
+export interface CardPaymentTransactionReceipt {
+  card_ref_id: number;
+  card_name: string;
+  masked_card_no: string;
+  bank_name: string;
+  bank_short_code?: string | null;
+  card_type: string;
+  bill_amount: number;
+  service_charge: number;
+  gst_amount: number;
+  other_charges: number;
+  total_payable: number;
+  order_id: string;
+  tid: string;
+  receipt_ref: string;
+  provider_ref?: string | null;
+  status: string;
+  status_message?: string | null;
+  wallet_debit_status: string;
+  reversal_status: string;
+  reversal_txn_id?: string | null;
+  payment_mode: string;
+  is_mock: boolean;
+  execution_mode: string;
+  mock_scenario?: string | null;
+  confirmed_at: string;
+  retailer_name?: string | null;
+  retailer_code?: string | null;
+  batch_order_id?: string | null;
+  item_index?: number;
+}
+
+export interface CreditCardReceiptPayload {
+  receipt_title: string;
+  transaction: {
+    tid: string;
+    order_id: string;
+    receipt_ref: string;
+    card_ref_id?: number | null;
+    card_name: string;
+    masked_card_no: string;
+    bank_name: string;
+    bank_short_code?: string | null;
+    card_type: string;
+    bill_amount: number;
+    service_charge: number;
+    gst_amount: number;
+    other_charges: number;
+    total_payable: number;
+    provider_ref?: string | null;
+    payment_mode: string;
+    status: string;
+    failure_stage: string;
+    status_headline: string;
+    status_message: string;
+    wallet_debit_status: string;
+    reversal_status: string;
+    reversal_txn_id?: string | null;
+    is_mock?: boolean;
+    execution_mode: string;
+    mock_scenario?: string | null;
+    retailer_name: string;
+    retailer_id: string;
+    transaction_date: string;
+    transaction_time: string;
+    date_time: string;
+    confirmed_at?: string | null;
+  };
+  brand: {
+    company_code: string;
+    display_name: string;
+    logo_url?: string | null;
+    tagline?: string | null;
+    primary_colour: string;
+    secondary_colour: string;
+    support_phone?: string | null;
+    support_email?: string | null;
+    website?: string | null;
+  };
+  verification: {
+    verify_token: string;
+    verify_url: string;
+    qr_data_uri: string;
+  };
+  pdf_filename: string;
+}
+
 export interface CardPaymentConfirmResponse {
   status: string;
+  batch_status?: string;
+  order_id?: string;
+  batch_order_id?: string;
+  tid?: string;
+  is_mock?: boolean;
+  execution_mode?: string;
   provider_configured: boolean;
   message: string;
+  test_wallet_balance_before?: number;
+  test_wallet_balance_after?: number;
+  batch_summary?: CardBatchSummary;
+  receipts?: CardPaymentTransactionReceipt[];
   quote: CardPaymentQuoteResponse;
 }
 
@@ -262,13 +370,38 @@ export const retailerCardsApi = {
   confirmPayments: async (
     items: CardPaymentItemInput[],
     confirmed: boolean,
-    mode: "SINGLE" | "BULK"
+    mode: "SINGLE" | "BULK",
+    opts?: { mock_scenario?: string; idempotency_key?: string }
   ): Promise<CardPaymentConfirmResponse> => {
     const res = await apiClient.post("/retailer/cards/payment/confirm", {
       items,
       confirmed,
       mode,
+      ...(opts?.mock_scenario ? { mock_scenario: opts.mock_scenario } : {}),
+      ...(opts?.idempotency_key ? { idempotency_key: opts.idempotency_key } : {}),
     });
     return res.data;
+  },
+
+  getReceiptData: async (
+    orderId: string,
+    signal?: AbortSignal
+  ): Promise<CreditCardReceiptPayload> => {
+    const res = await apiClient.get(
+      `/retailer/cards/receipts/${encodeURIComponent(orderId)}`,
+      { signal }
+    );
+    return res.data;
+  },
+
+  downloadReceiptPdf: async (orderId: string): Promise<{ blob: Blob; contentDisposition: string }> => {
+    const res = await apiClient.get(
+      `/retailer/cards/receipts/${encodeURIComponent(orderId)}/pdf`,
+      { responseType: "blob" }
+    );
+    return {
+      blob: res.data as Blob,
+      contentDisposition: String(res.headers?.["content-disposition"] || ""),
+    };
   },
 };

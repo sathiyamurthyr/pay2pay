@@ -108,6 +108,548 @@ def round_curr(val: Any) -> float:
         return 0.0
 
 
+async def _table_exists(db: AsyncSession, table_name: str) -> bool:
+    """Safely inspect if a table exists in PostgreSQL or SQLite without aborting the active transaction."""
+    try:
+        real_db = getattr(db, "real", db)
+        bind = real_db.get_bind()
+        dialect_name = getattr(getattr(bind, "dialect", None), "name", "")
+        if dialect_name == "sqlite":
+            res = await real_db.execute(
+                text("SELECT 1 FROM sqlite_master WHERE type='table' AND name = :tbl LIMIT 1"),
+                {"tbl": table_name},
+            )
+            return res.fetchone() is not None
+        res = await real_db.execute(
+            text("SELECT to_regclass(:reg) IS NOT NULL"),
+            {"reg": f"public.{table_name}"},
+        )
+        return bool(res.scalar())
+    except Exception:
+        return False
+
+
+def _dialect_name(db: AsyncSession) -> str:
+    try:
+        real_db = getattr(db, "real", db)
+        bind = real_db.get_bind()
+        return str(getattr(getattr(bind, "dialect", None), "name", "") or "").lower()
+    except Exception:
+        return ""
+
+
+def _bind_dt(dt: Optional[datetime], dialect_name: str) -> Optional[datetime]:
+    if dt is None:
+        return None
+    if dialect_name == "sqlite" and dt.tzinfo is not None:
+        return dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
+
+
+async def _lookup_retailer_scope(db: AsyncSession, r_clean: str) -> Optional[Tuple[Any, Any, Any]]:
+    if not r_clean or not await _table_exists(db, "retailer"):
+        return None
+    try:
+        r_clean_nodash = r_clean.replace("-", "")
+        res = await db.execute(text("""
+            SELECT retailer_ref_id, company_ref_id, tenant_ref_id
+            FROM retailer
+            WHERE CAST(public_id AS TEXT) = :r_clean
+               OR CAST(public_id AS TEXT) = :r_nodash
+               OR retailer_code = :r_clean
+               OR CAST(retailer_ref_id AS TEXT) = :r_clean
+            LIMIT 1
+        """), {"r_clean": r_clean, "r_nodash": r_clean_nodash})
+        row = res.fetchone()
+        return (row[0], row[1], row[2]) if row else None
+    except Exception as e:
+        logger.warning(f"Error looking up retailer scope '{r_clean}': {e}")
+        return None
+
+
+async def _build_unified_payout_source(db: AsyncSession) -> str:
+    """
+    Build a dialect-portable SQL CTE (`unified_payouts`) across:
+      1. payout_transaction (live bulk/API payout transactions)
+      2. payout_workflow_transactions (workflow payouts not yet mirrored in payout_transaction)
+      3. enterprise_payout_transactions (enterprise payouts not yet mirrored in payout_transaction)
+      4. mobile_recharge_mock_wallet_ledger (isolated Test Mode payouts aggregated per order_id/txn_id)
+    """
+    dialect_name = _dialect_name(db)
+    is_sqlite = dialect_name == "sqlite"
+
+    def _uuid_eq(lhs: str, rhs: str) -> str:
+        if is_sqlite:
+            return f"LOWER(REPLACE(CAST({lhs} AS TEXT), '-', '')) = LOWER(REPLACE(CAST({rhs} AS TEXT), '-', ''))"
+        return f"{lhs} = {rhs}"
+
+    has_pt = await _table_exists(db, "payout_transaction")
+    has_pr = await _table_exists(db, "payout_request")
+    has_pwt = await _table_exists(db, "payout_workflow_transactions")
+    has_ept = await _table_exists(db, "enterprise_payout_transactions")
+    has_ml = await _table_exists(db, "mobile_recharge_mock_wallet_ledger")
+
+    has_bm = await _table_exists(db, "beneficiary_master")
+    has_b = await _table_exists(db, "beneficiary")
+    has_bba = await _table_exists(db, "beneficiary_bank_account")
+    has_bb = await _table_exists(db, "beneficiary_bank")
+    has_cu = await _table_exists(db, "customer")
+    has_ret = await _table_exists(db, "retailer")
+    has_comp = await _table_exists(db, "company")
+    has_txns = await _table_exists(db, "transactions")
+
+    branches: List[str] = []
+
+    if has_pt:
+        pt_joins: List[str] = []
+        if has_pr:
+            pt_joins.append(f"LEFT JOIN payout_request pr_pt ON {_uuid_eq('pr_pt.public_id', 'pt.payout_id')}")
+        if has_ret:
+            pt_joins.append(
+                f"LEFT JOIN retailer r_pt ON ((r_pt.retailer_ref_id = pt.user_ref_id AND pt.user_type_ref_id = 2) OR r_pt.retailer_ref_id = pt.retailer_ref_id OR {_uuid_eq('r_pt.public_id', 'pt.retailer_id')})"
+            )
+        if has_bm:
+            pt_joins.append(
+                f"LEFT JOIN beneficiary_master bm_pt ON ({_uuid_eq('bm_pt.public_id', 'pt.beneficiary_id')} OR (pt.beneficiary_id IS NULL AND bm_pt.beneficiary_master_ref_id = pt.beneficiary_master_ref_id))"
+            )
+        if has_b:
+            pt_joins.append(f"LEFT JOIN beneficiary b_pt ON {_uuid_eq('b_pt.public_id', 'pt.beneficiary_id')}")
+        if has_cu:
+            pt_joins.append(f"LEFT JOIN customer cu_pt ON {_uuid_eq('cu_pt.public_id', 'pt.customer_id')}")
+        if has_comp:
+            pt_joins.append("LEFT JOIN company c_pt ON c_pt.company_ref_id = COALESCE(pt.company_ref_id, " + ("r_pt.company_ref_id" if has_ret else "NULL") + ")")
+
+        if has_pr:
+            pt_amt = "COALESCE(pr_pt.amount, 0.0)"
+            pt_chg = "COALESCE(pr_pt.charges, 0.0)"
+            pt_gst = "COALESCE(pr_pt.gst, 0.0)"
+            pt_deb = "COALESCE(pr_pt.net_amount, COALESCE(pr_pt.amount, 0.0) + COALESCE(pr_pt.charges, 0.0) + COALESCE(pr_pt.gst, 0.0))"
+        elif has_txns:
+            pt_amt = "(SELECT COALESCE(SUM(t.amount), 0.0) FROM transactions t WHERE t.txn_id = pt.transaction_number AND UPPER(COALESCE(t.narration, '')) IN ('PAYOUT AMOUNT', 'PAYOUT PRINCIPAL AMOUNT'))"
+            pt_chg = "(SELECT COALESCE(SUM(t.amount), 0.0) FROM transactions t WHERE t.txn_id = pt.transaction_number AND UPPER(COALESCE(t.narration, '')) IN ('PAYOUT CHARGE', 'PAYOUT SERVICE CHARGES'))"
+            pt_gst = "(SELECT COALESCE(SUM(t.amount), 0.0) FROM transactions t WHERE t.txn_id = pt.transaction_number AND UPPER(COALESCE(t.narration, '')) IN ('GST', 'GST ON PAYOUT SERVICE CHARGES'))"
+            pt_deb = f"({pt_amt} + {pt_chg} + {pt_gst})"
+        else:
+            pt_amt = "0.0"
+            pt_chg = "0.0"
+            pt_gst = "0.0"
+            pt_deb = "0.0"
+
+        pt_bene_parts = []
+        pt_acc_parts = []
+        pt_bank_parts = []
+        pt_ifsc_parts = []
+        if has_bm:
+            pt_bene_parts.append("NULLIF(bm_pt.account_holder_name, '')")
+            pt_acc_parts.extend(["NULLIF(bm_pt.account_number, '')", "NULLIF(bm_pt.account_number_masked, '')"])
+            pt_bank_parts.append("NULLIF(bm_pt.bank_name, '')")
+            pt_ifsc_parts.append("NULLIF(bm_pt.ifsc_code, '')")
+        if has_bba:
+            pt_bene_parts.append("(SELECT MAX(bba_s.account_holder_name) FROM beneficiary_bank_account bba_s WHERE bba_s.beneficiary_id = pt.beneficiary_id)")
+            pt_acc_parts.append("(SELECT MAX(bba_s.account_number) FROM beneficiary_bank_account bba_s WHERE bba_s.beneficiary_id = pt.beneficiary_id)")
+            pt_bank_parts.append("(SELECT MAX(bba_s.bank_name) FROM beneficiary_bank_account bba_s WHERE bba_s.beneficiary_id = pt.beneficiary_id)")
+            pt_ifsc_parts.append("(SELECT MAX(bba_s.ifsc_code) FROM beneficiary_bank_account bba_s WHERE bba_s.beneficiary_id = pt.beneficiary_id)")
+        if has_b:
+            pt_bene_parts.append("NULLIF(b_pt.full_name, '')")
+
+        pt_bene = f"COALESCE({', '.join(pt_bene_parts)}, 'Beneficiary')" if pt_bene_parts else "'Beneficiary'"
+        pt_acc = f"COALESCE({', '.join(pt_acc_parts)}, '--')" if pt_acc_parts else "'--'"
+        pt_bank = f"COALESCE({', '.join(pt_bank_parts)}, '--')" if pt_bank_parts else "'--'"
+        pt_ifsc = f"COALESCE({', '.join(pt_ifsc_parts)}, '--')" if pt_ifsc_parts else "'--'"
+        pt_cust = "COALESCE(NULLIF(cu_pt.full_name, ''), NULLIF(cu_pt.mobile_number, ''), 'Customer')" if has_cu else "'Customer'"
+        pt_ret = "COALESCE(NULLIF(r_pt.store_name, ''), NULLIF(r_pt.owner_name, ''), NULLIF(r_pt.legal_name, ''), 'Retailer')" if has_ret else "'Retailer'"
+        pt_comp = "COALESCE(NULLIF(c_pt.display_name, ''), NULLIF(c_pt.company_name, ''), NULLIF(c_pt.legal_name, ''), 'Portal')" if has_comp else "'Portal'"
+        pt_tenant = "COALESCE(pt.tenant_ref_id, " + ("r_pt.tenant_ref_id, " if has_ret else "") + "1)"
+        pt_cmp_ref = "COALESCE(pt.company_ref_id" + (", r_pt.company_ref_id" if has_ret else "") + ")"
+        pt_ret_ref = "COALESCE(pt.retailer_ref_id" + (", r_pt.retailer_ref_id" if has_ret else "") + ", pt.user_ref_id)"
+        pt_rm_ref = "r_pt.regional_manager_ref_id" if has_ret else "NULL"
+
+        branches.append(f"""
+        SELECT
+            CAST(pt.transaction_number AS TEXT) AS txn_id,
+            CAST(COALESCE(NULLIF(pt.gateway_reference, ''), NULLIF(pt.bank_reference, ''), pt.transaction_number, '--') AS TEXT) AS ref_id,
+            COALESCE(pt.processed_time, pt.created_date) AS date_time,
+            CAST({pt_comp} AS TEXT) AS company,
+            CAST({pt_ret} AS TEXT) AS retailer,
+            CAST({pt_cust} AS TEXT) AS customer,
+            CAST({pt_bene} AS TEXT) AS beneficiary,
+            CAST({pt_acc} AS TEXT) AS account,
+            CAST({pt_bank} AS TEXT) AS bank,
+            CAST({pt_ifsc} AS TEXT) AS ifsc,
+            CAST({pt_amt} AS NUMERIC) AS amount,
+            CAST({pt_chg} AS NUMERIC) AS charge,
+            CAST({pt_gst} AS NUMERIC) AS gst,
+            CAST({pt_deb} AS NUMERIC) AS debit,
+            CAST(COALESCE(NULLIF(pt.mode, ''), 'IMPS') AS TEXT) AS mode,
+            CAST(COALESCE(NULLIF(pt.utr_number, ''), NULLIF(pt.rrn, ''), '--') AS TEXT) AS utr,
+            CAST(UPPER(COALESCE(NULLIF(pt.status, ''), 'SUCCESS')) AS TEXT) AS status,
+            CAST(COALESCE(NULLIF(pt.vendor_name, ''), 'BulkPe') AS TEXT) AS vendor,
+            CAST(COALESCE(pt.api_response_code, '') AS TEXT) AS api_status,
+            CAST(COALESCE(pt.api_response, pt.vendor_response, pt.response, '') AS TEXT) AS api_response,
+            CAST(COALESCE(pt.error_message, pt.refund_status, '') AS TEXT) AS comments,
+            CAST('MAIN_WALLET' AS TEXT) AS wallet,
+            CAST(0 AS BIGINT) AS is_mock,
+            CAST({pt_tenant} AS BIGINT) AS tenant_ref_id,
+            CAST({pt_cmp_ref} AS BIGINT) AS company_ref_id,
+            CAST({pt_ret_ref} AS BIGINT) AS retailer_ref_id,
+            CAST({pt_rm_ref} AS BIGINT) AS regional_manager_ref_id,
+            CAST(COALESCE(pt.user_type_ref_id, 2) AS BIGINT) AS user_type_ref_id,
+            CAST(UPPER(COALESCE(NULLIF(pt.user_type, ''), 'RETAILER')) AS TEXT) AS user_type,
+            CAST(COALESCE(pt.payout_transaction_ref_id, 0) AS BIGINT) AS sort_seq
+        FROM payout_transaction pt
+        {' '.join(pt_joins)}
+        WHERE (pt.is_deleted IS NULL OR pt.is_deleted = FALSE)
+          AND (pt.is_active IS NULL OR pt.is_active = TRUE)
+        """)
+
+    if has_pwt:
+        pwt_joins: List[str] = []
+        if has_ret:
+            pwt_joins.append(
+                f"LEFT JOIN retailer r_pwt ON (r_pwt.retailer_ref_id = pwt.retailer_ref_id OR {_uuid_eq('r_pwt.public_id', 'pwt.retailer_id')})"
+            )
+        if has_bm:
+            pwt_joins.append(
+                f"LEFT JOIN beneficiary_master bm_pwt ON ({_uuid_eq('bm_pwt.public_id', 'pwt.beneficiary_id')} OR bm_pwt.beneficiary_master_ref_id = pwt.beneficiary_master_ref_id)"
+            )
+        if has_bb:
+            pwt_joins.append(f"LEFT JOIN beneficiary_bank bb_pwt ON {_uuid_eq('bb_pwt.beneficiary_id', 'pwt.beneficiary_id')}")
+        if has_cu:
+            pwt_joins.append(f"LEFT JOIN customer cu_pwt ON {_uuid_eq('cu_pwt.public_id', 'pwt.customer_id')}")
+        if has_comp:
+            pwt_joins.append(f"LEFT JOIN company c_pwt ON (c_pwt.company_ref_id = COALESCE(pwt.company_ref_id, " + ("r_pwt.company_ref_id" if has_ret else "NULL") + f") OR {_uuid_eq('c_pwt.public_id', 'pwt.company_id')})")
+
+        pwt_bene_parts = []
+        pwt_acc_parts = []
+        pwt_bank_parts = []
+        pwt_ifsc_parts = []
+        if has_bm:
+            pwt_bene_parts.append("NULLIF(bm_pwt.account_holder_name, '')")
+            pwt_acc_parts.extend(["NULLIF(bm_pwt.account_number, '')", "NULLIF(bm_pwt.account_number_masked, '')"])
+            pwt_bank_parts.append("NULLIF(bm_pwt.bank_name, '')")
+            pwt_ifsc_parts.append("NULLIF(bm_pwt.ifsc_code, '')")
+        if has_bb:
+            pwt_bene_parts.append("NULLIF(bb_pwt.account_holder, '')")
+            pwt_acc_parts.append("NULLIF(bb_pwt.account_number, '')")
+            pwt_bank_parts.append("NULLIF(bb_pwt.bank_name, '')")
+            pwt_ifsc_parts.append("NULLIF(bb_pwt.ifsc_code, '')")
+
+        pwt_bene = f"COALESCE({', '.join(pwt_bene_parts)}, 'Beneficiary')" if pwt_bene_parts else "'Beneficiary'"
+        pwt_acc = f"COALESCE({', '.join(pwt_acc_parts)}, '--')" if pwt_acc_parts else "'--'"
+        pwt_bank = f"COALESCE({', '.join(pwt_bank_parts)}, '--')" if pwt_bank_parts else "'--'"
+        pwt_ifsc = f"COALESCE({', '.join(pwt_ifsc_parts)}, '--')" if pwt_ifsc_parts else "'--'"
+        pwt_cust = "COALESCE(NULLIF(cu_pwt.full_name, ''), NULLIF(cu_pwt.mobile_number, ''), 'Customer')" if has_cu else "'Customer'"
+        pwt_ret = "COALESCE(NULLIF(r_pwt.store_name, ''), NULLIF(r_pwt.owner_name, ''), NULLIF(r_pwt.legal_name, ''), 'Retailer')" if has_ret else "'Retailer'"
+        pwt_comp = "COALESCE(NULLIF(c_pwt.display_name, ''), NULLIF(c_pwt.company_name, ''), NULLIF(c_pwt.legal_name, ''), 'Portal')" if has_comp else "'Portal'"
+        pwt_tenant = "COALESCE(pwt.tenant_ref_id, " + ("r_pwt.tenant_ref_id, " if has_ret else "") + "1)"
+        pwt_cmp_ref = "COALESCE(pwt.company_ref_id" + (", r_pwt.company_ref_id" if has_ret else "") + ")"
+        pwt_ret_ref = "COALESCE(pwt.retailer_ref_id" + (", r_pwt.retailer_ref_id" if has_ret else "") + ")"
+        pwt_rm_ref = "r_pwt.regional_manager_ref_id" if has_ret else "NULL"
+        pwt_dedup = " AND NOT EXISTS (SELECT 1 FROM payout_transaction pt_d WHERE pt_d.transaction_number = pwt.transaction_number)" if has_pt else ""
+
+        branches.append(f"""
+        SELECT
+            CAST(pwt.transaction_number AS TEXT) AS txn_id,
+            CAST(COALESCE(NULLIF(pwt.reference_number, ''), pwt.transaction_number, '--') AS TEXT) AS ref_id,
+            COALESCE(pwt.completed_at, pwt.initiated_at, pwt.created_date) AS date_time,
+            CAST({pwt_comp} AS TEXT) AS company,
+            CAST({pwt_ret} AS TEXT) AS retailer,
+            CAST({pwt_cust} AS TEXT) AS customer,
+            CAST({pwt_bene} AS TEXT) AS beneficiary,
+            CAST({pwt_acc} AS TEXT) AS account,
+            CAST({pwt_bank} AS TEXT) AS bank,
+            CAST({pwt_ifsc} AS TEXT) AS ifsc,
+            CAST(COALESCE(pwt.amount, 0.0) AS NUMERIC) AS amount,
+            CAST(COALESCE(pwt.charges, 0.0) AS NUMERIC) AS charge,
+            CAST(CASE WHEN COALESCE(pwt.net_debit, 0.0) > (COALESCE(pwt.amount, 0.0) + COALESCE(pwt.charges, 0.0)) THEN (COALESCE(pwt.net_debit, 0.0) - COALESCE(pwt.amount, 0.0) - COALESCE(pwt.charges, 0.0)) ELSE 0.0 END AS NUMERIC) AS gst,
+            CAST(COALESCE(pwt.net_debit, COALESCE(pwt.amount, 0.0) + COALESCE(pwt.charges, 0.0)) AS NUMERIC) AS debit,
+            CAST(COALESCE(NULLIF(pwt.mode, ''), 'IMPS') AS TEXT) AS mode,
+            CAST(COALESCE(NULLIF(pwt.utr_number, ''), '--') AS TEXT) AS utr,
+            CAST(UPPER(COALESCE(NULLIF(pwt.status, ''), 'PENDING')) AS TEXT) AS status,
+            CAST('WORKFLOW_PAYOUT' AS TEXT) AS vendor,
+            CAST('' AS TEXT) AS api_status,
+            CAST('' AS TEXT) AS api_response,
+            CAST(COALESCE(pwt.failure_reason, '') AS TEXT) AS comments,
+            CAST('MAIN_WALLET' AS TEXT) AS wallet,
+            CAST(0 AS BIGINT) AS is_mock,
+            CAST({pwt_tenant} AS BIGINT) AS tenant_ref_id,
+            CAST({pwt_cmp_ref} AS BIGINT) AS company_ref_id,
+            CAST({pwt_ret_ref} AS BIGINT) AS retailer_ref_id,
+            CAST({pwt_rm_ref} AS BIGINT) AS regional_manager_ref_id,
+            CAST(2 AS BIGINT) AS user_type_ref_id,
+            CAST('RETAILER' AS TEXT) AS user_type,
+            CAST(COALESCE(pwt.payout_workflow_transactions_ref_id, 0) AS BIGINT) AS sort_seq
+        FROM payout_workflow_transactions pwt
+        {' '.join(pwt_joins)}
+        WHERE (pwt.is_deleted IS NULL OR pwt.is_deleted = FALSE)
+          AND (pwt.is_active IS NULL OR pwt.is_active = TRUE)
+          {pwt_dedup}
+        """)
+
+    if has_ept:
+        ept_joins: List[str] = []
+        if has_ret:
+            ept_joins.append(f"LEFT JOIN retailer r_ept ON {_uuid_eq('r_ept.public_id', 'ept.retailer_id')}")
+        if has_bm:
+            ept_joins.append(f"LEFT JOIN beneficiary_master bm_ept ON {_uuid_eq('bm_ept.public_id', 'ept.beneficiary_id')}")
+        if has_bb:
+            ept_joins.append(f"LEFT JOIN beneficiary_bank bb_ept ON {_uuid_eq('bb_ept.beneficiary_id', 'ept.beneficiary_id')}")
+        if has_cu:
+            ept_joins.append(f"LEFT JOIN customer cu_ept ON {_uuid_eq('cu_ept.public_id', 'ept.customer_id')}")
+        if has_comp:
+            ept_joins.append(f"LEFT JOIN company c_ept ON ({_uuid_eq('c_ept.public_id', 'ept.company_id')}" + (" OR c_ept.company_ref_id = r_ept.company_ref_id" if has_ret else "") + ")")
+
+        ept_bene_parts = []
+        ept_acc_parts = []
+        ept_bank_parts = []
+        ept_ifsc_parts = []
+        if has_bm:
+            ept_bene_parts.append("NULLIF(bm_ept.account_holder_name, '')")
+            ept_acc_parts.extend(["NULLIF(bm_ept.account_number, '')", "NULLIF(bm_ept.account_number_masked, '')"])
+            ept_bank_parts.append("NULLIF(bm_ept.bank_name, '')")
+            ept_ifsc_parts.append("NULLIF(bm_ept.ifsc_code, '')")
+        if has_bb:
+            ept_bene_parts.append("NULLIF(bb_ept.account_holder, '')")
+            ept_acc_parts.append("NULLIF(bb_ept.account_number, '')")
+            ept_bank_parts.append("NULLIF(bb_ept.bank_name, '')")
+            ept_ifsc_parts.append("NULLIF(bb_ept.ifsc_code, '')")
+
+        ept_bene = f"COALESCE({', '.join(ept_bene_parts)}, 'Beneficiary')" if ept_bene_parts else "'Beneficiary'"
+        ept_acc = f"COALESCE({', '.join(ept_acc_parts)}, '--')" if ept_acc_parts else "'--'"
+        ept_bank = f"COALESCE({', '.join(ept_bank_parts)}, '--')" if ept_bank_parts else "'--'"
+        ept_ifsc = f"COALESCE({', '.join(ept_ifsc_parts)}, '--')" if ept_ifsc_parts else "'--'"
+        ept_cust = "COALESCE(NULLIF(cu_ept.full_name, ''), NULLIF(cu_ept.mobile_number, ''), 'Customer')" if has_cu else "'Customer'"
+        ept_ret = "COALESCE(NULLIF(r_ept.store_name, ''), NULLIF(r_ept.owner_name, ''), NULLIF(r_ept.legal_name, ''), 'Retailer')" if has_ret else "'Retailer'"
+        ept_comp = "COALESCE(NULLIF(c_ept.display_name, ''), NULLIF(c_ept.company_name, ''), NULLIF(c_ept.legal_name, ''), 'Portal')" if has_comp else "'Portal'"
+        ept_tenant = "COALESCE(" + ("r_ept.tenant_ref_id, " if has_ret else "") + ("c_ept.tenant_ref_id, " if has_comp else "") + "1)"
+        ept_cmp_ref = ("COALESCE(c_ept.company_ref_id" + (", r_ept.company_ref_id" if has_ret else "") + ")" if has_comp else ("r_ept.company_ref_id" if has_ret else "NULL"))
+        ept_ret_ref = "r_ept.retailer_ref_id" if has_ret else "NULL"
+        ept_rm_ref = "r_ept.regional_manager_ref_id" if has_ret else "NULL"
+        ept_dedup_parts = []
+        if has_pt:
+            ept_dedup_parts.append("AND NOT EXISTS (SELECT 1 FROM payout_transaction pt_d2 WHERE pt_d2.transaction_number = ept.transaction_number)")
+        if has_pwt:
+            ept_dedup_parts.append("AND NOT EXISTS (SELECT 1 FROM payout_workflow_transactions pwt_d2 WHERE pwt_d2.transaction_number = ept.transaction_number)")
+
+        branches.append(f"""
+        SELECT
+            CAST(ept.transaction_number AS TEXT) AS txn_id,
+            CAST(COALESCE(NULLIF(ept.vendor_order_id, ''), NULLIF(ept.vendor_ref, ''), ept.transaction_number, '--') AS TEXT) AS ref_id,
+            COALESCE(ept.completed_at, ept.initiated_at, ept.created_date) AS date_time,
+            CAST({ept_comp} AS TEXT) AS company,
+            CAST({ept_ret} AS TEXT) AS retailer,
+            CAST({ept_cust} AS TEXT) AS customer,
+            CAST({ept_bene} AS TEXT) AS beneficiary,
+            CAST({ept_acc} AS TEXT) AS account,
+            CAST({ept_bank} AS TEXT) AS bank,
+            CAST({ept_ifsc} AS TEXT) AS ifsc,
+            CAST(COALESCE(ept.amount, 0.0) AS NUMERIC) AS amount,
+            CAST(COALESCE(ept.charges, 0.0) AS NUMERIC) AS charge,
+            CAST(COALESCE(ept.gst_amount, 0.0) AS NUMERIC) AS gst,
+            CAST(COALESCE(ept.net_debit, COALESCE(ept.amount, 0.0) + COALESCE(ept.charges, 0.0) + COALESCE(ept.gst_amount, 0.0)) AS NUMERIC) AS debit,
+            CAST(COALESCE(NULLIF(ept.mode, ''), 'IMPS') AS TEXT) AS mode,
+            CAST(COALESCE(NULLIF(ept.utr_number, ''), NULLIF(ept.rrn, ''), '--') AS TEXT) AS utr,
+            CAST(CASE WHEN ept.is_reversed THEN 'REVERSED' ELSE UPPER(COALESCE(NULLIF(CAST(ept.status AS TEXT), ''), 'SUCCESS')) END AS TEXT) AS status,
+            CAST(COALESCE(NULLIF(ept.vendor_name, ''), 'BulkPe') AS TEXT) AS vendor,
+            CAST('' AS TEXT) AS api_status,
+            CAST('' AS TEXT) AS api_response,
+            CAST(COALESCE(ept.status_description, ept.reversal_reason, '') AS TEXT) AS comments,
+            CAST('MAIN_WALLET' AS TEXT) AS wallet,
+            CAST(0 AS BIGINT) AS is_mock,
+            CAST({ept_tenant} AS BIGINT) AS tenant_ref_id,
+            CAST({ept_cmp_ref} AS BIGINT) AS company_ref_id,
+            CAST({ept_ret_ref} AS BIGINT) AS retailer_ref_id,
+            CAST({ept_rm_ref} AS BIGINT) AS regional_manager_ref_id,
+            CAST(2 AS BIGINT) AS user_type_ref_id,
+            CAST('RETAILER' AS TEXT) AS user_type,
+            CAST(0 AS BIGINT) AS sort_seq
+        FROM enterprise_payout_transactions ept
+        {' '.join(ept_joins)}
+        WHERE (ept.is_deleted IS NULL OR ept.is_deleted = FALSE)
+          AND (ept.is_active IS NULL OR ept.is_active = TRUE)
+          {' '.join(ept_dedup_parts)}
+        """)
+
+    if has_ml:
+        ml_joins: List[str] = []
+        ml_group_extras: List[str] = []
+        if has_ret:
+            ml_joins.append(f"LEFT JOIN retailer r_ml ON (r_ml.retailer_ref_id = ml.user_ref_id OR {_uuid_eq('r_ml.public_id', 'ml.retailer_uuid')})")
+            ml_group_extras.extend(["r_ml.store_name", "r_ml.owner_name", "r_ml.legal_name", "r_ml.tenant_ref_id", "r_ml.regional_manager_ref_id"])
+        if has_comp:
+            ml_joins.append("LEFT JOIN company c_ml ON c_ml.company_ref_id = COALESCE(ml.cmp_ref_id, 1)")
+            ml_group_extras.extend(["c_ml.display_name", "c_ml.company_name", "c_ml.legal_name", "c_ml.tenant_ref_id"])
+
+        ml_comp = "COALESCE(NULLIF(c_ml.display_name, ''), NULLIF(c_ml.company_name, ''), NULLIF(c_ml.legal_name, ''), 'Portal')" if has_comp else "'Portal'"
+        ml_ret = "COALESCE(NULLIF(r_ml.store_name, ''), NULLIF(r_ml.owner_name, ''), NULLIF(r_ml.legal_name, ''), 'Retailer')" if has_ret else "'Retailer'"
+        ml_tenant = "COALESCE(" + ("r_ml.tenant_ref_id, " if has_ret else "") + ("c_ml.tenant_ref_id, " if has_comp else "") + "1)"
+        ml_rm = "r_ml.regional_manager_ref_id" if has_ret else "NULL"
+        ml_group_sql = ", ".join(["COALESCE(NULLIF(ml.order_id, ''), ml.txn_id)", "ml.cmp_ref_id", "ml.user_type_ref_id", "ml.user_ref_id"] + ml_group_extras)
+
+        ml_status_expr = """CASE
+            WHEN MAX(CASE WHEN UPPER(COALESCE(ml.service_name, '')) LIKE '%REVERSAL%' OR UPPER(COALESCE(ml.mock_scenario, '')) IN ('REVERSED', 'REVERSAL') THEN 1 ELSE 0 END) = 1 THEN 'REVERSED'
+            WHEN MAX(CASE WHEN UPPER(COALESCE(ml.mock_scenario, '')) IN ('FAILED', 'FAIL', 'ERROR', 'TIMEOUT', 'INSUFFICIENT_BALANCE') THEN 1 ELSE 0 END) = 1 THEN 'FAILED'
+            WHEN MAX(CASE WHEN UPPER(COALESCE(ml.mock_scenario, '')) IN ('PENDING', 'PROCESSING') THEN 1 ELSE 0 END) = 1 THEN 'PENDING'
+            ELSE 'SUCCESS'
+        END"""
+
+        ml_utr_expr = """CASE
+            WHEN MAX(CASE WHEN UPPER(COALESCE(ml.mock_scenario, '')) IN ('FAILED', 'FAIL', 'ERROR', 'TIMEOUT', 'INSUFFICIENT_BALANCE') THEN 1 ELSE 0 END) = 1 THEN '--'
+            ELSE 'MOCK-' || COALESCE(NULLIF(ml.order_id, ''), ml.txn_id)
+        END"""
+
+        branches.append(f"""
+        SELECT
+            CAST(COALESCE(NULLIF(ml.order_id, ''), ml.txn_id) AS TEXT) AS txn_id,
+            CAST(MIN(ml.txn_id) AS TEXT) AS ref_id,
+            MIN(ml.created_at) AS date_time,
+            CAST({ml_comp} AS TEXT) AS company,
+            CAST({ml_ret} AS TEXT) AS retailer,
+            CAST('Test Mode Customer' AS TEXT) AS customer,
+            CAST('Test Mode Beneficiary' AS TEXT) AS beneficiary,
+            CAST('TEST-ACCOUNT' AS TEXT) AS account,
+            CAST('MOCK_PAYOUT' AS TEXT) AS bank,
+            CAST('MOCK0000001' AS TEXT) AS ifsc,
+            CAST(COALESCE(
+                NULLIF(SUM(CASE
+                    WHEN UPPER(COALESCE(ml.entry_type, 'DEBIT')) = 'DEBIT'
+                     AND UPPER(COALESCE(ml.service_name, '')) IN ('PAYOUT_TEST', 'MOCK_PAYOUT')
+                    THEN CASE WHEN COALESCE(ml.principal_amount, 0) > 0 THEN ml.principal_amount ELSE COALESCE(ml.amount, 0) END
+                    ELSE 0
+                END), 0),
+                MAX(CASE WHEN COALESCE(ml.principal_amount, 0) > 0 THEN ml.principal_amount ELSE COALESCE(ml.amount, 0) END),
+                0.0
+            ) AS NUMERIC) AS amount,
+            CAST(SUM(CASE
+                WHEN UPPER(COALESCE(ml.entry_type, 'DEBIT')) = 'DEBIT'
+                 AND (UPPER(COALESCE(ml.service_name, '')) = 'PAYOUT_TEST_CHARGE' OR COALESCE(ml.service_fee, 0) > 0)
+                THEN CASE WHEN UPPER(COALESCE(ml.service_name, '')) = 'PAYOUT_TEST_CHARGE' THEN COALESCE(ml.amount, 0) ELSE COALESCE(ml.service_fee, 0) END
+                ELSE 0
+            END) AS NUMERIC) AS charge,
+            CAST(SUM(CASE
+                WHEN UPPER(COALESCE(ml.entry_type, 'DEBIT')) = 'DEBIT'
+                 AND (UPPER(COALESCE(ml.service_name, '')) = 'PAYOUT_TEST_GST' OR COALESCE(ml.gst_amount, 0) > 0)
+                THEN CASE WHEN UPPER(COALESCE(ml.service_name, '')) = 'PAYOUT_TEST_GST' THEN COALESCE(ml.amount, 0) ELSE COALESCE(ml.gst_amount, 0) END
+                ELSE 0
+            END) AS NUMERIC) AS gst,
+            CAST(SUM(CASE
+                WHEN UPPER(COALESCE(ml.entry_type, 'DEBIT')) = 'DEBIT'
+                THEN COALESCE(ml.amount, 0)
+                ELSE 0
+            END) AS NUMERIC) AS debit,
+            CAST('IMPS' AS TEXT) AS mode,
+            CAST({ml_utr_expr} AS TEXT) AS utr,
+            CAST({ml_status_expr} AS TEXT) AS status,
+            CAST('MOCK_PAYOUT' AS TEXT) AS vendor,
+            CAST('MOCK' AS TEXT) AS api_status,
+            CAST('' AS TEXT) AS api_response,
+            CAST(MAX(COALESCE(ml.narration, '[TEST MODE] Simulated Payout')) AS TEXT) AS comments,
+            CAST('TEST_WALLET' AS TEXT) AS wallet,
+            CAST(1 AS BIGINT) AS is_mock,
+            CAST({ml_tenant} AS BIGINT) AS tenant_ref_id,
+            CAST(COALESCE(ml.cmp_ref_id, 1) AS BIGINT) AS company_ref_id,
+            CAST(ml.user_ref_id AS BIGINT) AS retailer_ref_id,
+            CAST({ml_rm} AS BIGINT) AS regional_manager_ref_id,
+            CAST(COALESCE(ml.user_type_ref_id, 2) AS BIGINT) AS user_type_ref_id,
+            CAST('RETAILER' AS TEXT) AS user_type,
+            CAST(MAX(ml.mobile_recharge_mock_wallet_ledger_ref_id) AS BIGINT) AS sort_seq
+        FROM mobile_recharge_mock_wallet_ledger ml
+        {' '.join(ml_joins)}
+        WHERE (
+            UPPER(COALESCE(ml.service_name, '')) LIKE 'PAYOUT_TEST%'
+            OR UPPER(COALESCE(ml.service_name, '')) LIKE 'MOCK_PAYOUT%'
+            OR UPPER(COALESCE(ml.service_name, '')) = 'PAYOUT_REVERSAL_TEST'
+        )
+        GROUP BY {ml_group_sql}
+        """)
+
+    if not branches:
+        return ""
+    return "WITH unified_payouts AS (\n" + "\nUNION ALL\n".join(branches) + "\n)"
+
+
+def _build_unified_payout_filters(
+    dialect_name: str,
+    tenant_ref_id: Optional[int],
+    company_ref_id: Optional[int],
+    retailer_ref_id: Optional[int],
+    rm_ref_id: Optional[int],
+    effective_user_type_ref_id: Optional[int],
+    effective_user_type_code: Optional[str],
+    start_dt: Optional[datetime],
+    end_dt: Optional[datetime],
+    status_val: Optional[str] = None,
+    mode_val: Optional[str] = None,
+    search_val: Optional[str] = None,
+) -> Tuple[List[str], Dict[str, Any]]:
+    where_clauses: List[str] = ["1 = 1"]
+    params: Dict[str, Any] = {}
+
+    if tenant_ref_id is not None:
+        where_clauses.append("COALESCE(u.tenant_ref_id, 1) = :tenant_ref_id")
+        params["tenant_ref_id"] = int(tenant_ref_id)
+
+    if company_ref_id is not None:
+        where_clauses.append("u.company_ref_id = :company_ref_id")
+        params["company_ref_id"] = int(company_ref_id)
+
+    if retailer_ref_id is not None:
+        where_clauses.append("u.retailer_ref_id = :retailer_ref_id")
+        params["retailer_ref_id"] = int(retailer_ref_id)
+
+    if rm_ref_id is not None:
+        where_clauses.append("u.regional_manager_ref_id = :rm_ref_id")
+        params["rm_ref_id"] = int(rm_ref_id)
+
+    if effective_user_type_ref_id is not None:
+        where_clauses.append("COALESCE(u.user_type_ref_id, 2) = :user_type_ref_id")
+        params["user_type_ref_id"] = int(effective_user_type_ref_id)
+    elif effective_user_type_code is not None:
+        where_clauses.append("UPPER(COALESCE(u.user_type, 'RETAILER')) = :user_type_val")
+        params["user_type_val"] = effective_user_type_code.upper()
+
+    if start_dt is not None:
+        where_clauses.append("u.date_time >= :start_dt")
+        params["start_dt"] = _bind_dt(start_dt, dialect_name)
+
+    if end_dt is not None:
+        where_clauses.append("u.date_time <= :end_dt")
+        params["end_dt"] = _bind_dt(end_dt, dialect_name)
+
+    if status_val and status_val.strip().upper() != "ALL":
+        s_up = status_val.strip().upper()
+        if s_up == "SUCCESS":
+            where_clauses.append("UPPER(COALESCE(u.status, '')) IN ('SUCCESS', 'COMPLETED', 'SETTLED')")
+        elif s_up == "FAILED":
+            where_clauses.append("UPPER(COALESCE(u.status, '')) IN ('FAILED', 'REJECTED', 'TIMEOUT')")
+        elif s_up == "PENDING":
+            where_clauses.append("UPPER(COALESCE(u.status, '')) IN ('INITIATED', 'PENDING', 'PROCESSING', 'QUEUED', 'CREATED')")
+        elif s_up == "REVERSED":
+            where_clauses.append("UPPER(COALESCE(u.status, '')) IN ('REVERSED', 'REVERSAL', 'REFUNDED')")
+        else:
+            where_clauses.append("UPPER(COALESCE(u.status, '')) = :status_val")
+            params["status_val"] = s_up
+
+    if mode_val and mode_val.strip().upper() != "ALL":
+        where_clauses.append("UPPER(COALESCE(u.mode, 'IMPS')) = :mode_val")
+        params["mode_val"] = mode_val.strip().upper()
+
+    if search_val and search_val.strip():
+        where_clauses.append("""(
+            LOWER(COALESCE(u.txn_id, '')) LIKE LOWER(:search_val) OR
+            LOWER(COALESCE(u.ref_id, '')) LIKE LOWER(:search_val) OR
+            LOWER(COALESCE(u.utr, '')) LIKE LOWER(:search_val) OR
+            LOWER(COALESCE(u.beneficiary, '')) LIKE LOWER(:search_val) OR
+            LOWER(COALESCE(u.customer, '')) LIKE LOWER(:search_val) OR
+            LOWER(COALESCE(u.retailer, '')) LIKE LOWER(:search_val) OR
+            LOWER(COALESCE(u.company, '')) LIKE LOWER(:search_val) OR
+            LOWER(COALESCE(u.account, '')) LIKE LOWER(:search_val)
+        )""")
+        params["search_val"] = f"%{search_val.strip()}%"
+
+    return where_clauses, params
+
+
 # ==============================================================================
 # AUTHENTICATION & ROLE CONTEXT RESOLUTION
 # ==============================================================================
@@ -143,6 +685,9 @@ async def resolve_auth_context(request: Request, db: AsyncSession) -> AuthContex
     if not token:
         token = (
             request.cookies.get("p2p_access_token") or
+            request.cookies.get("p2p_retailer_token") or
+            request.cookies.get("p2p_admin_token") or
+            request.cookies.get("p2p_super_admin_token") or
             request.cookies.get("pay2pay_access_token") or
             request.cookies.get("pay2pay_auth_token") or
             request.cookies.get("access_token")
@@ -189,19 +734,23 @@ async def resolve_auth_context(request: Request, db: AsyncSession) -> AuthContex
     if any(r in rm_keywords for r in all_roles):
         ctx.user_type = "RM"
         ctx.user_type_ref_id = await UserTypeService.get_user_type_ref_id(db, "RM")
-        try:
-            rm_q = await db.execute(text("""
-                SELECT regional_manager_ref_id, public_id 
-                FROM public.regional_manager 
-                WHERE public_id::text = :sub OR mobile = :sub OR email = :sub
-                LIMIT 1;
-            """), {"sub": sub_str})
-            rm_row = rm_q.fetchone()
-            if rm_row:
-                ctx.regional_manager_ref_id = rm_row[0]
-                ctx.rm_id = rm_row[1]
-        except Exception:
-            pass
+        if await _table_exists(db, "regional_manager"):
+            try:
+                rm_q = await db.execute(text("""
+                    SELECT regional_manager_ref_id, public_id
+                    FROM regional_manager
+                    WHERE CAST(public_id AS TEXT) = :sub
+                       OR CAST(public_id AS TEXT) = :sub_nodash
+                       OR mobile = :sub
+                       OR email = :sub
+                    LIMIT 1
+                """), {"sub": sub_str, "sub_nodash": sub_str.replace("-", "")})
+                rm_row = rm_q.fetchone()
+                if rm_row:
+                    ctx.regional_manager_ref_id = rm_row[0]
+                    ctx.rm_id = rm_row[1]
+            except Exception:
+                pass
         return ctx
 
     # 3. Check SD (Super Distributor) Roles
@@ -255,41 +804,54 @@ async def resolve_auth_context(request: Request, db: AsyncSession) -> AuthContex
             detail="Access Denied: Retailer token company does not match active domain."
         )
 
-    try:
-        ret_q = await db.execute(text("""
-            SELECT r.retailer_ref_id, r.public_id, r.tenant_ref_id, r.company_ref_id, r.regional_manager_ref_id 
-            FROM public.retailer r
-            LEFT JOIN public.retailer_contact rc ON rc.retailer_id = r.public_id
-            WHERE (r.public_id::text = CAST(:sub AS VARCHAR) 
-               OR r.retailer_code = CAST(:sub AS VARCHAR)
-               OR (CAST(:ret_code AS VARCHAR) IS NOT NULL AND r.retailer_code = CAST(:ret_code AS VARCHAR))
-               OR (CAST(:ret_id AS VARCHAR) IS NOT NULL AND r.public_id::text = CAST(:ret_id AS VARCHAR))
-               OR (CAST(:mobile AS VARCHAR) IS NOT NULL AND (rc.mobile = CAST(:mobile AS VARCHAR) OR rc.mobile = '91' || CAST(:mobile AS VARCHAR) OR rc.mobile = '+91' || CAST(:mobile AS VARCHAR))))
-              AND (CAST(:domain_comp AS BIGINT) IS NULL OR r.company_ref_id = CAST(:domain_comp AS BIGINT))
-            ORDER BY (CASE WHEN r.status = 'ACTIVE' THEN 1 ELSE 2 END), r.is_active DESC
-            LIMIT 1;
-        """), {
-            "sub": str(sub_str) if sub_str else "",
-            "ret_code": str(ret_code_claim) if ret_code_claim else None,
-            "ret_id": str(ret_id_claim) if ret_id_claim else None,
-            "mobile": str(mobile_claim) if mobile_claim else None,
-            "domain_comp": domain_comp_ref,
-        })
-        ret_row = ret_q.fetchone()
-        if ret_row:
-            ctx.user_type = "RETAILER"
-            ctx.user_type_ref_id = await UserTypeService.get_user_type_ref_id(db, "RETAILER")
-            if not ctx.retailer_ref_id:
-                ctx.retailer_ref_id = ret_row[0]
-            ctx.retailer_id = ret_row[1]
-            if not ctx.tenant_ref_id:
-                ctx.tenant_ref_id = ret_row[2]
-            if not ctx.company_ref_id:
-                ctx.company_ref_id = domain_comp_ref or ret_row[3]
-            ctx.regional_manager_ref_id = ret_row[4]
-            return ctx
-    except Exception as e:
-        logger.warning(f"Error resolving retailer context: {e}")
+    if await _table_exists(db, "retailer"):
+        has_rc = await _table_exists(db, "retailer_contact")
+        rc_join = "LEFT JOIN retailer_contact rc ON rc.retailer_id = r.public_id" if has_rc else ""
+        mobile_cond = (
+            "OR (CAST(:mobile AS VARCHAR) IS NOT NULL AND (rc.mobile = CAST(:mobile AS VARCHAR) OR rc.mobile = '91' || CAST(:mobile AS VARCHAR) OR rc.mobile = '+91' || CAST(:mobile AS VARCHAR)))"
+            if has_rc
+            else ""
+        )
+        try:
+            ret_q = await db.execute(text(f"""
+                SELECT r.retailer_ref_id, r.public_id, r.tenant_ref_id, r.company_ref_id, r.regional_manager_ref_id
+                FROM retailer r
+                {rc_join}
+                WHERE (CAST(r.public_id AS TEXT) = CAST(:sub AS VARCHAR)
+                   OR CAST(r.public_id AS TEXT) = CAST(:sub_nodash AS VARCHAR)
+                   OR r.retailer_code = CAST(:sub AS VARCHAR)
+                   OR (CAST(:ret_ref AS BIGINT) IS NOT NULL AND r.retailer_ref_id = CAST(:ret_ref AS BIGINT))
+                   OR (CAST(:ret_code AS VARCHAR) IS NOT NULL AND r.retailer_code = CAST(:ret_code AS VARCHAR))
+                   OR (CAST(:ret_id AS VARCHAR) IS NOT NULL AND (CAST(r.public_id AS TEXT) = CAST(:ret_id AS VARCHAR) OR CAST(r.public_id AS TEXT) = CAST(:ret_id_nodash AS VARCHAR)))
+                   {mobile_cond})
+                  AND (CAST(:domain_comp AS BIGINT) IS NULL OR r.company_ref_id = CAST(:domain_comp AS BIGINT))
+                ORDER BY (CASE WHEN r.status = 'ACTIVE' THEN 1 ELSE 2 END), r.is_active DESC
+                LIMIT 1
+            """), {
+                "sub": str(sub_str) if sub_str else "",
+                "sub_nodash": str(sub_str).replace("-", "") if sub_str else "",
+                "ret_ref": ctx.retailer_ref_id,
+                "ret_code": str(ret_code_claim) if ret_code_claim else None,
+                "ret_id": str(ret_id_claim) if ret_id_claim else None,
+                "ret_id_nodash": str(ret_id_claim).replace("-", "") if ret_id_claim else None,
+                "mobile": str(mobile_claim) if mobile_claim else None,
+                "domain_comp": domain_comp_ref,
+            })
+            ret_row = ret_q.fetchone()
+            if ret_row:
+                ctx.user_type = "RETAILER"
+                ctx.user_type_ref_id = await UserTypeService.get_user_type_ref_id(db, "RETAILER")
+                if not ctx.retailer_ref_id:
+                    ctx.retailer_ref_id = ret_row[0]
+                ctx.retailer_id = ret_row[1]
+                if not ctx.tenant_ref_id:
+                    ctx.tenant_ref_id = ret_row[2]
+                if not ctx.company_ref_id:
+                    ctx.company_ref_id = domain_comp_ref or ret_row[3]
+                ctx.regional_manager_ref_id = ret_row[4]
+                return ctx
+        except Exception as e:
+            logger.warning(f"Error resolving retailer context: {e}")
 
     if domain_comp_ref is not None and not ctx.company_ref_id:
         ctx.company_ref_id = domain_comp_ref
@@ -352,7 +914,7 @@ def validate_query_params(
     mode_filter: Optional[str],
     sort_by: Optional[str],
     sort_order: Optional[str]
-) -> Tuple[datetime, datetime, str, str]:
+) -> Tuple[Optional[datetime], Optional[datetime], str, str]:
     """
     Validates query parameters according to the report specification.
     Raises 400 Bad Request on invalid values.
@@ -369,9 +931,9 @@ def validate_query_params(
             detail={"success": False, "error_code": "INVALID_LIMIT", "message": "Limit parameter must be between 1 and 100"}
         )
 
-    now_ist = datetime.now(IST)
+    start_dt: Optional[datetime] = None
+    end_dt: Optional[datetime] = None
 
-    # Date validation: default TODAY
     if from_date and from_date.strip():
         try:
             start_dt = datetime.strptime(from_date.strip(), "%Y-%m-%d").replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=IST).astimezone(timezone.utc)
@@ -380,8 +942,6 @@ def validate_query_params(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail={"success": False, "error_code": "INVALID_DATE", "message": "Invalid from_date. Expected format: YYYY-MM-DD"}
             )
-    else:
-        start_dt = datetime(now_ist.year, now_ist.month, now_ist.day, 0, 0, 0, tzinfo=IST).astimezone(timezone.utc)
 
     if to_date and to_date.strip():
         try:
@@ -391,10 +951,8 @@ def validate_query_params(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail={"success": False, "error_code": "INVALID_DATE", "message": "Invalid to_date. Expected format: YYYY-MM-DD"}
             )
-    else:
-        end_dt = datetime(now_ist.year, now_ist.month, now_ist.day, 23, 59, 59, microsecond=999999, tzinfo=IST).astimezone(timezone.utc)
 
-    if start_dt > end_dt:
+    if start_dt and end_dt and start_dt > end_dt:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail={"success": False, "error_code": "INVALID_DATE", "message": "from_date cannot be later than to_date"}
@@ -416,26 +974,26 @@ def validate_query_params(
             detail={"success": False, "error_code": "INVALID_MODE", "message": f"Invalid mode: '{mode_filter}'. Allowed values: IMPS, NEFT, RTGS, UPI"}
         )
 
-    # Sort validation whitelist
+    # Sort validation whitelist against unified_payouts CTE
     sort_map = {
-        "date_time": "pt.created_date",
-        "date": "pt.created_date",
-        "time": "pt.created_date",
-        "datetime": "pt.created_date",
-        "created_date": "pt.created_date",
-        "amount": "COALESCE(t_amt.amount, 0.00)",
-        "charge": "COALESCE(t_chg.charge, 0.00)",
-        "debit": "(COALESCE(t_amt.amount, 0.00) + COALESCE(t_chg.charge, 0.00) + COALESCE(t_gst.gst, 0.00))",
-        "status": "pt.status",
-        "txn_id": "pt.transaction_number",
-        "mode": "pt.mode",
-        "utr": "pt.utr_number",
-        "retailer": "COALESCE(ret.legal_name, ret.owner_name)",
-        "customer": "COALESCE(c.full_name, c.mobile_number)",
-        "beneficiary": "COALESCE(bm.account_holder_name, '')",
-        "company": "COALESCE(comp.company_name, comp.legal_name)"
+        "date_time": "u.date_time",
+        "date": "u.date_time",
+        "time": "u.date_time",
+        "datetime": "u.date_time",
+        "created_date": "u.date_time",
+        "amount": "u.amount",
+        "charge": "u.charge",
+        "debit": "u.debit",
+        "status": "u.status",
+        "txn_id": "u.txn_id",
+        "mode": "u.mode",
+        "utr": "u.utr",
+        "retailer": "u.retailer",
+        "customer": "u.customer",
+        "beneficiary": "u.beneficiary",
+        "company": "u.company",
     }
-    validated_sort = sort_map.get((sort_by or "").lower().strip(), "pt.created_date")
+    validated_sort = sort_map.get((sort_by or "").lower().strip(), "u.date_time")
     validated_order = "ASC" if (sort_order or "").lower().strip() == "asc" else "DESC"
 
     return start_dt, end_dt, validated_sort, validated_order
@@ -510,145 +1068,108 @@ async def get_payout_transactions_report(
         effective_user_type_ref_id = auth_ctx.user_type_ref_id
         effective_user_type_code = "RETAILER"
 
-    # 4. Execute Authoritative PostgreSQL Stored Function
-    tenant_ref_id = auth_ctx.tenant_ref_id or 1
+    # 4. Execute Unified Multi-Source Report Query (PostgreSQL + SQLite compatible)
+    dialect_name = _dialect_name(db)
+    tenant_ref_id = auth_ctx.tenant_ref_id
     company_ref_id = auth_ctx.company_ref_id
     retailer_ref_id = auth_ctx.retailer_ref_id
     rm_ref_id = auth_ctx.regional_manager_ref_id
 
     # Resolve explicit query params if provided (Admin / RM only)
     if auth_ctx.user_type in ("ADMIN", "SUPER_ADMIN", "PLATFORM_ADMIN", "CRM", "RM"):
+        if tenant_id and str(tenant_id).strip().isdigit():
+            tenant_ref_id = int(str(tenant_id).strip())
+        if company_id and str(company_id).strip() and await _table_exists(db, "company"):
+            cid_clean = str(company_id).strip()
+            if cid_clean.isdigit():
+                company_ref_id = int(cid_clean)
+            else:
+                try:
+                    c_lookup = await db.execute(text("""
+                        SELECT company_ref_id
+                        FROM company
+                        WHERE CAST(public_id AS TEXT) = :cid OR CAST(public_id AS TEXT) = :cid_nodash OR company_code = :cid
+                        LIMIT 1
+                    """), {"cid": cid_clean, "cid_nodash": cid_clean.replace("-", "")})
+                    c_match = c_lookup.fetchone()
+                    if c_match and c_match[0] is not None:
+                        company_ref_id = int(c_match[0])
+                except Exception:
+                    pass
         if retailer_id and str(retailer_id).strip():
-            r_clean = str(retailer_id).strip()
-            try:
-                r_lookup = await db.execute(text("""
-                    SELECT retailer_ref_id, company_ref_id, tenant_ref_id
-                    FROM public.retailer
-                    WHERE public_id::text = :r_clean
-                       OR retailer_code = :r_clean
-                       OR retailer_ref_id::text = :r_clean
-                    LIMIT 1;
-                """), {"r_clean": r_clean})
-                r_match = r_lookup.fetchone()
-                if r_match:
-                    retailer_ref_id = r_match[0]
-                    if r_match[1]:
-                        company_ref_id = r_match[1]
-                    if r_match[2]:
-                        tenant_ref_id = r_match[2]
-            except Exception as e:
-                logger.warning(f"Error resolving retailer_id query param: {e}")
+            r_match = await _lookup_retailer_scope(db, str(retailer_id).strip())
+            if r_match:
+                retailer_ref_id = r_match[0]
+                if r_match[1]:
+                    company_ref_id = r_match[1]
+                if r_match[2]:
+                    tenant_ref_id = r_match[2]
     elif auth_ctx.user_type == "RETAILER":
         # Strict Retailer isolation: Lock to authenticated retailer only
         if retailer_ref_id is None:
-            lookup_val = (retailer_id and str(retailer_id).strip()) or auth_ctx.retailer_id or auth_ctx.user_id
+            lookup_val = auth_ctx.retailer_id or auth_ctx.user_id or (retailer_id and str(retailer_id).strip())
             if lookup_val:
-                try:
-                    r_lookup = await db.execute(text("""
-                        SELECT retailer_ref_id, company_ref_id, tenant_ref_id
-                        FROM public.retailer
-                        WHERE public_id::text = :r_clean
-                           OR retailer_code = :r_clean
-                           OR retailer_ref_id::text = :r_clean
-                        LIMIT 1;
-                    """), {"r_clean": str(lookup_val)})
-                    r_match = r_lookup.fetchone()
-                    if r_match:
-                        retailer_ref_id = r_match[0]
-                except Exception as e:
-                    logger.warning(f"Error resolving retailer for retailer user: {e}")
+                r_match = await _lookup_retailer_scope(db, str(lookup_val))
+                if r_match:
+                    retailer_ref_id = r_match[0]
+                    if tenant_ref_id is None and r_match[2]:
+                        tenant_ref_id = r_match[2]
         if retailer_ref_id is None:
             retailer_ref_id = -1
         # Enforce strict domain company isolation for retailers as well
         company_ref_id = resolve_request_company_ref(request) or auth_ctx.company_ref_id
 
-    from_date_parsed = start_dt.strftime("%Y-%m-%d")
-    to_date_parsed = end_dt.strftime("%Y-%m-%d")
+    cte_sql = await _build_unified_payout_source(db)
+    if not cte_sql:
+        return {
+            "success": True,
+            "message": "No payout transactions found",
+            "data": [],
+            "items": [],
+            "pagination": {
+                "page": page,
+                "limit": limit,
+                "total_records": 0,
+                "total_pages": 0
+            }
+        }
 
-    # Dynamic Count Query for optimal index scanning
-    where_clauses = [
-        "COALESCE(pt.tenant_ref_id, r.tenant_ref_id) = :tenant_ref_id",
-        "(pt.is_deleted IS NULL OR pt.is_deleted = FALSE)",
-        "(pt.is_active IS NULL OR pt.is_active = TRUE)",
-        "pt.created_date >= :start_dt",
-        "pt.created_date <= :end_dt"
-    ]
-    count_params: Dict[str, Any] = {
-        "tenant_ref_id": tenant_ref_id,
-        "start_dt": start_dt,
-        "end_dt": end_dt
-    }
+    where_clauses, query_params = _build_unified_payout_filters(
+        dialect_name=dialect_name,
+        tenant_ref_id=tenant_ref_id,
+        company_ref_id=company_ref_id,
+        retailer_ref_id=retailer_ref_id,
+        rm_ref_id=rm_ref_id,
+        effective_user_type_ref_id=effective_user_type_ref_id,
+        effective_user_type_code=effective_user_type_code,
+        start_dt=start_dt,
+        end_dt=end_dt,
+        status_val=status,
+        mode_val=effective_mode,
+        search_val=search,
+    )
 
-    if company_ref_id is not None:
-        where_clauses.append("COALESCE(pt.company_ref_id, r.company_ref_id) = :company_ref_id")
-        count_params["company_ref_id"] = company_ref_id
+    if auth_ctx.user_type in ("ADMIN", "SUPER_ADMIN", "PLATFORM_ADMIN", "CRM", "RM"):
+        if company_name and company_name.strip():
+            where_clauses.append("LOWER(COALESCE(u.company, '')) LIKE LOWER(:company_name_val)")
+            query_params["company_name_val"] = f"%{company_name.strip()}%"
+        if retailer_name and retailer_name.strip():
+            where_clauses.append("LOWER(COALESCE(u.retailer, '')) LIKE LOWER(:retailer_name_val)")
+            query_params["retailer_name_val"] = f"%{retailer_name.strip()}%"
+    if auth_ctx.user_type in ("ADMIN", "SUPER_ADMIN", "PLATFORM_ADMIN", "CRM"):
+        if vendor_name and vendor_name.strip():
+            where_clauses.append("LOWER(COALESCE(u.vendor, '')) LIKE LOWER(:vendor_name_val)")
+            query_params["vendor_name_val"] = f"%{vendor_name.strip()}%"
 
-    if retailer_ref_id is not None:
-        where_clauses.append("(pt.retailer_ref_id = :retailer_ref_id OR (pt.user_ref_id = :retailer_ref_id AND pt.user_type_ref_id = 2))")
-        count_params["retailer_ref_id"] = retailer_ref_id
-
-    if rm_ref_id is not None:
-        where_clauses.append("r.regional_manager_ref_id = :rm_ref_id")
-        count_params["rm_ref_id"] = rm_ref_id
-
-    if effective_user_type_ref_id is not None:
-        where_clauses.append("pt.user_type_ref_id = :user_type_ref_id")
-        count_params["user_type_ref_id"] = effective_user_type_ref_id
-    elif effective_user_type_code is not None:
-        where_clauses.append("UPPER(COALESCE(pt.user_type, 'RETAILER')) = :user_type_val")
-        count_params["user_type_val"] = effective_user_type_code.upper()
-
-    if status and status.strip().upper() != "ALL":
-        stat_upper = status.strip().upper()
-        if stat_upper == "FAILED":
-            where_clauses.append("UPPER(pt.status) IN ('FAILED', 'REVERSED')")
-        else:
-            where_clauses.append("UPPER(pt.status) = :status_val")
-            count_params["status_val"] = stat_upper
-
-    if effective_mode and effective_mode.strip().upper() != "ALL":
-        where_clauses.append("UPPER(pt.mode) = :mode_val")
-        count_params["mode_val"] = effective_mode.strip().upper()
-
-    if search and search.strip():
-        where_clauses.append("""(
-            pt.transaction_number ILIKE :search_val OR
-            pt.utr_number ILIKE :search_val OR
-            bm.account_holder_name ILIKE :search_val OR
-            bba.account_holder_name ILIKE :search_val OR
-            b.full_name ILIKE :search_val OR
-            cu.full_name ILIKE :search_val OR
-            r.store_name ILIKE :search_val OR
-            r.legal_name ILIKE :search_val OR
-            c.company_name ILIKE :search_val
-        )""")
-        count_params["search_val"] = f"%{search.strip()}%"
-
+    where_sql = " AND ".join(where_clauses)
     count_sql = f"""
-    SELECT COUNT(*) 
-    FROM public.payout_transaction pt
-    LEFT JOIN public.retailer r ON (r.retailer_ref_id = pt.user_ref_id AND pt.user_type_ref_id = 2) OR (r.retailer_ref_id = pt.retailer_ref_id)
-    LEFT JOIN LATERAL (
-        SELECT * FROM public.beneficiary_master bm_sub
-        WHERE bm_sub.public_id = pt.beneficiary_id
-           OR (pt.beneficiary_id IS NULL AND bm_sub.beneficiary_master_ref_id = pt.beneficiary_master_ref_id)
-        ORDER BY bm_sub.created_date DESC
-        LIMIT 1
-    ) bm ON true
-    LEFT JOIN public.beneficiary b ON b.public_id = pt.beneficiary_id
-    LEFT JOIN LATERAL (
-        SELECT * FROM public.beneficiary_bank_account bba_sub
-        WHERE bba_sub.beneficiary_id = pt.beneficiary_id
-           OR bba_sub.beneficiary_id = b.public_id
-        ORDER BY bba_sub.is_primary DESC, bba_sub.created_date DESC
-        LIMIT 1
-    ) bba ON true
-    LEFT JOIN public.customer cu ON cu.public_id = pt.customer_id
-    LEFT JOIN public.company c ON c.company_ref_id = pt.company_ref_id
-    WHERE {" AND ".join(where_clauses)};
+    {cte_sql}
+    SELECT COUNT(*)
+    FROM unified_payouts u
+    WHERE {where_sql}
     """
 
-    count_res = await db.execute(text(count_sql), count_params)
+    count_res = await db.execute(text(count_sql), query_params)
     total_records = int(count_res.scalar() or 0)
     total_pages = math.ceil(total_records / limit) if total_records > 0 else 0
 
@@ -666,41 +1187,44 @@ async def get_payout_transactions_report(
             }
         }
 
-    sp_params = {
-        "tenant_ref_id": tenant_ref_id,
-        "company_ref_id": company_ref_id,
-        "retailer_ref_id": retailer_ref_id,
-        "rm_ref_id": rm_ref_id,
-        "user_type_ref_id": effective_user_type_ref_id,
-        "user_type": effective_user_type_code,
-        "from_date": start_dt.date(),
-        "to_date": end_dt.date(),
-        "status": status.strip().upper() if status and status.strip().upper() != "ALL" else None,
-        "mode": effective_mode.strip().upper() if effective_mode and effective_mode.strip().upper() != "ALL" else None,
-        "search": search.strip() if search and search.strip() else None,
-        "page": page,
-        "limit": limit
-    }
+    offset_val = (page - 1) * limit
+    select_params = dict(query_params)
+    select_params["limit_val"] = limit
+    select_params["offset_val"] = offset_val
 
-    select_sp_sql = """
-    SELECT * FROM public.get_payout_transactions_report(
-        p_tenant_ref_id := CAST(:tenant_ref_id AS BIGINT),
-        p_company_ref_id := CAST(:company_ref_id AS BIGINT),
-        p_user_ref_id := CAST(:retailer_ref_id AS BIGINT),
-        p_rm_ref_id := CAST(:rm_ref_id AS BIGINT),
-        p_user_type_ref_id := CAST(:user_type_ref_id AS BIGINT),
-        p_user_type := CAST(:user_type AS VARCHAR),
-        p_from_date := CAST(:from_date AS DATE),
-        p_to_date := CAST(:to_date AS DATE),
-        p_status := CAST(:status AS VARCHAR),
-        p_mode := CAST(:mode AS VARCHAR),
-        p_search := CAST(:search AS VARCHAR),
-        p_page := CAST(:page AS INTEGER),
-        p_limit := CAST(:limit AS INTEGER)
-    );
+    select_sql = f"""
+    {cte_sql}
+    SELECT
+        u.txn_id,
+        u.ref_id,
+        u.date_time,
+        u.company,
+        u.retailer,
+        u.customer,
+        u.beneficiary,
+        u.account,
+        u.bank,
+        u.ifsc,
+        u.amount,
+        u.charge,
+        u.gst,
+        u.debit,
+        u.mode,
+        u.utr,
+        u.status,
+        u.vendor,
+        u.api_status,
+        u.api_response,
+        u.comments,
+        u.wallet,
+        u.is_mock
+    FROM unified_payouts u
+    WHERE {where_sql}
+    ORDER BY {sort_col} {sort_dir}, u.sort_seq {sort_dir}
+    LIMIT :limit_val OFFSET :offset_val
     """
 
-    rows_res = await db.execute(text(select_sp_sql), sp_params)
+    rows_res = await db.execute(text(select_sql), select_params)
     rows = rows_res.fetchall()
 
     # 5. Format & Filter Columns by Role
@@ -709,22 +1233,34 @@ async def get_payout_transactions_report(
         m = dict(r._mapping)
         dt = m.get("date_time")
         if isinstance(dt, datetime):
-            dt_ist = dt.astimezone(IST)
-            formatted_dt = dt_ist.isoformat()
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            formatted_dt = dt.astimezone(IST).isoformat()
+        elif isinstance(dt, str) and dt.strip():
+            try:
+                parsed_dt = datetime.fromisoformat(dt.strip().replace("Z", "+00:00"))
+                if parsed_dt.tzinfo is None:
+                    parsed_dt = parsed_dt.replace(tzinfo=timezone.utc)
+                formatted_dt = parsed_dt.astimezone(IST).isoformat()
+            except Exception:
+                formatted_dt = dt.strip()
         else:
-            formatted_dt = str(dt) if dt else ""
+            formatted_dt = ""
 
         amount_val = round_curr(m.get("amount"))
         charge_val = round_curr(m.get("charge"))
         gst_val = round_curr(m.get("gst"))
-        debit_val = round_curr(m.get("debit") or (amount_val + charge_val + gst_val))
+        debit_val = round_curr(m.get("debit") if m.get("debit") is not None else (amount_val + charge_val + gst_val))
         clear_acc = m.get("account") or m.get("raw_account") or ""
         sanitized_api_resp = sanitize_api_response(m.get("api_response") or m.get("raw_api_response"))
+        is_mock_flag = bool(m.get("is_mock"))
+        wallet_label = m.get("wallet") or ("TEST_WALLET" if is_mock_flag else "MAIN_WALLET")
 
         # Role Visibility Construction
         if auth_ctx.user_type == "ADMIN":
             item = {
                 "txn_id": m.get("txn_id"),
+                "reference_id": m.get("ref_id") or "--",
                 "date_time": formatted_dt,
                 "company": m.get("company"),
                 "retailer": m.get("retailer"),
@@ -743,11 +1279,14 @@ async def get_payout_transactions_report(
                 "vendor": m.get("vendor"),
                 "api_status": m.get("api_status"),
                 "api_response": sanitized_api_resp,
-                "comments": m.get("comments")
+                "comments": m.get("comments"),
+                "wallet": wallet_label,
+                "is_mock": is_mock_flag,
             }
         elif auth_ctx.user_type == "RETAILER":
             item = {
                 "txn_id": m.get("txn_id"),
+                "reference_id": m.get("ref_id") or "--",
                 "date_time": formatted_dt,
                 "retailer": m.get("retailer"),
                 "customer": m.get("customer"),
@@ -762,11 +1301,14 @@ async def get_payout_transactions_report(
                 "mode": m.get("mode"),
                 "utr": m.get("utr"),
                 "status": m.get("status"),
-                "comments": m.get("comments")
+                "comments": m.get("comments"),
+                "wallet": wallet_label,
+                "is_mock": is_mock_flag,
             }
         elif auth_ctx.user_type == "RM":
             item = {
                 "txn_id": m.get("txn_id"),
+                "reference_id": m.get("ref_id") or "--",
                 "date_time": formatted_dt,
                 "company": m.get("company"),
                 "retailer": m.get("retailer"),
@@ -782,11 +1324,14 @@ async def get_payout_transactions_report(
                 "mode": m.get("mode"),
                 "utr": m.get("utr"),
                 "status": m.get("status"),
-                "comments": m.get("comments")
+                "comments": m.get("comments"),
+                "wallet": wallet_label,
+                "is_mock": is_mock_flag,
             }
         else:  # CRM, SD, DISTRIBUTOR
             item = {
                 "txn_id": m.get("txn_id"),
+                "reference_id": m.get("ref_id") or "--",
                 "date_time": formatted_dt,
                 "company": m.get("company"),
                 "retailer": m.get("retailer"),
@@ -805,7 +1350,9 @@ async def get_payout_transactions_report(
                 "vendor": m.get("vendor"),
                 "api_status": m.get("api_status"),
                 "api_response": sanitized_api_resp,
-                "comments": m.get("comments")
+                "comments": m.get("comments"),
+                "wallet": wallet_label,
+                "is_mock": is_mock_flag,
             }
 
         output_items.append(item)
@@ -843,139 +1390,134 @@ async def get_payout_transactions_summary(
     db: AsyncSession = Depends(get_db)
 ):
     auth_ctx = await resolve_auth_context(request, db)
-    now_ist = datetime.now(IST)
+    dialect_name = _dialect_name(db)
 
     tenant_ref_id = auth_ctx.tenant_ref_id
     company_ref_id = auth_ctx.company_ref_id
     retailer_ref_id = auth_ctx.retailer_ref_id
+    rm_ref_id = auth_ctx.regional_manager_ref_id
 
-    # Resolve explicit query params if provided
-    if retailer_id and str(retailer_id).strip():
-        r_clean = str(retailer_id).strip()
-        try:
-            r_lookup = await db.execute(text("""
-                SELECT retailer_ref_id, company_ref_id, tenant_ref_id
-                FROM public.retailer
-                WHERE public_id::text = :r_clean
-                   OR retailer_code = :r_clean
-                   OR retailer_ref_id::text = :r_clean
-                LIMIT 1;
-            """), {"r_clean": r_clean})
-            r_match = r_lookup.fetchone()
+    if tenant_id and str(tenant_id).strip().isdigit() and auth_ctx.user_type in ("ADMIN", "SUPER_ADMIN", "PLATFORM_ADMIN", "CRM", "RM"):
+        tenant_ref_id = int(str(tenant_id).strip())
+
+    # Resolve explicit query params if provided (Admin / CRM / RM only)
+    if auth_ctx.user_type in ("ADMIN", "SUPER_ADMIN", "PLATFORM_ADMIN", "CRM", "RM"):
+        if retailer_id and str(retailer_id).strip():
+            r_match = await _lookup_retailer_scope(db, str(retailer_id).strip())
             if r_match:
                 retailer_ref_id = r_match[0]
                 if r_match[1]:
                     company_ref_id = r_match[1]
                 if r_match[2]:
                     tenant_ref_id = r_match[2]
-        except Exception as e:
-            logger.warning(f"Error resolving retailer_id query param: {e}")
+    elif auth_ctx.user_type == "RETAILER":
+        company_ref_id = resolve_request_company_ref(request) or auth_ctx.company_ref_id
+        if retailer_ref_id is None:
+            lookup_val = auth_ctx.retailer_id or auth_ctx.user_id or (retailer_id and str(retailer_id).strip())
+            if lookup_val:
+                r_match = await _lookup_retailer_scope(db, str(lookup_val))
+                if r_match:
+                    retailer_ref_id = r_match[0]
+                    if tenant_ref_id is None and r_match[2]:
+                        tenant_ref_id = r_match[2]
+        if retailer_ref_id is None:
+            retailer_ref_id = -1
 
+    start_dt: Optional[datetime] = None
+    end_dt: Optional[datetime] = None
     if from_date and from_date.strip():
         try:
             start_dt = datetime.strptime(from_date.strip(), "%Y-%m-%d").replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=IST).astimezone(timezone.utc)
         except ValueError:
             raise HTTPException(status_code=400, detail={"success": False, "error_code": "INVALID_DATE", "message": "Invalid from_date"})
-    else:
-        start_dt = datetime(now_ist.year, now_ist.month, now_ist.day, 0, 0, 0, tzinfo=IST).astimezone(timezone.utc)
 
     if to_date and to_date.strip():
         try:
             end_dt = datetime.strptime(to_date.strip(), "%Y-%m-%d").replace(hour=23, minute=59, second=59, microsecond=999999, tzinfo=IST).astimezone(timezone.utc)
         except ValueError:
             raise HTTPException(status_code=400, detail={"success": False, "error_code": "INVALID_DATE", "message": "Invalid to_date"})
-    else:
-        end_dt = datetime(now_ist.year, now_ist.month, now_ist.day, 23, 59, 59, microsecond=999999, tzinfo=IST).astimezone(timezone.utc)
 
+    ut_ref_id = None
+    ut_code = None
     if auth_ctx.user_type == "RETAILER":
-        company_ref_id = resolve_request_company_ref(request) or auth_ctx.company_ref_id
-        if retailer_ref_id is None:
-            lookup_val = (retailer_id and str(retailer_id).strip()) or auth_ctx.retailer_id or auth_ctx.user_id
-            if lookup_val:
-                try:
-                    r_lookup = await db.execute(text("""
-                        SELECT retailer_ref_id, company_ref_id, tenant_ref_id
-                        FROM public.retailer
-                        WHERE public_id::text = :r_clean
-                           OR retailer_code = :r_clean
-                           OR retailer_ref_id::text = :r_clean
-                        LIMIT 1;
-                    """), {"r_clean": str(lookup_val)})
-                    r_match = r_lookup.fetchone()
-                    if r_match:
-                        retailer_ref_id = r_match[0]
-                except Exception:
-                    pass
-
-    where_clauses = [
-        "pt.created_date >= :start_dt",
-        "pt.created_date <= :end_dt",
-        "(pt.is_deleted IS NULL OR pt.is_deleted = FALSE)",
-        "(pt.is_active IS NULL OR pt.is_active = TRUE)"
-    ]
-    params: Dict[str, Any] = {"start_dt": start_dt, "end_dt": end_dt}
-
-    if tenant_ref_id:
-        where_clauses.append("pt.tenant_ref_id = :tenant_ref_id")
-        params["tenant_ref_id"] = tenant_ref_id
-
-    if company_ref_id:
-        where_clauses.append("pt.company_ref_id = :company_ref_id")
-        params["company_ref_id"] = company_ref_id
-
-    if retailer_ref_id:
-        where_clauses.append("(pt.retailer_ref_id = :retailer_ref_id OR (pt.user_ref_id = :retailer_ref_id AND pt.user_type_ref_id = 2))")
-        params["retailer_ref_id"] = retailer_ref_id
-
-    if user_type and str(user_type).strip() != "":
+        ut_ref_id = auth_ctx.user_type_ref_id
+        ut_code = "RETAILER"
+    elif user_type and str(user_type).strip() != "":
         validated_ut = UserTypeService.validate_user_type(user_type, allow_all=True)
         if validated_ut != "ALL":
+            ut_code = validated_ut
             ut_ref_id = await UserTypeService.get_user_type_ref_id(db, validated_ut)
-            if ut_ref_id:
-                where_clauses.append("pt.user_type_ref_id = :user_type_ref_id")
-                params["user_type_ref_id"] = ut_ref_id
+
+    cte_sql = await _build_unified_payout_source(db)
+    if not cte_sql:
+        summary_data = {
+            "total_transactions": 0,
+            "todays_transactions": 0,
+            "success_transactions": 0,
+            "successful_transactions": 0,
+            "failed_transactions": 0,
+            "pending_transactions": 0,
+            "reversed_transactions": 0,
+            "success_rate_percentage": 0.0,
+            "total_volume": 0.0,
+            "todays_transfer_amount": 0.0,
+            "successful_amount": 0.0,
+            "pending_amount": 0.0,
+            "failed_amount": 0.0,
+            "total_charges": 0.0,
+            "todays_commission": 0.0,
+            "total_gst": 0.0,
+            "todays_gst": 0.0,
+            "todays_tds": 0.0,
+            "total_wallet_debit": 0.0,
+            "todays_wallet_debit": 0.0,
+        }
+        return {"success": True, "message": "Summary KPIs retrieved successfully", "data": summary_data, **summary_data}
+
+    where_clauses, params = _build_unified_payout_filters(
+        dialect_name=dialect_name,
+        tenant_ref_id=tenant_ref_id,
+        company_ref_id=company_ref_id,
+        retailer_ref_id=retailer_ref_id,
+        rm_ref_id=rm_ref_id,
+        effective_user_type_ref_id=ut_ref_id,
+        effective_user_type_code=ut_code,
+        start_dt=start_dt,
+        end_dt=end_dt,
+    )
 
     sql = f"""
-    SELECT 
-        COUNT(*) as total_count,
-        COUNT(CASE WHEN UPPER(pt.status) IN ('SUCCESS', 'COMPLETED', 'SETTLED') THEN 1 END) as success_count,
-        COUNT(CASE WHEN UPPER(pt.status) IN ('FAILED', 'REJECTED', 'TIMEOUT') THEN 1 END) as failed_count,
-        COUNT(CASE WHEN UPPER(pt.status) IN ('INITIATED', 'PENDING', 'PROCESSING') THEN 1 END) as pending_count,
-        COALESCE(SUM(CASE WHEN UPPER(pt.status) IN ('SUCCESS', 'COMPLETED', 'SETTLED') THEN t_amt.amount ELSE 0.00 END), 0.00) as total_volume,
-        COALESCE(SUM(CASE WHEN UPPER(pt.status) IN ('SUCCESS', 'COMPLETED', 'SETTLED') THEN t_chg.charge ELSE 0.00 END), 0.00) as total_charges,
-        COALESCE(SUM(CASE WHEN UPPER(pt.status) IN ('SUCCESS', 'COMPLETED', 'SETTLED') THEN t_gst.gst ELSE 0.00 END), 0.00) as total_gst
-    FROM public.payout_transaction pt
-    LEFT JOIN LATERAL (
-        SELECT COALESCE(SUM(t.amount), 0.00) as amount
-        FROM public.transactions t
-        WHERE t.txn_id = pt.transaction_number
-          AND UPPER(t.narration) = 'PAYOUT AMOUNT'
-    ) t_amt ON TRUE
-    LEFT JOIN LATERAL (
-        SELECT COALESCE(SUM(t.amount), 0.00) as charge
-        FROM public.transactions t
-        WHERE t.txn_id = pt.transaction_number
-          AND UPPER(t.narration) = 'PAYOUT CHARGE'
-    ) t_chg ON TRUE
-    LEFT JOIN LATERAL (
-        SELECT COALESCE(SUM(t.amount), 0.00) as gst
-        FROM public.transactions t
-        WHERE t.txn_id = pt.transaction_number
-          AND UPPER(t.narration) = 'GST'
-    ) t_gst ON TRUE
-    WHERE {" AND ".join(where_clauses)};
+    {cte_sql}
+    SELECT
+        COUNT(*) AS total_count,
+        COALESCE(SUM(CASE WHEN UPPER(COALESCE(u.status, '')) IN ('SUCCESS', 'COMPLETED', 'SETTLED') THEN 1 ELSE 0 END), 0) AS success_count,
+        COALESCE(SUM(CASE WHEN UPPER(COALESCE(u.status, '')) IN ('FAILED', 'REJECTED', 'TIMEOUT') THEN 1 ELSE 0 END), 0) AS failed_count,
+        COALESCE(SUM(CASE WHEN UPPER(COALESCE(u.status, '')) IN ('INITIATED', 'PENDING', 'PROCESSING', 'QUEUED', 'CREATED') THEN 1 ELSE 0 END), 0) AS pending_count,
+        COALESCE(SUM(CASE WHEN UPPER(COALESCE(u.status, '')) IN ('REVERSED', 'REVERSAL', 'REFUNDED') THEN 1 ELSE 0 END), 0) AS reversed_count,
+        COALESCE(SUM(CASE WHEN UPPER(COALESCE(u.status, '')) IN ('SUCCESS', 'COMPLETED', 'SETTLED') THEN COALESCE(u.amount, 0.0) ELSE 0.0 END), 0.0) AS total_volume,
+        COALESCE(SUM(CASE WHEN UPPER(COALESCE(u.status, '')) IN ('INITIATED', 'PENDING', 'PROCESSING', 'QUEUED', 'CREATED') THEN COALESCE(u.amount, 0.0) ELSE 0.0 END), 0.0) AS pending_amount,
+        COALESCE(SUM(CASE WHEN UPPER(COALESCE(u.status, '')) IN ('FAILED', 'REJECTED', 'TIMEOUT') THEN COALESCE(u.amount, 0.0) ELSE 0.0 END), 0.0) AS failed_amount,
+        COALESCE(SUM(CASE WHEN UPPER(COALESCE(u.status, '')) IN ('SUCCESS', 'COMPLETED', 'SETTLED') THEN COALESCE(u.charge, 0.0) ELSE 0.0 END), 0.0) AS total_charges,
+        COALESCE(SUM(CASE WHEN UPPER(COALESCE(u.status, '')) IN ('SUCCESS', 'COMPLETED', 'SETTLED') THEN COALESCE(u.gst, 0.0) ELSE 0.0 END), 0.0) AS total_gst,
+        COALESCE(SUM(CASE WHEN UPPER(COALESCE(u.status, '')) IN ('SUCCESS', 'COMPLETED', 'SETTLED') THEN COALESCE(u.debit, 0.0) ELSE 0.0 END), 0.0) AS total_debit
+    FROM unified_payouts u
+    WHERE {" AND ".join(where_clauses)}
     """
 
     res = await db.execute(text(sql), params)
     row = res.fetchone()
 
-    total_cnt = row[0] if row else 0
-    success_cnt = row[1] if row else 0
-    failed_cnt = row[2] if row else 0
-    pending_cnt = row[3] if row else 0
-    volume = round_curr(row[4]) if row else 0.0
-    charges = round_curr(row[5]) if row else 0.0
-    gst = round_curr(row[6]) if row else 0.0
+    total_cnt = int(row[0] or 0) if row else 0
+    success_cnt = int(row[1] or 0) if row else 0
+    failed_cnt = int(row[2] or 0) if row else 0
+    pending_cnt = int(row[3] or 0) if row else 0
+    reversed_cnt = int(row[4] or 0) if row else 0
+    volume = round_curr(row[5]) if row else 0.0
+    pending_amt = round_curr(row[6]) if row else 0.0
+    failed_amt = round_curr(row[7]) if row else 0.0
+    charges = round_curr(row[8]) if row else 0.0
+    gst = round_curr(row[9]) if row else 0.0
+    total_debit = round_curr(row[10]) if row else round_curr(volume + charges + gst)
     success_rate = round_curr((success_cnt / total_cnt * 100.0) if total_cnt > 0 else 0.0)
 
     summary_data = {
@@ -985,20 +1527,20 @@ async def get_payout_transactions_summary(
         "successful_transactions": success_cnt,
         "failed_transactions": failed_cnt,
         "pending_transactions": pending_cnt,
-        "reversed_transactions": 0,
+        "reversed_transactions": reversed_cnt,
         "success_rate_percentage": success_rate,
         "total_volume": volume,
         "todays_transfer_amount": volume,
         "successful_amount": volume,
-        "pending_amount": 0.0,
-        "failed_amount": 0.0,
+        "pending_amount": pending_amt,
+        "failed_amount": failed_amt,
         "total_charges": charges,
         "todays_commission": charges,
         "total_gst": gst,
         "todays_gst": gst,
         "todays_tds": 0.0,
-        "total_wallet_debit": round_curr(volume + charges + gst),
-        "todays_wallet_debit": round_curr(volume + charges + gst)
+        "total_wallet_debit": total_debit,
+        "todays_wallet_debit": total_debit
     }
 
     return {

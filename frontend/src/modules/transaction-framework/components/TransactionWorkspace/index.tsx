@@ -20,7 +20,7 @@ export interface TransactionWorkspaceProps {
 
 export const TransactionWorkspace: React.FC<TransactionWorkspaceProps> = ({ service }) => {
   const { selectedCustomer, isSearching, hasSearched, searchCustomer, resetCustomer } = useCustomer();
-  const { config, amount, setAmount, charges, totalPayable, pricingResult } = useTransaction(service, selectedCustomer);
+  const { config, amount, setAmount, charges, totalPayable, pricingResult, payoutTestMode, refreshTestModeStatus } = useTransaction(service, selectedCustomer);
   const { beneficiaries, selectedBeneficiary, setSelectedBeneficiary, toggleFavoriteBeneficiary, isLoading: isLoadingBeneficiaries } = useBeneficiary(selectedCustomer);
 
   return (
@@ -43,6 +43,8 @@ export const TransactionWorkspace: React.FC<TransactionWorkspaceProps> = ({ serv
         hasSearched={hasSearched}
         pricingResult={pricingResult}
         isLoadingBeneficiaries={isLoadingBeneficiaries}
+        payoutTestMode={payoutTestMode}
+        onRefreshTestModeStatus={refreshTestModeStatus}
       />
     </Box>
   );

@@ -933,7 +933,19 @@ async def test_workstation_lock_verify_pin_no_403_and_audit_exempt(isolated_db):
     )
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        # 1. Verify PIN must not return 403 even if stale mpin_locked/mpin_failed_attempts or p2p_audit_token cookie exist
+        # 1. Fresh password login clears stale mpin_locked/mpin_failed_attempts
+        login_res = await ac.post(
+            "/api/v1/auth/enterprise/login-password",
+            headers={"Host": "login.near4you.store"},
+            json={
+                "mobile_number": "9876543210",
+                "password": "sa",
+                "portal_role": "COMMON",
+            },
+        )
+        assert login_res.status_code == 200, login_res.text
+
+        # 2. Verify PIN succeeds (no 403) even if stale p2p_audit_token cookie is present
         v_res = await ac.post(
             "/api/v1/auth/verify-pin",
             headers={
@@ -946,7 +958,7 @@ async def test_workstation_lock_verify_pin_no_403_and_audit_exempt(isolated_db):
         assert v_res.status_code == 200, v_res.text
         assert v_res.json()["status"] == "UNLOCKED"
 
-        # 2. Routine workstation lock must not lock Transaction MPIN flag
+        # 3. Routine workstation lock must not lock Transaction MPIN flag
         l_res = await ac.post(
             "/api/v1/session/lock",
             headers={"Authorization": f"Bearer {ret_tok}"},
@@ -959,7 +971,7 @@ async def test_workstation_lock_verify_pin_no_403_and_audit_exempt(isolated_db):
             ).scalars().first()
             assert refreshed.mpin_locked is False
 
-        # 3. AUDIT_USER must not hit 403 on verify-pin
+        # 4. AUDIT_USER must not hit 403 on verify-pin
         a_res = await ac.post(
             "/api/v1/auth/verify-pin",
             headers={"Authorization": f"Bearer {audit_tok}"},

@@ -996,14 +996,18 @@ async def get_transaction_ledger_summary(
     db: AsyncSession = Depends(get_db)
 ):
     start_dt, end_dt = parse_date_range(from_date, to_date)
-    filters = [
+    scope_filters = []
+    if not ctx.is_super_admin and domain_ctx.company_id:
+        scope_filters.append(TransactionLedgerModel.company_id == uuid.UUID(domain_ctx.company_id))
+    elif company_id:
+        scope_filters.append(TransactionLedgerModel.company_id == company_id)
+    elif tenant_id:
+        scope_filters.append(TransactionLedgerModel.tenant_id == tenant_id)
+
+    filters = list(scope_filters) + [
         TransactionLedgerModel.created_date >= start_dt,
         TransactionLedgerModel.created_date <= end_dt
     ]
-    if not ctx.is_super_admin and domain_ctx.company_id:
-        filters.append(TransactionLedgerModel.company_id == uuid.UUID(domain_ctx.company_id))
-    elif tenant_id:
-        filters.append(TransactionLedgerModel.tenant_id == tenant_id)
 
     stmt = select(
         func.coalesce(func.sum(TransactionLedgerModel.debit), 0.0).label("total_debit"),
@@ -1015,8 +1019,31 @@ async def get_transaction_ledger_summary(
 
     total_debit = float(res[0]) if res else 0.0
     total_credit = float(res[1]) if res else 0.0
-    opening_balance = 500000.00
-    closing_balance = opening_balance + total_credit - total_debit
+
+    # Derive true chronological opening balance from database ledger (never hardcode)
+    prior_stmt = (
+        select(TransactionLedgerModel.balance)
+        .where(and_(*(list(scope_filters) + [TransactionLedgerModel.created_date < start_dt])))
+        .order_by(desc(TransactionLedgerModel.created_date))
+        .limit(1)
+    )
+    prior_bal = (await db.execute(prior_stmt)).scalar()
+    if prior_bal is not None:
+        opening_balance = round(float(prior_bal), 2)
+    else:
+        first_stmt = (
+            select(TransactionLedgerModel.balance, TransactionLedgerModel.credit, TransactionLedgerModel.debit)
+            .where(and_(*filters))
+            .order_by(TransactionLedgerModel.created_date.asc())
+            .limit(1)
+        )
+        first_row = (await db.execute(first_stmt)).fetchone()
+        if first_row:
+            opening_balance = round(float(first_row[0]) - float(first_row[1] or 0.0) + float(first_row[2] or 0.0), 2)
+        else:
+            opening_balance = 0.0
+
+    closing_balance = round(opening_balance + total_credit - total_debit, 2)
 
     return {
         "status": "SUCCESS",

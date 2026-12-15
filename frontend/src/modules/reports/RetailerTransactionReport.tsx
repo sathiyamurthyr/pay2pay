@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Link from "next/link";
 import {
   Box,
@@ -59,6 +59,7 @@ import OpenInNewIcon from "@mui/icons-material/OpenInNew";
 
 import { useCompanyBranding } from "@/hooks/useCompanyBranding";
 import { useRetailerStore } from "@/stores/use-retailer-store";
+import apiClient from "@/lib/api";
 
 export const formatToIstYmd = (dateObj: Date = new Date()): string => {
   return new Intl.DateTimeFormat("en-CA", {
@@ -78,6 +79,43 @@ export interface TransactionReportSummary {
   pending_transactions: number;
   failed_transactions: number;
   reversed_transactions: number;
+  main_wallet_balance?: number;
+  test_wallet_balance?: number;
+  latest_main_ledger_closing_balance?: number;
+  latest_test_ledger_closing_balance?: number;
+  main_variance?: number;
+  is_main_reconciled?: boolean;
+  reconciliation?: {
+    main_wallet: {
+      wallet_type: string;
+      db_balance: number;
+      ledger_opening_balance: number;
+      period_opening_balance?: number;
+      total_credit: number;
+      total_debit: number;
+      expected_closing_balance: number;
+      latest_ledger_closing_balance: number;
+      variance: number;
+      is_reconciled: boolean;
+      entry_count: number;
+    };
+    test_wallet: {
+      wallet_type: string;
+      db_balance: number;
+      has_db_wallet?: boolean;
+      ledger_opening_balance: number;
+      period_opening_balance?: number;
+      total_credit: number;
+      total_debit: number;
+      expected_closing_balance: number;
+      latest_ledger_closing_balance: number;
+      variance: number;
+      is_reconciled: boolean;
+      entry_count: number;
+    };
+    has_mixed_wallets?: boolean;
+    mixed_wallet_difference?: number;
+  };
 }
 
 export interface TransactionReportItem {
@@ -126,6 +164,7 @@ export interface TransactionReportItem {
   date?: string;
   time?: string;
   status: string;
+  is_mock?: boolean;
   raw_status?: string;
   company?: string;
   retailer?: string;
@@ -140,8 +179,28 @@ export interface TransactionReportItem {
 const SERVICE_BADGES: Record<string, { label: string; bg: string; text: string; border: string }> = {
   PAYOUT: { label: "Payout", bg: "#EFF6FF", text: "#1D4ED8", border: "#BFDBFE" },
   Payout: { label: "Payout", bg: "#EFF6FF", text: "#1D4ED8", border: "#BFDBFE" },
+  PAYOUT_TEST: { label: "Payout (Test)", bg: "#EFF6FF", text: "#1D4ED8", border: "#BFDBFE" },
+  "Payout (Test)": { label: "Payout (Test)", bg: "#EFF6FF", text: "#1D4ED8", border: "#BFDBFE" },
   "Payout Reversal": { label: "Payout Reversal", bg: "#F5F3FF", text: "#6D28D9", border: "#DDD6FE" },
+  "Payout Reversal (Test)": { label: "Payout Reversal (Test)", bg: "#F5F3FF", text: "#6D28D9", border: "#DDD6FE" },
   PAYOUT_REVERSAL: { label: "Payout Reversal", bg: "#F5F3FF", text: "#6D28D9", border: "#DDD6FE" },
+  PAYIN: { label: "PayIn Top-Up", bg: "#F0FDF4", text: "#15803D", border: "#BBF7D0" },
+  PAYIN_TEST: { label: "PayIn Top-Up (Test)", bg: "#F0FDF4", text: "#15803D", border: "#BBF7D0" },
+  "PayIn Top-Up (Test)": { label: "PayIn Top-Up (Test)", bg: "#F0FDF4", text: "#15803D", border: "#BBF7D0" },
+  CREDIT_CARD: { label: "Credit Card Payment", bg: "#FDF2F8", text: "#BE185D", border: "#FBCFE8" },
+  "Credit Card Payment": { label: "Credit Card Payment", bg: "#FDF2F8", text: "#BE185D", border: "#FBCFE8" },
+  CC_BILL_PAY_TEST: { label: "Credit Card Payment (Test)", bg: "#FDF2F8", text: "#BE185D", border: "#FBCFE8" },
+  "Credit Card Payment (Test)": { label: "Credit Card Payment (Test)", bg: "#FDF2F8", text: "#BE185D", border: "#FBCFE8" },
+  CC_BILL_PAY_BULK_TEST: { label: "Credit Card Bulk Payment (Test)", bg: "#FDF2F8", text: "#BE185D", border: "#FBCFE8" },
+  "Credit Card Bulk Payment (Test)": { label: "Credit Card Bulk Payment (Test)", bg: "#FDF2F8", text: "#BE185D", border: "#FBCFE8" },
+  QR_CODE: { label: "QR Code Payment", bg: "#F5F3FF", text: "#6D28D9", border: "#DDD6FE" },
+  "QR Code Payment": { label: "QR Code Payment", bg: "#F5F3FF", text: "#6D28D9", border: "#DDD6FE" },
+  QR_TEST: { label: "QR Code Payment (Test)", bg: "#F5F3FF", text: "#6D28D9", border: "#DDD6FE" },
+  "QR Code Payment (Test)": { label: "QR Code Payment (Test)", bg: "#F5F3FF", text: "#6D28D9", border: "#DDD6FE" },
+  MOCK_COMMISSION: { label: "Commission Credit (Test)", bg: "#ECFDF5", text: "#047857", border: "#A7F3D0" },
+  "Commission Credit (Test)": { label: "Commission Credit (Test)", bg: "#ECFDF5", text: "#047857", border: "#A7F3D0" },
+  MOCK_GST: { label: "GST Charge (Test)", bg: "#FFF7ED", text: "#C2410C", border: "#FED7AA" },
+  "GST Charge (Test)": { label: "GST Charge (Test)", bg: "#FFF7ED", text: "#C2410C", border: "#FED7AA" },
   DMT: { label: "DMT Transfer", bg: "#ECFDF5", text: "#047857", border: "#A7F3D0" },
   "DMT Transfer": { label: "DMT Transfer", bg: "#ECFDF5", text: "#047857", border: "#A7F3D0" },
   "DMT Reversal": { label: "DMT Reversal", bg: "#F5F3FF", text: "#6D28D9", border: "#DDD6FE" },
@@ -309,7 +368,7 @@ export const RetailerTransactionReport: React.FC = () => {
       : branding?.company_code === "PAY2PAY"
       ? "#1E40AF"
       : "#D4AF37");
-  const { outlet } = useRetailerStore();
+  const { outlet, wallet: storeWallet, syncBalance } = useRetailerStore();
 
   // State: Authoritative Data
   const [items, setItems] = useState<TransactionReportItem[]>([]);
@@ -328,6 +387,7 @@ export const RetailerTransactionReport: React.FC = () => {
   const [serviceFilter, setServiceFilter] = useState<string>("ALL");
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
   const [creditDebitFilter, setCreditDebitFilter] = useState<string>("ALL");
+  const [walletFilter, setWalletFilter] = useState<string>("ALL");
   const [activePreset, setActivePreset] = useState<string>("TODAY");
   const [fromDate, setFromDate] = useState<string>(() => formatToIstYmd());
   const [toDate, setToDate] = useState<string>(() => formatToIstYmd());
@@ -346,6 +406,9 @@ export const RetailerTransactionReport: React.FC = () => {
   const [snackbarOpen, setSnackbarOpen] = useState<boolean>(false);
   const [snackbarMsg, setSnackbarMsg] = useState<string>("");
 
+  const fetchAbortRef = useRef<AbortController | null>(null);
+  const detailAbortRef = useRef<AbortController | null>(null);
+
   const showToast = (msg: string) => {
     setSnackbarMsg(msg);
     setSnackbarOpen(true);
@@ -359,115 +422,128 @@ export const RetailerTransactionReport: React.FC = () => {
   };
 
   // Fetch Report Data directly from live Backend API
-  const fetchData = useCallback(async () => {
+  const fetchData = useCallback(async (overrideDates?: { from?: string; to?: string }) => {
+    fetchAbortRef.current?.abort();
+    const controller = new AbortController();
+    fetchAbortRef.current = controller;
+
     setIsLoading(true);
     try {
-      const q = new URLSearchParams({
-        page: (page + 1).toString(),
-        limit: rowsPerPage.toString(),
+      const effFrom = overrideDates?.from !== undefined ? overrideDates.from : fromDate;
+      const effTo = overrideDates?.to !== undefined ? overrideDates.to : toDate;
+      const params: Record<string, string | number> = {
+        page: page + 1,
+        limit: rowsPerPage,
+      };
+
+      if (effFrom) params.from_date = effFrom;
+      if (effTo) params.to_date = effTo;
+      if (globalSearch.trim()) params.search = globalSearch.trim();
+      if (serviceFilter !== "ALL") params.service = serviceFilter;
+      if (statusFilter !== "ALL") params.status = statusFilter;
+      if (creditDebitFilter !== "ALL") params.entry_type = creditDebitFilter;
+      if (walletFilter !== "ALL") params.wallet = walletFilter;
+
+      const res = await apiClient.get("/transactions/report", {
+        params,
+        headers: {
+          "Cache-Control": "no-cache, no-store, must-revalidate",
+          Pragma: "no-cache",
+        },
+        signal: controller.signal,
       });
 
-      if (fromDate) q.append("from_date", fromDate);
-      if (toDate) q.append("to_date", toDate);
-      if (globalSearch.trim()) q.append("search", globalSearch.trim());
-      if (serviceFilter !== "ALL") q.append("service", serviceFilter);
-      if (statusFilter !== "ALL") q.append("status", statusFilter);
-      if (creditDebitFilter !== "ALL") q.append("entry_type", creditDebitFilter);
+      if (controller.signal.aborted) return;
 
-      const token = typeof window !== "undefined" ? (
-        document.cookie.split("; ").find(r => 
-          r.startsWith("p2p_access_token=") || 
-          r.startsWith("pay2pay_access_token=") ||
-          r.startsWith("pay2pay_auth_token=") ||
-          r.startsWith("access_token=")
-        )?.split("=")[1] || ""
-      ) : "";
+      const json = res.data || {};
+      const rawItems: TransactionReportItem[] = Array.isArray(json.data)
+        ? json.data
+        : Array.isArray(json.items)
+        ? json.items
+        : Array.isArray(json)
+        ? json
+        : Array.isArray(json.data?.items)
+        ? json.data.items
+        : [];
 
-      const headers: Record<string, string> = {};
-      if (token && token.trim().length > 10) {
-        headers["Authorization"] = `Bearer ${token.trim()}`;
-      }
+      const total = json.pagination?.total_records ?? json.total_records ?? rawItems.length;
 
-      const res = await fetch(`/api/v1/transactions/report?${q.toString()}`, {
-        headers,
-        credentials: "include",
-        cache: "no-store",
-      });
+      setItems(rawItems);
+      setTotalRecords(total);
 
-      if (res.ok) {
-        const json = await res.json();
-        const rawItems: TransactionReportItem[] = Array.isArray(json.data)
-          ? json.data
-          : Array.isArray(json.items)
-          ? json.items
-          : Array.isArray(json)
-          ? json
-          : Array.isArray(json.data?.items)
-          ? json.data.items
-          : [];
-
-        const total = json.pagination?.total_records ?? json.total_records ?? rawItems.length;
-
-        setItems(rawItems);
-        setTotalRecords(total);
-
-        if (json.summary) {
-          setSummary(json.summary);
-        } else {
-          let totVol = 0, totCr = 0, totDr = 0, succCount = 0;
-          rawItems.forEach((r: any) => {
-            const amt = Number(r.amount ?? r.txn_amt ?? 0);
-            const opBal = Number(r.opening_bal ?? r.pre_bal ?? r.previous_balance ?? 0);
-            const clBal = Number(r.closing_bal ?? r.cls_bal ?? r.current_balance ?? 0);
-            const entry = (r.entry || r.entry_type || r.cr_dr || r.type || "").toUpperCase();
-            const isCredit = entry === "CR" || entry === "CREDIT" || (r.cr_amt || r.cr || 0) > 0 || (clBal > opBal && amt > 0);
-            const isSuccess = ["SUCCESS", "COMPLETED", "SETTLED"].includes((r.status || "").toUpperCase());
-            if (isSuccess) {
-              if (isCredit) {
-                totCr += (r.cr_amt || r.cr || amt);
-              } else {
-                totDr += (r.dr_amt || r.dr || amt);
-              }
-              totVol += amt;
-              succCount++;
-            }
-          });
-          const failedCount = rawItems.filter((r: any) => ["FAILED", "REJECTED", "TIMEOUT"].includes((r.status || "").toUpperCase())).length;
-          const pendingCount = rawItems.filter((r: any) => ["PENDING", "PROCESSING", "INITIATED"].includes((r.status || "").toUpperCase())).length;
-          const reversedCount = rawItems.filter((r: any) => ["REVERSED", "REFUNDED"].includes((r.status || "").toUpperCase())).length;
-          setSummary({
-            total_transactions: total,
-            total_volume: totVol,
-            total_credit: totCr,
-            total_debit: totDr,
-            successful_transactions: succCount,
-            pending_transactions: pendingCount,
-            failed_transactions: failedCount,
-            reversed_transactions: reversedCount,
-            success_rate: total > 0 ? Math.round((succCount / total) * 100) : 0,
-          });
-        }
-        setLastUpdatedTime(new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }));
+      if (json.summary) {
+        setSummary(json.summary);
       } else {
-        const errJson = await res.json().catch(() => null);
-        const errMsg = errJson?.detail?.message || errJson?.message || "Failed to load transactions for selected date range";
-        showToast(errMsg);
-        setItems([]);
-        setTotalRecords(0);
+        let totVol = 0, totCr = 0, totDr = 0, succCount = 0;
+        rawItems.forEach((r: TransactionReportItem) => {
+          const amt = Number(r.amount ?? r.txn_amt ?? 0);
+          const opBal = Number(r.opening_bal ?? r.pre_bal ?? r.previous_balance ?? 0);
+          const clBal = Number(r.closing_bal ?? r.cls_bal ?? r.current_balance ?? 0);
+          const entry = (r.entry || r.entry_type || r.cr_dr || r.type || "").toUpperCase();
+          const isCredit = entry === "CR" || entry === "CREDIT" || (r.cr_amt || r.cr || 0) > 0 || (clBal > opBal && amt > 0);
+          const isSuccess = ["SUCCESS", "COMPLETED", "SETTLED"].includes((r.status || "").toUpperCase());
+          if (isSuccess) {
+            if (isCredit) {
+              totCr += (r.cr_amt || r.cr || amt);
+            } else {
+              totDr += (r.dr_amt || r.dr || amt);
+            }
+            totVol += amt;
+            succCount++;
+          }
+        });
+        const failedCount = rawItems.filter((r: TransactionReportItem) => ["FAILED", "REJECTED", "TIMEOUT"].includes((r.status || "").toUpperCase())).length;
+        const pendingCount = rawItems.filter((r: TransactionReportItem) => ["PENDING", "PROCESSING", "INITIATED"].includes((r.status || "").toUpperCase())).length;
+        const reversedCount = rawItems.filter((r: TransactionReportItem) => ["REVERSED", "REFUNDED"].includes((r.status || "").toUpperCase())).length;
+        setSummary({
+          total_transactions: total,
+          total_volume: totVol,
+          total_credit: totCr,
+          total_debit: totDr,
+          successful_transactions: succCount,
+          pending_transactions: pendingCount,
+          failed_transactions: failedCount,
+          reversed_transactions: reversedCount,
+        });
       }
-    } catch (err) {
+      setLastUpdatedTime(new Date().toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" }));
+    } catch (err: unknown) {
+      const errObj = err as { name?: string; message?: string; response?: { data?: { detail?: { message?: string }; message?: string } } };
+      if (errObj?.name === "CanceledError" || errObj?.name === "AbortError") return;
+      const errMsg =
+        errObj?.response?.data?.detail?.message ||
+        errObj?.response?.data?.message ||
+        errObj?.message ||
+        "Failed to load transactions for selected date range";
+      showToast(errMsg);
       console.error("Failed to fetch transaction report:", err);
       setItems([]);
       setTotalRecords(0);
     } finally {
-      setIsLoading(false);
-      setIsRefreshing(false);
+      if (!controller.signal.aborted) {
+        setIsLoading(false);
+        setIsRefreshing(false);
+      }
     }
-  }, [page, rowsPerPage, serviceFilter, statusFilter, creditDebitFilter, fromDate, toDate, globalSearch]);
+  }, [page, rowsPerPage, serviceFilter, statusFilter, creditDebitFilter, walletFilter, fromDate, toDate, globalSearch]);
 
   useEffect(() => {
-    fetchData();
+    void syncBalance(true);
+  }, [syncBalance]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void fetchData();
+    }, 0);
+    return () => clearTimeout(timer);
   }, [fetchData]);
+
+  useEffect(() => {
+    return () => {
+      fetchAbortRef.current?.abort();
+      detailAbortRef.current?.abort();
+    };
+  }, []);
 
   // Prevent background page scrolling and double scrollbars when drawer is open
   useEffect(() => {
@@ -484,41 +560,38 @@ export const RetailerTransactionReport: React.FC = () => {
   }, [drawerOpen]);
 
   const openDetailsDrawer = useCallback(async (item: TransactionReportItem) => {
+    detailAbortRef.current?.abort();
+    const controller = new AbortController();
+    detailAbortRef.current = controller;
+
     setSelectedTxn(item);
     setTxnDetails(null);
     setDrawerOpen(true);
     setIsLoadingDetails(true);
 
     try {
-      const token = typeof window !== "undefined" ? (
-        document.cookie.split("; ").find(r => 
-          r.startsWith("p2p_access_token=") || 
-          r.startsWith("pay2pay_access_token=") ||
-          r.startsWith("pay2pay_auth_token=") ||
-          r.startsWith("access_token=")
-        )?.split("=")[1] || ""
-      ) : "";
-
-      const headers: Record<string, string> = {};
-      if (token && token.trim().length > 10) {
-        headers["Authorization"] = `Bearer ${token.trim()}`;
-      }
-
-      const res = await fetch(`/api/v1/transactions/${encodeURIComponent(item.txn_id)}`, {
-        headers,
-        credentials: "include",
+      const res = await apiClient.get(`/transactions/${encodeURIComponent(item.txn_id)}`, {
+        headers: {
+          "Cache-Control": "no-cache, no-store, must-revalidate",
+          Pragma: "no-cache",
+        },
+        signal: controller.signal,
       });
 
-      if (res.ok) {
-        const json = await res.json();
-        if (json.success && json.data) {
-          setTxnDetails(json.data);
-        }
+      if (controller.signal.aborted) return;
+      const json = res.data;
+      if (json?.success && json?.data) {
+        setTxnDetails(json.data);
       }
-    } catch (e) {
-      console.warn("Could not fetch full transaction details:", e);
+    } catch (e: unknown) {
+      const errObj = e as { name?: string };
+      if (errObj?.name !== "CanceledError" && errObj?.name !== "AbortError") {
+        console.warn("Could not fetch full transaction details:", e);
+      }
     } finally {
-      setIsLoadingDetails(false);
+      if (!controller.signal.aborted) {
+        setIsLoadingDetails(false);
+      }
     }
   }, []);
 
@@ -640,6 +713,7 @@ export const RetailerTransactionReport: React.FC = () => {
     setServiceFilter("ALL");
     setStatusFilter("ALL");
     setCreditDebitFilter("ALL");
+    setWalletFilter("ALL");
     handleDatePreset("TODAY");
     showToast("Filters reset to default");
   };
@@ -1615,6 +1689,141 @@ export const RetailerTransactionReport: React.FC = () => {
         </Stack>
       </Paper>
 
+      {/* ── 3B. AUTHORITATIVE WALLET BALANCE vs LEDGER RECONCILIATION ── */}
+      {summary?.reconciliation && (
+        <Paper
+          elevation={0}
+          sx={{
+            p: 1.75,
+            borderRadius: "14px",
+            bgcolor: "#FFFFFF",
+            border: summary.reconciliation.main_wallet.is_reconciled
+              ? "1px solid #CBD5E1"
+              : "1px solid #FCA5A5",
+            boxShadow: "0 2px 8px rgba(0, 0, 0, 0.04)",
+            mb: 2.5,
+          }}
+        >
+          <Stack
+            direction={{ xs: "column", md: "row" }}
+            spacing={2}
+            alignItems={{ xs: "stretch", md: "center" }}
+            justifyContent="space-between"
+          >
+            {/* Main Wallet Reconciliation */}
+            <Box sx={{ flex: 1 }}>
+              <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 0.6 }}>
+                <Typography sx={{ fontSize: "12px", fontWeight: 800, color: "#0F172A", textTransform: "uppercase", letterSpacing: "0.4px" }}>
+                  Main Wallet Reconciliation
+                </Typography>
+                <Chip
+                  size="small"
+                  label={
+                    summary.reconciliation.main_wallet.is_reconciled
+                      ? "RECONCILED"
+                      : `VARIANCE ₹${Math.abs(summary.reconciliation.main_wallet.variance).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`
+                  }
+                  sx={{
+                    height: 20,
+                    fontSize: "10px",
+                    fontWeight: 800,
+                    bgcolor: summary.reconciliation.main_wallet.is_reconciled ? "#DCFCE7" : "#FEE2E2",
+                    color: summary.reconciliation.main_wallet.is_reconciled ? "#15803D" : "#B91C1C",
+                    border: summary.reconciliation.main_wallet.is_reconciled ? "1px solid #86EFAC" : "1px solid #FCA5A5",
+                  }}
+                />
+              </Stack>
+              <Stack direction="row" spacing={2.5} flexWrap="wrap">
+                <Box>
+                  <Typography variant="caption" sx={{ color: "#64748B", fontSize: "11px", display: "block" }}>
+                    Authoritative DB / Header Balance
+                  </Typography>
+                  <Typography sx={{ fontSize: "14px", fontWeight: 800, color: brandPrimary, fontFamily: "monospace" }}>
+                    ₹{Number(summary.reconciliation.main_wallet.db_balance ?? storeWallet.mainBalance ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                  </Typography>
+                </Box>
+                <Box>
+                  <Typography variant="caption" sx={{ color: "#64748B", fontSize: "11px", display: "block" }}>
+                    Latest Main Ledger Closing
+                  </Typography>
+                  <Typography sx={{ fontSize: "14px", fontWeight: 800, color: "#0F172A", fontFamily: "monospace" }}>
+                    ₹{Number(summary.reconciliation.main_wallet.latest_ledger_closing_balance ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                  </Typography>
+                </Box>
+                <Box>
+                  <Typography variant="caption" sx={{ color: "#64748B", fontSize: "11px", display: "block" }}>
+                    All-Time Main CR / DR ({summary.reconciliation.main_wallet.entry_count} entries)
+                  </Typography>
+                  <Typography sx={{ fontSize: "12px", fontWeight: 700, color: "#334155", fontFamily: "monospace" }}>
+                    Open ₹{Number(summary.reconciliation.main_wallet.ledger_opening_balance ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })} + CR ₹{Number(summary.reconciliation.main_wallet.total_credit ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })} - DR ₹{Number(summary.reconciliation.main_wallet.total_debit ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                  </Typography>
+                </Box>
+              </Stack>
+            </Box>
+
+            {/* Test Mode Isolated Wallet Reconciliation (shown when active) */}
+            {(summary.reconciliation.test_wallet.entry_count > 0 || summary.reconciliation.test_wallet.has_db_wallet) && (
+              <Box
+                sx={{
+                  pl: { md: 2.5 },
+                  borderLeft: { md: "1px dashed #CBD5E1" },
+                  pt: { xs: 1.5, md: 0 },
+                  borderTop: { xs: "1px dashed #CBD5E1", md: "none" },
+                }}
+              >
+                <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 0.6 }}>
+                  <Typography sx={{ fontSize: "12px", fontWeight: 800, color: "#92400E", textTransform: "uppercase", letterSpacing: "0.4px" }}>
+                    Isolated Test Wallet
+                  </Typography>
+                  <Chip
+                    size="small"
+                    label="TEST_WALLET"
+                    sx={{
+                      height: 20,
+                      fontSize: "10px",
+                      fontWeight: 800,
+                      bgcolor: "#FEF3C7",
+                      color: "#B45309",
+                      border: "1px solid #FDE68A",
+                    }}
+                  />
+                </Stack>
+                <Stack direction="row" spacing={2} alignItems="center" flexWrap="wrap">
+                  <Box>
+                    <Typography variant="caption" sx={{ color: "#64748B", fontSize: "11px", display: "block" }}>
+                      Test Wallet DB / Latest Closing
+                    </Typography>
+                    <Typography sx={{ fontSize: "13.5px", fontWeight: 800, color: "#B45309", fontFamily: "monospace" }}>
+                      ₹{Number(summary.reconciliation.test_wallet.db_balance ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                      {" / "}
+                      ₹{Number(summary.reconciliation.test_wallet.latest_ledger_closing_balance ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                    </Typography>
+                  </Box>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    onClick={() => {
+                      setWalletFilter(walletFilter === "MAIN" ? "ALL" : "MAIN");
+                      setPage(0);
+                    }}
+                    sx={{
+                      textTransform: "none",
+                      fontSize: "11px",
+                      fontWeight: 700,
+                      borderRadius: "8px",
+                      color: brandPrimary,
+                      borderColor: `${brandPrimary}55`,
+                    }}
+                  >
+                    {walletFilter === "MAIN" ? "Show All Wallets" : "Filter Main Wallet Only"}
+                  </Button>
+                </Stack>
+              </Box>
+            )}
+          </Stack>
+        </Paper>
+      )}
+
       {/* ── 4. SEARCH + FILTER TOOLBAR ── */}
       <Paper
         elevation={0}
@@ -1706,7 +1915,10 @@ export const RetailerTransactionReport: React.FC = () => {
                 }}
               >
                 <MenuItem value="ALL" sx={{ fontSize: "12.5px" }}>All Services</MenuItem>
+                <MenuItem value="PAYIN" sx={{ fontSize: "12.5px" }}>PayIn (Add Money)</MenuItem>
                 <MenuItem value="PAYOUT" sx={{ fontSize: "12.5px" }}>Payout</MenuItem>
+                <MenuItem value="CREDIT_CARD" sx={{ fontSize: "12.5px" }}>Credit Card</MenuItem>
+                <MenuItem value="QR_CODE" sx={{ fontSize: "12.5px" }}>QR Code</MenuItem>
                 <MenuItem value="BENE_VERIFY" sx={{ fontSize: "12.5px" }}>Bene Verify</MenuItem>
                 <MenuItem value="DMT" sx={{ fontSize: "12.5px" }}>DMT Transfer</MenuItem>
                 <MenuItem value="AEPS" sx={{ fontSize: "12.5px" }}>AEPS</MenuItem>
@@ -1774,6 +1986,33 @@ export const RetailerTransactionReport: React.FC = () => {
               </Select>
             </FormControl>
 
+            {/* Wallet Scope Filter */}
+            <FormControl size="small" sx={{ minWidth: 145, flexGrow: { xs: 1, sm: 0 } }}>
+              <Select
+                value={walletFilter}
+                onChange={(e) => {
+                  setWalletFilter(e.target.value);
+                  setPage(0);
+                }}
+                displayEmpty
+                sx={{
+                  height: "40px",
+                  fontSize: "12.5px",
+                  fontWeight: 600,
+                  bgcolor: "#F8FAFC",
+                  color: "#0F172A",
+                  borderRadius: "8px",
+                  border: "1px solid #CBD5E1",
+                  "& fieldset": { border: "none" },
+                  "& .MuiSvgIcon-root": { color: "#64748B" },
+                }}
+              >
+                <MenuItem value="ALL" sx={{ fontSize: "12.5px" }}>All Wallets</MenuItem>
+                <MenuItem value="MAIN" sx={{ fontSize: "12.5px" }}>Main Wallet (Live)</MenuItem>
+                <MenuItem value="TEST_WALLET" sx={{ fontSize: "12.5px", color: "#B45309" }}>Test Wallet (Sandbox)</MenuItem>
+              </Select>
+            </FormControl>
+
             {/* Reset Filters */}
             <Button
               variant="outlined"
@@ -1800,11 +2039,21 @@ export const RetailerTransactionReport: React.FC = () => {
             </Button>
 
             {/* Refresh */}
-            <Tooltip title="Refresh Ledger">
+            <Tooltip title="Refresh Ledger & Sync Wallet">
               <IconButton
                 onClick={() => {
                   setIsRefreshing(true);
-                  fetchData();
+                  void syncBalance(true);
+                  if (activePreset === "TODAY") {
+                    const todayNow = formatToIstYmd();
+                    setFromDate(todayNow);
+                    setToDate(todayNow);
+                    setCustomFrom(todayNow);
+                    setCustomTo(todayNow);
+                    void fetchData({ from: todayNow, to: todayNow });
+                  } else {
+                    void fetchData();
+                  }
                 }}
                 disabled={isLoading || isRefreshing}
                 sx={{
@@ -2029,6 +2278,20 @@ export const RetailerTransactionReport: React.FC = () => {
                                 }}
                               />
                             )}
+                            {(row.is_mock || String(row.wallet || "").toUpperCase() === "TEST_WALLET") && (
+                              <Chip
+                                label="TEST"
+                                size="small"
+                                sx={{
+                                  height: "16px",
+                                  fontSize: "9px",
+                                  fontWeight: 800,
+                                  bgcolor: "#FEF3C7",
+                                  color: "#B45309",
+                                  border: "1px solid #FDE68A",
+                                }}
+                              />
+                            )}
                             {row.component && row.component !== "Principal" && row.component !== "Reversal" && (
                               <Chip
                                 label={row.component}
@@ -2085,7 +2348,25 @@ export const RetailerTransactionReport: React.FC = () => {
 
                         {/* 5. Closing Balance */}
                         <TableCell sx={{ px: 1.5, fontSize: "12.5px", fontWeight: 700, color: "#0F172A", whiteSpace: "nowrap" }}>
-                          ₹{closingBal.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                          <Box>
+                            ₹{closingBal.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                          </Box>
+                          <Typography
+                            variant="caption"
+                            sx={{
+                              fontSize: "9.5px",
+                              fontWeight: 700,
+                              color:
+                                row.is_mock || String(row.wallet || "").toUpperCase() === "TEST_WALLET"
+                                  ? "#B45309"
+                                  : "#64748B",
+                              display: "block",
+                            }}
+                          >
+                            {row.is_mock || String(row.wallet || "").toUpperCase() === "TEST_WALLET"
+                              ? "TEST WALLET"
+                              : `${String(row.wallet || "MAIN").toUpperCase()} WALLET`}
+                          </Typography>
                         </TableCell>
 
                         {/* 6. Status */}
@@ -2818,7 +3099,7 @@ export const RetailerTransactionReport: React.FC = () => {
                 )}
 
                 {/* 7A. Mobile Recharge / Operator Details Card */}
-                {(svc?.operator_name || svc?.masked_mobile || svc?.consumer_no) && (
+                {(svc?.operator_name || svc?.mobile_number || svc?.masked_mobile || svc?.consumer_no) && (
                   <Paper
                     elevation={0}
                     sx={{
@@ -2842,13 +3123,13 @@ export const RetailerTransactionReport: React.FC = () => {
                           </Typography>
                         </Box>
                       )}
-                      {(svc.masked_mobile || svc.consumer_no) && (
+                      {(svc.mobile_number || svc.masked_mobile || svc.consumer_no) && (
                         <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                           <Typography sx={{ fontSize: "12px", color: "#475569", fontWeight: 500 }}>
                             {svc.consumer_no ? "Consumer / Mobile" : "Mobile Number"}
                           </Typography>
                           <Typography sx={{ fontSize: "12.5px", fontWeight: 700, fontFamily: "monospace", color: "#0F172A" }}>
-                            {svc.consumer_no || svc.masked_mobile}
+                            {svc.consumer_no || svc.mobile_number || svc.masked_mobile}
                           </Typography>
                         </Box>
                       )}

@@ -217,7 +217,8 @@ class WalletLedgerAuditService:
         status: Optional[str],
         search: Optional[str],
         tenant_ref_id: int = 1,
-        company_ref_id: Optional[int] = None
+        company_ref_id: Optional[int] = None,
+        wallet_type: Optional[str] = None,
     ) -> Tuple[List[str], Dict[str, Any]]:
         where_clauses = [
             "COALESCE(t.tenant_ref_id, r.tenant_ref_id, 1) = :tenant_ref_id",
@@ -318,6 +319,17 @@ class WalletLedgerAuditService:
             where_clauses.append("UPPER(t.status) = :status_val")
             params["status_val"] = status.strip().upper()
 
+        # Wallet Type Filter
+        if wallet_type and wallet_type.strip().upper() not in ("ALL", "NONE", ""):
+            wt_up = wallet_type.strip().upper()
+            if wt_up == "MAIN":
+                where_clauses.append("UPPER(COALESCE(t.wallet_type, 'MAIN')) NOT IN ('TEST_WALLET', 'MOCK_SANDBOX', 'TEST_ISOLATED')")
+            elif wt_up in ("TEST_WALLET", "TEST", "MOCK", "MOCK_SANDBOX"):
+                where_clauses.append("UPPER(COALESCE(t.wallet_type, 'MAIN')) IN ('TEST_WALLET', 'MOCK_SANDBOX', 'TEST_ISOLATED')")
+            else:
+                where_clauses.append("UPPER(COALESCE(t.wallet_type, 'MAIN')) = :wallet_type_val")
+                params["wallet_type_val"] = wt_up
+
         # Global Search
         if search and search.strip():
             s_val = f"%{search.strip()}%"
@@ -358,7 +370,8 @@ class WalletLedgerAuditService:
         sort_by: Optional[str] = "created_at",
         sort_order: Optional[str] = "DESC",
         tenant_ref_id: int = 1,
-        company_ref_id: Optional[int] = None
+        company_ref_id: Optional[int] = None,
+        wallet_type: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Executes unified audit query joining business transactions with wallet ledgers,
@@ -378,7 +391,8 @@ class WalletLedgerAuditService:
             status=status,
             search=search,
             tenant_ref_id=tenant_ref_id,
-            company_ref_id=company_ref_id
+            company_ref_id=company_ref_id,
+            wallet_type=wallet_type,
         )
 
         # Base CTEs
@@ -775,6 +789,21 @@ class WalletLedgerAuditService:
             items.append(item)
 
         # Dataset reconciliation counts from database execution
+        wallet_recon = None
+        if user_ref_id is not None and int(user_ref_id) > 0:
+            try:
+                from app.application.wallet_reconciliation_service import WalletReconciliationService
+                wallet_recon = await WalletReconciliationService.get_wallet_ledger_reconciliation(
+                    db,
+                    retailer_ref_id=int(user_ref_id),
+                    company_ref_id=company_ref_id,
+                    tenant_ref_id=tenant_ref_id,
+                    start_dt=params.get("start_dt"),
+                    end_dt=params.get("end_dt"),
+                )
+            except Exception as e_wrec:
+                logger.warning(f"Wallet audit reconciliation notice: {e_wrec}")
+
         summary_payload = {
             "total_transactions": total_txns,
             "total_credit": tot_credit,
@@ -785,7 +814,8 @@ class WalletLedgerAuditService:
             "pending_count": pending_total,
             "total_mdr": tot_mdr,
             "total_commission": tot_comm,
-            "services_summary": services_summary
+            "services_summary": services_summary,
+            "reconciliation": wallet_recon,
         }
 
         # Determine effective total records for active view

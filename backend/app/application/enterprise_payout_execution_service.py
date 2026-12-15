@@ -291,7 +291,9 @@ class EnterprisePayoutExecutionService:
         idempotency_key: str,
         mode: str = "IMPS",
         user_role: str = "RETAILER",
-        actor_id: Optional[str] = None
+        actor_id: Optional[str] = None,
+        mock_scenario: Optional[str] = None,
+        allow_mock_scenario_control: bool = False,
     ) -> Dict[str, Any]:
         """
         Executes Banking-Grade Step 1 through Step 8 Payout Flow with Pre-Call Commit.
@@ -311,6 +313,25 @@ class EnterprisePayoutExecutionService:
         ret_ctx = await cls.resolve_tenant_and_company(db, retailer_id)
         resolved_tenant_id = ret_ctx["tenant_id"]
         resolved_company_id = ret_ctx["company_id"]
+        resolved_cmp_ref_id = int(ret_ctx.get("company_ref_id") or 1)
+
+        from app.application.service_test_mode import (
+            ServiceTestModeGuard,
+            ServiceTestWalletEngine,
+        )
+
+        payout_tm = await ServiceTestModeGuard.resolve(db, resolved_cmp_ref_id, "PAYOUT")
+        is_test_mode = bool(payout_tm.is_test_mode)
+        resolved_scenario: Optional[str] = None
+        if is_test_mode:
+            raw_scen = (mock_scenario or "").strip().upper()
+            resolved_scenario = raw_scen if (allow_mock_scenario_control and raw_scen) else "SUCCESS"
+            if resolved_scenario == "BENE_VALIDATION_FAILED":
+                raise DomainException(
+                    "[TEST MODE] Beneficiary validation failed: Bank IFSC/Account verification declined in sandbox simulation."
+                )
+        elif mock_scenario:
+            raise DomainException("Test scenarios are disabled when Payout is in LIVE mode.")
 
         # =====================================================================
         # PRICING: LOAD ACTIVE PAYOUT SLAB FROM DATABASE
@@ -429,24 +450,40 @@ class EnterprisePayoutExecutionService:
             )
         logger.info(f"STEP 2: Advisory lock acquired for retailer {retailer_id}")
 
-        # Validate Retailer Active & Row-Lock Wallet (secondary guard)
-        stmt_w = select(RetailerWalletModel).where(
-            RetailerWalletModel.retailer_id == retailer_id
-        ).with_for_update()
-        res_w = await db.execute(stmt_w)
-        wallet = res_w.scalars().first()
-        if not wallet:
-            raise DomainException(f"Retailer wallet for ID {retailer_id} not found.")
-        if wallet.is_frozen or not wallet.is_active:
-            raise DomainException("Retailer wallet is frozen or suspended.")
-        
-        wallet_before = cls._money(wallet.wallet_balance)
-        if wallet_before < net_debit:
-            raise DomainException(
-                f"Insufficient Retailer Wallet balance. Available: ₹{wallet_before:.2f}, Required: ₹{net_debit:.2f}"
+        if is_test_mode:
+            wallet_before = cls._money(
+                await ServiceTestWalletEngine.get_balance(
+                    db,
+                    cmp_ref_id=resolved_cmp_ref_id,
+                    user_type_ref_id=2,
+                    user_ref_id=int(ret_ctx.get("retailer_ref_id") or 1),
+                    retailer_uuid=retailer_id,
+                )
             )
+            if wallet_before < net_debit:
+                raise DomainException(
+                    f"Insufficient Isolated Test Wallet balance. Available: ₹{wallet_before:.2f}, Required: ₹{net_debit:.2f}"
+                )
+            wallet_after = cls._money(wallet_before - net_debit)
+        else:
+            # Validate Retailer Active & Row-Lock Wallet (secondary guard)
+            stmt_w = select(RetailerWalletModel).where(
+                RetailerWalletModel.retailer_id == retailer_id
+            ).with_for_update()
+            res_w = await db.execute(stmt_w)
+            wallet = res_w.scalars().first()
+            if not wallet:
+                raise DomainException(f"Retailer wallet for ID {retailer_id} not found.")
+            if wallet.is_frozen or not wallet.is_active:
+                raise DomainException("Retailer wallet is frozen or suspended.")
 
-        wallet_after = cls._money(wallet_before - net_debit)
+            wallet_before = cls._money(wallet.wallet_balance)
+            if wallet_before < net_debit:
+                raise DomainException(
+                    f"Insufficient Retailer Wallet balance. Available: ₹{wallet_before:.2f}, Required: ₹{net_debit:.2f}"
+                )
+
+            wallet_after = cls._money(wallet_before - net_debit)
 
         logger.info(f"STEP 2 PASSED: All validations passed for retailer {retailer_id}")
 
@@ -458,6 +495,15 @@ class EnterprisePayoutExecutionService:
 
         tx_id = uuid.uuid4()
         tx_number = await generate_unique_payout_transaction_number(db, tenant_id=resolved_tenant_id, vendor_code=active_provider)
+        if is_test_mode and not str(tx_number).startswith("TEST-"):
+            tx_number = f"TEST-PAY-{tx_number}"
+        effective_pricing_snapshot = {
+            **pricing_snapshot,
+            "is_mock": is_test_mode,
+            "execution_mode": "TEST" if is_test_mode else "LIVE",
+            "execution_environment": payout_tm.environment,
+            **({"mock_scenario": resolved_scenario} if is_test_mode and resolved_scenario else {}),
+        }
 
         tx_obj = EnterprisePayoutTransactionModel(
             public_id=tx_id,
@@ -480,13 +526,13 @@ class EnterprisePayoutExecutionService:
             other_charges=float(other_charges_val),
             company_revenue=float(company_revenue),
             pricing_slab_id=slab["id"],
-            pricing_snapshot=pricing_snapshot,
+            pricing_snapshot=effective_pricing_snapshot,
             wallet_before=float(wallet_before),
             wallet_after=float(wallet_after),
             mode=mode,
             status=PayoutTransactionStatus.INITIATED,
             status_description=STATUS_DESCRIPTIONS[PayoutTransactionStatus.INITIATED],
-            vendor_name=active_provider,
+            vendor_name=f"{active_provider}_MOCK" if is_test_mode else active_provider,
             retry_count=0,
             max_retries=30,
             initiated_at=datetime.now(timezone.utc),
@@ -509,54 +555,74 @@ class EnterprisePayoutExecutionService:
         # =========================================================================
         # STEP 4: Atomic Stored Procedure Wallet Debit (WALLET_DEBITED)
         # =========================================================================
-        charge_ex_gst = max(Decimal("0.00"), Decimal(str(charges)) - Decimal(str(gst_amount)))
-        wbu_res = await db.execute(text("""
-            SELECT * FROM public.wallet_balance_update(
-                p_tenant_id := :p_tenant_id,
-                p_company_id := :p_company_id,
-                p_retailer_id := :p_retailer_id,
-                p_txn_id := :p_txn_id,
-                p_ref_id := :p_ref_id,
-                p_table_ref_id := :p_table_ref_id,
-                p_entry_type := 'DEBIT',
-                p_total_amount := :p_total_amount,
-                p_payout_amount := :p_payout_amount,
-                p_charge_amount := :p_charge_amount,
-                p_gst_amount := :p_gst_amount,
-                p_service_name := 'PAYOUT',
-                p_wallet_type := 'MAIN',
-                p_user_type := 'RETAILER',
-                p_retailer_name := :p_retailer_name,
-                p_vendor_name := :p_vendor_name,
-                p_user_ref_id := :p_user_ref_id,
-                p_user_type_ref_id := 2,
-                p_tenant_ref_id := :p_tenant_ref_id,
-                p_company_ref_id := :p_company_ref_id
-            );
-        """), {
-            "p_tenant_id": resolved_tenant_id,
-            "p_company_id": resolved_company_id,
-            "p_retailer_id": retailer_id,
-            "p_txn_id": tx_number,
-            "p_ref_id": f"PAY-{tx_number}",
-            "p_table_ref_id": tx_id,
-            "p_total_amount": net_debit,
-            "p_payout_amount": amount_d,
-            "p_charge_amount": charge_ex_gst,
-            "p_gst_amount": gst_amount,
-            "p_retailer_name": ret_ctx.get("retailer_name", "Retailer"),
-            "p_vendor_name": active_vendor or "UTKALDIGITAL",
-            "p_user_ref_id": ret_ctx.get("retailer_ref_id", 24),
-            "p_tenant_ref_id": ret_ctx.get("tenant_ref_id", 1),
-            "p_company_ref_id": ret_ctx.get("company_ref_id", 1)
-        })
-        wbu_row = wbu_res.fetchone()
-        if not wbu_row or not wbu_row[0]:
-            err_msg = wbu_row[7] if wbu_row and len(wbu_row) > 7 else "Wallet debit failed"
-            raise DomainException(str(err_msg))
+        charge_ex_gst = cls._money(total_fee)
+        gst_component = cls._money(total_tax)
+        if is_test_mode:
+            split_debit = await ServiceTestWalletEngine.post_payout_split_entries(
+                db,
+                cmp_ref_id=resolved_cmp_ref_id,
+                user_type_ref_id=2,
+                user_ref_id=int(ret_ctx.get("retailer_ref_id") or 1),
+                retailer_uuid=retailer_id,
+                retailer_code=ret_ctx.get("retailer_code"),
+                order_id=tx_number,
+                principal_amount=float(amount_d),
+                service_fee_amount=float(charge_ex_gst),
+                gst_amount=float(gst_component),
+                mock_scenario=resolved_scenario,
+            )
+            if not split_debit.get("success"):
+                raise DomainException(str(split_debit.get("error_message") or "Test wallet debit failed"))
+            wallet_before = cls._money(split_debit["balance_before"])
+            wallet_after = cls._money(split_debit["balance_after"])
+        else:
+            wbu_res = await db.execute(text("""
+                SELECT * FROM public.wallet_balance_update(
+                    p_tenant_id := :p_tenant_id,
+                    p_company_id := :p_company_id,
+                    p_retailer_id := :p_retailer_id,
+                    p_txn_id := :p_txn_id,
+                    p_ref_id := :p_ref_id,
+                    p_table_ref_id := :p_table_ref_id,
+                    p_entry_type := 'DEBIT',
+                    p_total_amount := :p_total_amount,
+                    p_payout_amount := :p_payout_amount,
+                    p_charge_amount := :p_charge_amount,
+                    p_gst_amount := :p_gst_amount,
+                    p_service_name := 'PAYOUT',
+                    p_wallet_type := 'MAIN',
+                    p_user_type := 'RETAILER',
+                    p_retailer_name := :p_retailer_name,
+                    p_vendor_name := :p_vendor_name,
+                    p_user_ref_id := :p_user_ref_id,
+                    p_user_type_ref_id := 2,
+                    p_tenant_ref_id := :p_tenant_ref_id,
+                    p_company_ref_id := :p_company_ref_id
+                );
+            """), {
+                "p_tenant_id": resolved_tenant_id,
+                "p_company_id": resolved_company_id,
+                "p_retailer_id": retailer_id,
+                "p_txn_id": tx_number,
+                "p_ref_id": f"PAY-{tx_number}",
+                "p_table_ref_id": tx_id,
+                "p_total_amount": net_debit,
+                "p_payout_amount": amount_d,
+                "p_charge_amount": charge_ex_gst,
+                "p_gst_amount": gst_component,
+                "p_retailer_name": ret_ctx.get("retailer_name", "Retailer"),
+                "p_vendor_name": active_vendor or "UTKALDIGITAL",
+                "p_user_ref_id": ret_ctx.get("retailer_ref_id", 24),
+                "p_tenant_ref_id": ret_ctx.get("tenant_ref_id", 1),
+                "p_company_ref_id": ret_ctx.get("company_ref_id", 1)
+            })
+            wbu_row = wbu_res.fetchone()
+            if not wbu_row or not wbu_row[0]:
+                err_msg = wbu_row[7] if wbu_row and len(wbu_row) > 7 else "Wallet debit failed"
+                raise DomainException(str(err_msg))
 
-        wallet_before = cls._money(wbu_row[2])
-        wallet_after = cls._money(wbu_row[3])
+            wallet_before = cls._money(wbu_row[2])
+            wallet_after = cls._money(wbu_row[3])
         tx_obj.wallet_before = float(wallet_before)
         tx_obj.wallet_after = float(wallet_after)
         tx_obj.status = PayoutTransactionStatus.WALLET_DEBITED
@@ -597,39 +663,50 @@ class EnterprisePayoutExecutionService:
             ("CREDIT", "VENDOR_CHARGE_PAYABLE", float(vendor_charge_val), float(vendor_charge_val), f"Vendor Charge Payable for TX {tx_number}")
         ]
 
-        # Primary Retailer Wallet Debit Entry in TransactionLedgerEntryModel (authoritative ledger table)
-        primary_ledger_entry = TransactionLedgerEntryModel(
-            public_id=uuid.uuid4(),
-            tenant_id=resolved_tenant_id,
-            transaction_id=tx_id,
-            transaction_reference=tx_number,
-            entry_type="DEBIT",
-            account_type="RETAILER_WALLET",
-            account_number=str(retailer_id),
-            amount=float(net_debit),
-            balance_before=float(wallet_before),
-            balance_after=float(wallet_after),
-            currency="INR",
-            narration=f"Payout debit for TX {tx_number} (Amount: ₹{amount_d:.2f}, Fee: ₹{total_fee:.2f}, Tax: ₹{total_tax:.2f})",
-            created_at=datetime.now(timezone.utc)
-        )
-        db.add(primary_ledger_entry)
+        from app.application.ledger_standardization import build_payout_ledger_components
 
-        # Primary Retailer Wallet Ledger Entry
-        primary_wallet_ledger = WalletLedgerModel(
-            public_id=uuid.uuid4(),
-            tenant_id=resolved_tenant_id,
-            retailer_id=retailer_id,
-            transaction_type="PAYOUT_DEBIT",
-            credit_amount=0.0,
-            debit_amount=float(net_debit),
-            balance_before=float(wallet_before),
-            balance_after=float(wallet_after),
-            reference_id=tx_number,
-            is_active=True,
-            is_deleted=False
+        split_lines = build_payout_ledger_components(
+            tx_number=tx_number,
+            opening_balance=float(wallet_before),
+            principal_amount=float(amount_d),
+            charge_amount=float(charge_ex_gst),
+            gst_amount=float(gst_component),
+            entry_type="DEBIT",
         )
-        db.add(primary_wallet_ledger)
+        now_led_dt = datetime.now(timezone.utc)
+        for comp in split_lines:
+            db.add(
+                TransactionLedgerEntryModel(
+                    public_id=uuid.uuid4(),
+                    tenant_id=resolved_tenant_id,
+                    transaction_id=tx_id,
+                    transaction_reference=tx_number,
+                    entry_type="DEBIT",
+                    account_type="RETAILER_WALLET",
+                    account_number=str(retailer_id),
+                    amount=comp["amount"],
+                    balance_before=comp["balance_before"],
+                    balance_after=comp["balance_after"],
+                    currency="INR",
+                    narration=comp["narration"],
+                    created_at=now_led_dt,
+                )
+            )
+            db.add(
+                WalletLedgerModel(
+                    public_id=uuid.uuid4(),
+                    tenant_id=resolved_tenant_id,
+                    retailer_id=retailer_id,
+                    transaction_type="PAYOUT_DEBIT",
+                    credit_amount=0.0,
+                    debit_amount=comp["amount"],
+                    balance_before=comp["balance_before"],
+                    balance_after=comp["balance_after"],
+                    reference_id=comp["ref_id"],
+                    is_active=True,
+                    is_deleted=False,
+                )
+            )
 
         # Primary Payout Transaction entry for Payout Reports
         ptxn_record = PayoutTransactionModel(
@@ -747,14 +824,14 @@ class EnterprisePayoutExecutionService:
         vendor_resp = None
 
         from app.application.payout_vendor_adapter import PayoutVendorAdapterFactory, SimulatedVendorAdapter
-        vendor_adapter = PayoutVendorAdapterFactory.get_adapter()
+        vendor_adapter = PayoutVendorAdapterFactory.get_adapter(service_test_mode=is_test_mode)
 
-        # Check if environment is in Simulated Sandbox Mode
-        if isinstance(vendor_adapter, SimulatedVendorAdapter) or settings.is_payout_simulation_active:
+        # Check if environment or explicit per-service Test Mode is active (0 live HTTP calls)
+        if is_test_mode or isinstance(vendor_adapter, SimulatedVendorAdapter) or settings.is_payout_simulation_active:
             vendor_url = f"https://sandbox.simulator.internal/payout/{active_provider.lower()}"
             logger.info(
-                f"[VENDOR SANDBOX] Executing {active_provider} Payout in DEV Simulator Mode for Ref {tx_number} "
-                f"(Simulation Active: {settings.is_payout_simulation_active}, Env: {settings.ENVIRONMENT})"
+                f"[VENDOR SANDBOX] Executing {active_provider} Payout in TEST Simulator Mode for Ref {tx_number} "
+                f"(ServiceTestMode: {is_test_mode}, Scenario: {resolved_scenario})"
             )
             vendor_resp = await vendor_adapter.initiate_payout(
                 vendor_name=active_provider,
@@ -766,7 +843,8 @@ class EnterprisePayoutExecutionService:
                 mode=mode,
                 mobile=cust_mobile,
                 bank_name=bank_name,
-                sender_name=cust_name
+                sender_name=cust_name,
+                mock_scenario=resolved_scenario,
             )
         elif active_provider == "URBANRUPEE":
             vendor_url = "https://payout.urbanrupee.in/api/payout/initiate"
@@ -1205,97 +1283,141 @@ class EnterprisePayoutExecutionService:
             tenant_id=tenant_id or tx.tenant_id
         )
 
-        # 1. Execute Atomic Stored Procedure Wallet Reversal (CREDIT)
-        rev_charge_ex_gst = max(Decimal("0.00"), Decimal(str(tx.charges or 0.0)) - Decimal(str(tx.gst_amount or 0.0)))
-        rev_wbu_res = await db.execute(text("""
-            SELECT * FROM public.wallet_balance_update(
-                p_tenant_id := :p_tenant_id,
-                p_company_id := :p_company_id,
-                p_retailer_id := :p_retailer_id,
-                p_txn_id := :p_txn_id,
-                p_ref_id := :p_ref_id,
-                p_table_ref_id := :p_table_ref_id,
-                p_entry_type := 'CREDIT',
-                p_total_amount := :p_total_amount,
-                p_payout_amount := :p_payout_amount,
-                p_charge_amount := :p_charge_amount,
-                p_gst_amount := :p_gst_amount,
-                p_service_name := 'PAYOUT',
-                p_wallet_type := 'MAIN',
-                p_user_type := 'RETAILER',
-                p_retailer_name := :p_retailer_name,
-                p_vendor_name := :p_vendor_name,
-                p_user_ref_id := :p_user_ref_id,
-                p_user_type_ref_id := 2,
-                p_tenant_ref_id := :p_tenant_ref_id,
-                p_company_ref_id := :p_company_ref_id
-            );
-        """), {
-            "p_tenant_id": tx.tenant_id or tenant_id,
-            "p_company_id": tx.company_id,
-            "p_retailer_id": tx.retailer_id,
-            "p_txn_id": tx.transaction_number,
-            "p_ref_id": f"REV-{tx.transaction_number}",
-            "p_table_ref_id": tx.public_id,
-            "p_total_amount": cls._money(tx.net_debit),
-            "p_payout_amount": cls._money(tx.amount),
-            "p_charge_amount": rev_charge_ex_gst,
-            "p_gst_amount": cls._money(tx.gst_amount or 0.0),
-            "p_retailer_name": "Retailer Partner",
-            "p_vendor_name": tx.vendor_name or "UTKALDIGITAL",
-            "p_user_ref_id": getattr(tx, "retailer_ref_id", None) or getattr(tx, "user_ref_id", None) or getattr(tx, "id", None),
-            "p_tenant_ref_id": getattr(tx, "tenant_ref_id", None) or 1,
-            "p_company_ref_id": getattr(tx, "company_ref_id", None) or 1
-        })
-        rev_row = rev_wbu_res.fetchone()
-        if not rev_row or not rev_row[0]:
-            err_msg = rev_row[7] if rev_row and len(rev_row) > 7 else "Wallet reversal failed"
-            if rev_row and rev_row[5] == "ALREADY_EXISTS":
-                logger.info(f"Reversal for {tx.transaction_number} already completed in DB.")
-                return {
-                    "success": False,
-                    "already_reversed": True,
-                    "status": PayoutTransactionStatus.REVERSED.value,
-                    "message": f"Transaction {tx.transaction_number} has already been reversed."
-                }
-            raise DomainException(str(err_msg))
+        # 1. Execute Wallet Reversal (CREDIT to isolated Test Wallet for TEST transactions, or production SP for LIVE)
+        rev_gst_total = cls._money(Decimal(str(tx.gst_amount or 0.0)) + Decimal(str(getattr(tx, "company_gst", 0.0) or 0.0)) + Decimal(str(getattr(tx, "tds_amount", 0.0) or 0.0)))
+        rev_charge_ex_gst = max(Decimal("0.00"), cls._money(Decimal(str(tx.net_debit or 0.0)) - Decimal(str(tx.amount or 0.0)) - rev_gst_total))
+        snap_dict = tx.pricing_snapshot if isinstance(tx.pricing_snapshot, dict) else {}
+        is_mock_tx = bool(snap_dict.get("is_mock")) or str(tx.transaction_number or "").startswith("TEST-")
+        if is_mock_tx:
+            from app.application.service_test_mode import ServiceTestWalletEngine
 
-        wallet_before_rev = cls._money(rev_row[2])
-        wallet_after_rev = cls._money(rev_row[3])
+            tx_cmp_ref = int(getattr(tx, "company_ref_id", None) or 1)
+            tx_ret_ref = int(getattr(tx, "retailer_ref_id", None) or getattr(tx, "user_ref_id", None) or 1)
+            rev_test_res = await ServiceTestWalletEngine.reverse_payout_split_entries(
+                db,
+                cmp_ref_id=tx_cmp_ref,
+                user_type_ref_id=2,
+                user_ref_id=tx_ret_ref,
+                retailer_uuid=tx.retailer_id,
+                retailer_code=None,
+                order_id=tx.transaction_number,
+                principal_amount=float(cls._money(tx.amount)),
+                service_fee_amount=float(rev_charge_ex_gst),
+                gst_amount=float(rev_gst_total),
+                mock_scenario=snap_dict.get("mock_scenario") or "REVERSED",
+            )
+            if not rev_test_res.get("success"):
+                if rev_test_res.get("error_code") in ("DUPLICATE_TRANSACTION", "DUPLICATE_REVERSAL"):
+                    return {
+                        "success": False,
+                        "already_reversed": True,
+                        "status": PayoutTransactionStatus.REVERSED.value,
+                        "message": f"Transaction {tx.transaction_number} has already been reversed.",
+                    }
+                raise DomainException(str(rev_test_res.get("error_message") or "Test wallet reversal failed"))
+            wallet_before_rev = cls._money(rev_test_res["balance_before"])
+            wallet_after_rev = cls._money(rev_test_res["balance_after"])
+        else:
+            rev_wbu_res = await db.execute(text("""
+                SELECT * FROM public.wallet_balance_update(
+                    p_tenant_id := :p_tenant_id,
+                    p_company_id := :p_company_id,
+                    p_retailer_id := :p_retailer_id,
+                    p_txn_id := :p_txn_id,
+                    p_ref_id := :p_ref_id,
+                    p_table_ref_id := :p_table_ref_id,
+                    p_entry_type := 'CREDIT',
+                    p_total_amount := :p_total_amount,
+                    p_payout_amount := :p_payout_amount,
+                    p_charge_amount := :p_charge_amount,
+                    p_gst_amount := :p_gst_amount,
+                    p_service_name := 'PAYOUT',
+                    p_wallet_type := 'MAIN',
+                    p_user_type := 'RETAILER',
+                    p_retailer_name := :p_retailer_name,
+                    p_vendor_name := :p_vendor_name,
+                    p_user_ref_id := :p_user_ref_id,
+                    p_user_type_ref_id := 2,
+                    p_tenant_ref_id := :p_tenant_ref_id,
+                    p_company_ref_id := :p_company_ref_id
+                );
+            """), {
+                "p_tenant_id": tx.tenant_id or tenant_id,
+                "p_company_id": tx.company_id,
+                "p_retailer_id": tx.retailer_id,
+                "p_txn_id": tx.transaction_number,
+                "p_ref_id": f"REV-{tx.transaction_number}",
+                "p_table_ref_id": tx.public_id,
+                "p_total_amount": cls._money(tx.net_debit),
+                "p_payout_amount": cls._money(tx.amount),
+                "p_charge_amount": rev_charge_ex_gst,
+                "p_gst_amount": rev_gst_total,
+                "p_retailer_name": "Retailer Partner",
+                "p_vendor_name": tx.vendor_name or "UTKALDIGITAL",
+                "p_user_ref_id": getattr(tx, "retailer_ref_id", None) or getattr(tx, "user_ref_id", None) or getattr(tx, "id", None),
+                "p_tenant_ref_id": getattr(tx, "tenant_ref_id", None) or 1,
+                "p_company_ref_id": getattr(tx, "company_ref_id", None) or 1
+            })
+            rev_row = rev_wbu_res.fetchone()
+            if not rev_row or not rev_row[0]:
+                err_msg = rev_row[7] if rev_row and len(rev_row) > 7 else "Wallet reversal failed"
+                if rev_row and rev_row[5] == "ALREADY_EXISTS":
+                    logger.info(f"Reversal for {tx.transaction_number} already completed in DB.")
+                    return {
+                        "success": False,
+                        "already_reversed": True,
+                        "status": PayoutTransactionStatus.REVERSED.value,
+                        "message": f"Transaction {tx.transaction_number} has already been reversed."
+                    }
+                raise DomainException(str(err_msg))
 
-        # 2. Authoritative Reversal Credit in transaction_ledger_entries
-        rev_ledger = TransactionLedgerEntryModel(
-            public_id=reversal_uuid,
-            tenant_id=tx.tenant_id or tenant_id,
-            transaction_id=tx.public_id,
-            transaction_reference=tx.transaction_number,
+            wallet_before_rev = cls._money(rev_row[2])
+            wallet_after_rev = cls._money(rev_row[3])
+
+        from app.application.ledger_standardization import build_payout_ledger_components
+
+        rev_split_lines = build_payout_ledger_components(
+            tx_number=tx.transaction_number,
+            opening_balance=float(wallet_before_rev),
+            principal_amount=float(cls._money(tx.amount)),
+            charge_amount=float(rev_charge_ex_gst),
+            gst_amount=float(rev_gst_total),
             entry_type="CREDIT",
-            account_type="RETAILER_WALLET",
-            account_number=str(tx.retailer_id),
-            amount=float(tx.net_debit),
-            balance_before=float(wallet_before_rev),
-            balance_after=float(wallet_after_rev),
-            currency="INR",
-            narration=f"Reversal refund for failed transaction {tx.transaction_number}",
-            created_at=datetime.now(timezone.utc)
         )
-        db.add(rev_ledger)
-
-        # 2.1 Retailer Wallet Ledger Reversal Credit
-        rev_wallet_ledger = WalletLedgerModel(
-            public_id=uuid.uuid4(),
-            tenant_id=tx.tenant_id or tenant_id,
-            retailer_id=tx.retailer_id,
-            transaction_type="PAYOUT_REVERSAL",
-            credit_amount=float(tx.net_debit),
-            debit_amount=0.0,
-            balance_before=float(wallet_before_rev),
-            balance_after=float(wallet_after_rev),
-            reference_id=tx.transaction_number,
-            is_active=True,
-            is_deleted=False
-        )
-        db.add(rev_wallet_ledger)
+        rev_led_dt = datetime.now(timezone.utc)
+        for idx, comp in enumerate(rev_split_lines):
+            db.add(
+                TransactionLedgerEntryModel(
+                    public_id=reversal_uuid if idx == 0 else uuid.uuid4(),
+                    tenant_id=tx.tenant_id or tenant_id,
+                    transaction_id=tx.public_id,
+                    transaction_reference=tx.transaction_number,
+                    entry_type="CREDIT",
+                    account_type="RETAILER_WALLET",
+                    account_number=str(tx.retailer_id),
+                    amount=comp["amount"],
+                    balance_before=comp["balance_before"],
+                    balance_after=comp["balance_after"],
+                    currency="INR",
+                    narration=comp["narration"],
+                    created_at=rev_led_dt,
+                )
+            )
+            db.add(
+                WalletLedgerModel(
+                    public_id=uuid.uuid4(),
+                    tenant_id=tx.tenant_id or tenant_id,
+                    retailer_id=tx.retailer_id,
+                    transaction_type="PAYOUT_REVERSAL",
+                    credit_amount=comp["amount"],
+                    debit_amount=0.0,
+                    balance_before=comp["balance_before"],
+                    balance_after=comp["balance_after"],
+                    reference_id=comp["ref_id"],
+                    is_active=True,
+                    is_deleted=False,
+                )
+            )
 
         # Update PayoutTransactionModel status to REVERSED
         stmt_pt_rev = (
@@ -1432,7 +1554,8 @@ class EnterprisePayoutExecutionService:
 
             # Poll Vendor Status API via Adapter
             from app.application.payout_vendor_adapter import PayoutVendorAdapterFactory
-            vendor_adapter = PayoutVendorAdapterFactory.get_adapter()
+            is_mock_poll = bool((tx.pricing_snapshot or {}).get("is_mock")) or str(tx.transaction_number or "").startswith("TEST-")
+            vendor_adapter = PayoutVendorAdapterFactory.get_adapter(service_test_mode=is_mock_poll)
             v_name_upper = str(tx.vendor_name or "UTKALDIGITAL").upper()
 
             v_status = await vendor_adapter.check_status(

@@ -353,6 +353,7 @@ async def get_wallet_ledger_audit_transactions(
     entry_type: Optional[str] = Query(None, description="Entry type (CREDIT, DEBIT, ALL)"),
     status: Optional[str] = Query(None, description="Status (SUCCESS, PENDING, FAILED, ALL)"),
     reconciliation: Optional[str] = Query(None, description="Reconciliation status (MATCHED, MISMATCH, PENDING, ALL)"),
+    wallet_type: Optional[str] = Query(None, description="Wallet filter (MAIN, TEST_WALLET, ALL)"),
     search: Optional[str] = Query(None, description="Search term for Txn ID, Ref ID, Retailer, Distributor, etc."),
     sort_by: Optional[str] = Query("created_at", description="Sort by field"),
     sort_order: Optional[str] = Query("DESC", description="Sort direction (ASC, DESC)"),
@@ -383,7 +384,8 @@ async def get_wallet_ledger_audit_transactions(
         search=search,
         sort_by=sort_by,
         sort_order=sort_order,
-        company_ref_id=effective_comp
+        company_ref_id=effective_comp,
+        wallet_type=wallet_type,
     )
     return result
 

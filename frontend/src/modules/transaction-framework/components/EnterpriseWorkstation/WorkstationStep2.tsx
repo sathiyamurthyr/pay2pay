@@ -85,6 +85,7 @@ import { CustomerSummaryHeader } from "@/components/customers/customer-summary-h
 import { CustomerDetailsDrawer } from "@/components/customers/customer-details-drawer";
 import { TooltipIconButton, TooltipStatusIcon } from "@/components/ui/icon-tooltip-button";
 import apiClient from "@/lib/api";
+import type { PayoutTestModeState } from "../../hooks/useTransaction";
 
 export interface WorkstationStep2Props {
   customer: CustomerData | null;
@@ -100,6 +101,7 @@ export interface WorkstationStep2Props {
   selectedMode?: "IMPS" | "NEFT" | "RTGS" | "UPI";
   onModeChange?: (mode: "IMPS" | "NEFT" | "RTGS" | "UPI") => void;
   onAddBeneficiary?: (b: BeneficiaryData) => void;
+  payoutTestMode?: PayoutTestModeState;
   isLoading?: boolean;
 }
 
@@ -385,6 +387,7 @@ export const WorkstationStep2: React.FC<WorkstationStep2Props> = ({
   selectedMode: propsSelectedMode,
   onModeChange,
   onAddBeneficiary,
+  payoutTestMode,
   isLoading = false,
 }) => {
   const router = useRouter();
@@ -496,7 +499,10 @@ export const WorkstationStep2: React.FC<WorkstationStep2Props> = ({
   const isModeDisabled = !modeInfo?.enabled;
 
   const retailerWallet = useRetailerStore((state) => state.wallet);
-  const currentWalletBalance = retailerWallet?.mainBalance ?? initialPricingResult.walletBalance ?? 235750.0;
+  const currentWalletBalance =
+    payoutTestMode?.isTestMode && payoutTestMode.testWalletBalance !== null
+      ? payoutTestMode.testWalletBalance
+      : retailerWallet?.mainBalance ?? initialPricingResult.walletBalance ?? 235750.0;
 
   const livePricingResult = useMemo(() => {
     return RuleEngineService.evaluatePricing({

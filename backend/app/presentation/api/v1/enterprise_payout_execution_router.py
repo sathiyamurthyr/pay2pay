@@ -9,6 +9,7 @@ from app.core.database import get_db
 from app.application.dependencies import get_current_token_payload, get_optional_current_user
 from app.core.exceptions import DomainException
 from app.application.enterprise_payout_execution_service import EnterprisePayoutExecutionService
+from app.application.service_test_mode import is_authorized_test_controller
 from app.application.menu_favorite_service import MenuFavoriteService
 from app.application.transaction_security_service import (
     TransactionSecurityException,
@@ -32,6 +33,7 @@ class PayoutExecutionRequest(BaseModel):
     tx_auth_ref: Optional[str] = Field(None, description="Pre-approved Maker-Checker authorization reference")
     device_id: Optional[str] = Field(None, description="Verified client device identifier")
     mode: str = Field("IMPS", description="Transfer Mode: IMPS, NEFT, RTGS, UPI")
+    mock_scenario: Optional[str] = Field(None, description="Test Mode scenario (SUCCESS, FAILED, PENDING, TIMEOUT, REVERSED, BENE_VALIDATION_FAILED)")
 
 class ManualReversalRequest(BaseModel):
     reason: str = Field(..., description="Reason for triggering reversal")
@@ -87,7 +89,9 @@ async def initiate_payout(
             mpin=req.mpin,
             idempotency_key=idem_key,
             mode=req.mode,
-            user_role="ADMIN" if identity.is_admin else "RETAILER"
+            user_role="ADMIN" if identity.is_admin else "RETAILER",
+            mock_scenario=req.mock_scenario,
+            allow_mock_scenario_control=is_authorized_test_controller(payload, current_user),
         )
         if not res.get("success") and not res.get("is_duplicate"):
             raise HTTPException(status_code=400, detail=res)

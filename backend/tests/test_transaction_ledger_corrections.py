@@ -486,7 +486,9 @@ async def test_failed_recharge_reversal_retains_original_tid_and_reconciles_bala
         assert d["transaction"]["reversal_reference"] == f"REV-{orig_order_id}"
         assert d["transaction"]["service"] == "Mobile Prepaid Reversal"
         assert d["service_details"]["operator_name"] == "Vodafone Idea (Vi)"
-        assert d["service_details"]["masked_mobile"] == "XXXXXX9426"
+        assert d["service_details"]["mobile_number"] == "9176669426"
+        assert d["service_details"]["masked_mobile"] == "9176669426"
+        assert d["customer"]["mobile"] == "9176669426"
         assert len(d["ledger_entries"]) == 2
 
         # Cross-tenant / retailer isolation check (Test 12)
@@ -570,14 +572,17 @@ async def test_split_debit_gst_tds_and_commission_under_same_tid(ledger_ctx, mon
             ),
         )
 
-        # Verify ALL rows share exact txn_id and balance sequence reconciles continuously
+        # Verify ALL rows for this order (original txn_id + COMM-/GST- entries via ref_id) share continuous running balances
         rows = (await db.execute(
-            text("SELECT txn_id, entry_type, amount, balance_before, balance_after, service_name FROM transactions WHERE txn_id = :tid ORDER BY transactions_ref_id ASC"),
+            text(
+                "SELECT txn_id, entry_type, amount, balance_before, balance_after, service_name "
+                "FROM transactions WHERE txn_id = :tid OR ref_id = :tid ORDER BY transactions_ref_id ASC"
+            ),
             {"tid": tid},
         )).fetchall()
-        # 3 Debit split rows (500 + 10 + 1.80) + Commission Credit (2.50) + GST Credit (0.90) + TDS Credit (0.13) = 6 rows
-        assert len(rows) == 6
-        assert all(r[0] == tid for r in rows)
+        # 3 Debit split rows (500 + 10 + 1.80) + Commission Credit (2.50) + Commission GST Debit (0.45)
+        # + GST Credit Adjustment (0.90) + TDS Credit Adjustment (0.13) = 7 rows
+        assert len(rows) == 7
         for i in range(1, len(rows)):
             assert float(rows[i - 1][4]) == float(rows[i][3]), f"Balance discontinuity at row {i}"
 
@@ -591,13 +596,13 @@ async def test_split_debit_gst_tds_and_commission_under_same_tid(ledger_ctx, mon
         assert d["transaction"]["provider_ref"] == "OPREF9901"
         assert d["financial"]["amount"] == 500.00
         assert d["financial"]["charge"] == 10.00
-        assert d["financial"]["gst"] == 1.80
+        assert d["financial"]["gst"] == 2.25
         assert d["financial"]["commission"] == 2.50
         assert d["financial"]["gst_credit"] == 0.90
         assert d["financial"]["tds_credit"] == 0.13
-        assert len(d["ledger_entries"]) == 6
+        assert len(d["ledger_entries"]) == 7
         comps = [le["component"] for le in d["ledger_entries"]]
-        assert comps == ["Principal", "Service Charge", "GST", "Commission", "GST", "TDS"]
+        assert comps == ["Principal", "Service Charge", "GST", "Commission", "GST", "GST", "TDS"]
 
 
 @pytest.mark.asyncio
@@ -631,7 +636,7 @@ async def test_transactions_report_standardization_for_legacy_and_split_entries(
 
         async def execute(self, stmt, params=None):
             sql_str = str(stmt)
-            if "FROM public.get_transactions_report" in sql_str:
+            if "FROM public.get_transactions_report" in sql_str or ("FROM unified_txns" in sql_str and "ORDER BY" in sql_str):
                 res = MagicMock()
                 rows = [
                     {

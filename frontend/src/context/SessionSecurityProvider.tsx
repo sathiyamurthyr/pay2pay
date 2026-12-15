@@ -23,10 +23,11 @@ interface SessionSecurityContextType {
   sessionState: SessionState;
   remainingWarningSeconds: number;
   securitySettings: SecuritySettings;
+  mpinLength: 4 | 6;
   lockedAt: number | null;
   lockSession: () => Promise<void> | void;
   stayActive: () => void;
-  unlockSession: (pin?: string) => Promise<{ success: boolean; message?: string }>;
+  unlockSession: (pin?: string) => Promise<{ success: boolean; message?: string; lockedOut?: boolean }>;
   updateSettings: (newSettings: Partial<SecuritySettings>) => Promise<void>;
   isProcessingTx: boolean;
   setProcessingTx: (processing: boolean) => void;
@@ -173,6 +174,7 @@ export const SessionSecurityProvider: React.FC<{ children: ReactNode }> = ({ chi
   const [lockedAt, setLockedAt] = useState<number | null>(null);
   const [remainingWarningSeconds, setRemainingWarningSeconds] = useState<number>(60);
   const [securitySettings, setSecuritySettings] = useState<SecuritySettings>(DEFAULT_SETTINGS);
+  const [mpinLength, setMpinLength] = useState<4 | 6>(4);
   const [isProcessingTx, setProcessingTx] = useState<boolean>(false);
 
   const lastActivityRef = useRef<number>(Date.now());
@@ -324,6 +326,11 @@ export const SessionSecurityProvider: React.FC<{ children: ReactNode }> = ({ chi
       const verifyBackendLockStatus = async () => {
         try {
           const res = await apiClient.get("/session/status", { timeout: 5000 });
+          if (res.data?.mpin_length === 6) {
+            setMpinLength(6);
+          } else if (res.data?.mpin_length === 4) {
+            setMpinLength(4);
+          }
           if (res.data?.is_locked) {
             setSessionState("LOCKED");
             const lockTime = Date.now();
@@ -554,11 +561,16 @@ export const SessionSecurityProvider: React.FC<{ children: ReactNode }> = ({ chi
 
     // 2. Authoritative backend lock persistence using apiClient (credentials & Bearer token automatically included)
     try {
-      await apiClient.post("/session/lock", {
+      const lockRes = await apiClient.post("/session/lock", {
         reason: "Manual workstation lock",
         browser: typeof navigator !== "undefined" ? navigator.userAgent : "WebBrowser",
         os_name: typeof navigator !== "undefined" ? navigator.platform : "UnknownOS",
       });
+      if (lockRes.data?.mpin_length === 6) {
+        setMpinLength(6);
+      } else if (lockRes.data?.mpin_length === 4) {
+        setMpinLength(4);
+      }
     } catch (err: any) {
       console.warn("[SessionSecurityProvider] Backend lock sync notice:", err?.message || err);
     }
@@ -592,18 +604,23 @@ export const SessionSecurityProvider: React.FC<{ children: ReactNode }> = ({ chi
     soundSystem.playSuccessSound();
   }, []);
 
-  // Unlock Session using 4-digit PIN
-  const unlockSession = useCallback(async (pin?: string): Promise<{ success: boolean; message?: string }> => {
+  // Unlock Session using configured 4 or 6 digit PIN
+  const unlockSession = useCallback(async (pin?: string): Promise<{ success: boolean; message?: string; lockedOut?: boolean }> => {
     const cleanPin = (pin || "").replace(/\D/g, "");
-    if (!cleanPin || cleanPin.length !== 4) {
-      return { success: false, message: "Please enter your valid 4-digit PIN." };
+    if (!cleanPin || (cleanPin.length !== 4 && cleanPin.length !== 6)) {
+      return { success: false, message: `Please enter your valid ${mpinLength}-digit MPIN.` };
     }
 
     try {
       const response = await apiClient.post("/auth/verify-pin", { pin: cleanPin }, { timeout: 8000 });
       const resData = response.data;
+      const isVerified =
+        resData?.success === true ||
+        resData?.valid === true ||
+        resData?.unlocked === true ||
+        resData?.status === "UNLOCKED";
 
-      if (resData?.success || resData?.valid || resData?.status === "UNLOCKED" || response.status === 200) {
+      if (isVerified) {
         setSessionState("ACTIVE");
         setLockedAt(null);
         lastActivityRef.current = Date.now();
@@ -639,13 +656,18 @@ export const SessionSecurityProvider: React.FC<{ children: ReactNode }> = ({ chi
       }
     } catch (err: any) {
       soundSystem.playErrorSound();
+      const statusCode = err?.response?.status;
       const errorMsg =
         err.response?.data?.detail ||
         err.response?.data?.message ||
         "Incorrect security PIN. Access denied.";
-      return { success: false, message: errorMsg };
+      return {
+        success: false,
+        message: typeof errorMsg === "string" ? errorMsg : "Incorrect security PIN. Access denied.",
+        lockedOut: statusCode === 403,
+      };
     }
-  }, []);
+  }, [mpinLength]);
 
   // Update Security Settings
   const updateSettings = async (newSettings: Partial<SecuritySettings>) => {
@@ -691,6 +713,7 @@ export const SessionSecurityProvider: React.FC<{ children: ReactNode }> = ({ chi
         sessionState,
         remainingWarningSeconds,
         securitySettings,
+        mpinLength,
         lockedAt,
         lockSession,
         stayActive,
@@ -727,6 +750,7 @@ export const useSessionSecurity = () => {
       sessionState: "ACTIVE" as SessionState,
       remainingWarningSeconds: 60,
       securitySettings: DEFAULT_SETTINGS,
+      mpinLength: 4 as 4 | 6,
       lockedAt: null,
       lockSession: () => {},
       stayActive: () => {},

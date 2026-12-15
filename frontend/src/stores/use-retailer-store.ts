@@ -27,6 +27,7 @@ export interface RetailerOutlet {
 
 export interface WalletState {
   mainBalance: number;
+  testBalance?: number;
   availableBalance: number;
   commissionBalance: number;
   todayMargin: number;
@@ -136,6 +137,7 @@ const getInitialWalletState = (): WalletState => {
   // Live/cached wallet balance is hydrated immediately in RetailerLayout's client useEffect.
   return {
     mainBalance: 0.0,
+    testBalance: 0.0,
     availableBalance: 0.0,
     commissionBalance: 0.0,
     todayMargin: 0.0,
@@ -251,11 +253,15 @@ export const useRetailerStore = create<RetailerStoreState>((set, get) => {
         // from the JWT cookie (p2p_access_token). Zero localStorage reads.
         let rawData: any = null;
         try {
-          const res = await apiClient.get("/api/v1/payout/dashboard/retailer/header-wallet");
+          const res = await apiClient.get("/api/v1/payout/dashboard/retailer/header-wallet", {
+            headers: { "Cache-Control": "no-cache, no-store, must-revalidate", Pragma: "no-cache" },
+          });
           rawData = res.data;
         } catch (e1) {
           try {
-            const res2 = await apiClient.get("/api/v1/dashboard/retailer/header-wallet");
+            const res2 = await apiClient.get("/api/v1/dashboard/retailer/header-wallet", {
+              headers: { "Cache-Control": "no-cache, no-store, must-revalidate", Pragma: "no-cache" },
+            });
             rawData = res2.data;
           } catch (e2) {
             throw e1;
@@ -270,6 +276,12 @@ export const useRetailerStore = create<RetailerStoreState>((set, get) => {
             : typeof walletObj.wallet_balance === "number"
             ? walletObj.wallet_balance
             : get().wallet.mainBalance;
+        const testBal =
+          typeof rawData.test_wallet_balance === "number"
+            ? rawData.test_wallet_balance
+            : typeof walletObj.test_balance === "number"
+            ? walletObj.test_balance
+            : 0;
         const avail =
           typeof rawData.available_balance === "number"
             ? rawData.available_balance
@@ -309,6 +321,7 @@ export const useRetailerStore = create<RetailerStoreState>((set, get) => {
           wallet: {
             ...state.wallet,
             mainBalance: bal,
+            testBalance: testBal,
             availableBalance: avail,
             commissionBalance: rawData.todays_commission ?? state.wallet.commissionBalance,
             todayMargin: rawData.todays_commission ?? state.wallet.todayMargin,

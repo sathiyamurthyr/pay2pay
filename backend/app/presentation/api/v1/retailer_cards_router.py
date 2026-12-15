@@ -12,7 +12,7 @@ Strictly scoped to the authenticated Retailer & Company/Tenant (never trusts cli
 """
 
 from typing import Any, List, Optional, Union
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,7 +21,9 @@ from app.application.dependencies import (
     get_optional_current_user,
 )
 from app.application.menu_favorite_service import MenuFavoriteService
+from app.application.retailer_card_receipt_service import RetailerCardReceiptService
 from app.application.retailer_card_service import RetailerCardService
+from app.application.service_test_mode import is_authorized_test_controller
 from app.core.database import get_db
 
 router = APIRouter(prefix="/retailer/cards", tags=["Retailer Credit Card Management"])
@@ -52,6 +54,10 @@ class UpdateRetailerCardRequest(BaseModel):
 class CardPaymentItemRequest(BaseModel):
     card_ref_id: int
     bill_amount: Optional[float] = Field(None, ge=0)
+    mock_scenario: Optional[str] = Field(
+        None,
+        description="Per-card Test Mode scenario (SUCCESS, FAILED, FAILED_NO_DEBIT, FAILED_REFUND_PENDING, PENDING, TIMEOUT, REVERSED)",
+    )
 
 
 class CardPaymentQuoteRequest(BaseModel):
@@ -62,6 +68,11 @@ class CardPaymentConfirmRequest(BaseModel):
     items: List[CardPaymentItemRequest] = Field(..., min_length=1)
     confirmed: bool = False
     mode: str = Field("SINGLE")
+    mock_scenario: Optional[str] = Field(
+        None,
+        description="Test Mode scenario (SUCCESS, FAILED, FAILED_NO_DEBIT, FAILED_REFUND_PENDING, PENDING, TIMEOUT, REVERSED)",
+    )
+    idempotency_key: Optional[str] = Field(None, max_length=100)
 
 
 class RegisterCardViaBbpsRequest(BaseModel):
@@ -258,6 +269,62 @@ async def confirm_card_bill_payments(
         items=[item.model_dump() for item in payload.items],
         confirmed=payload.confirmed,
         mode=payload.mode,
+        mock_scenario=payload.mock_scenario,
+        allow_mock_scenario_control=is_authorized_test_controller(token_payload, current_user),
+        idempotency_key=payload.idempotency_key,
+    )
+
+
+@router.get("/receipts/{order_id}", summary="Get Credit Card Payment Receipt Data")
+async def get_credit_card_receipt_data(
+    order_id: str,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    token_payload: dict = Depends(get_current_token_payload),
+    current_user: Optional[Any] = Depends(get_optional_current_user),
+):
+    identity = await MenuFavoriteService.resolve_authenticated_identity(
+        db=db,
+        request=request,
+        token_payload=token_payload,
+        current_user=current_user,
+    )
+    return await RetailerCardReceiptService.build_receipt_payload(
+        db,
+        order_id=order_id,
+        company_ref_id=identity.company_ref_id,
+        retailer_ref_id=identity.retailer_ref_id,
+        is_admin=identity.is_admin,
+        request=request,
+    )
+
+
+@router.get("/receipts/{order_id}/pdf", summary="Download Credit Card Payment Receipt PDF")
+async def download_credit_card_receipt_pdf(
+    order_id: str,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    token_payload: dict = Depends(get_current_token_payload),
+    current_user: Optional[Any] = Depends(get_optional_current_user),
+):
+    identity = await MenuFavoriteService.resolve_authenticated_identity(
+        db=db,
+        request=request,
+        token_payload=token_payload,
+        current_user=current_user,
+    )
+    pdf_bytes, filename = await RetailerCardReceiptService.build_receipt_pdf_bytes(
+        db,
+        order_id=order_id,
+        company_ref_id=identity.company_ref_id,
+        retailer_ref_id=identity.retailer_ref_id,
+        is_admin=identity.is_admin,
+        request=request,
+    )
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 
@@ -304,50 +371,6 @@ async def update_retailer_card(
         bill_gen_day=payload.bill_gen_day,
         bill_due_day=payload.bill_due_day,
         bill_amount=payload.bill_amount,
-    )
-
-
-@router.post("/payment/quote", summary="Calculate Single or Bulk Credit Card Bill Payment Breakdown")
-async def quote_card_bill_payments(
-    payload: CardPaymentQuoteRequest,
-    request: Request,
-    db: AsyncSession = Depends(get_db),
-    token_payload: dict = Depends(get_current_token_payload),
-    current_user: Optional[Any] = Depends(get_optional_current_user),
-):
-    identity = await MenuFavoriteService.resolve_authenticated_identity(
-        db=db,
-        request=request,
-        token_payload=token_payload,
-        current_user=current_user,
-    )
-    return await RetailerCardService.quote_bill_payments(
-        db,
-        identity,
-        items=[item.model_dump() for item in payload.items],
-    )
-
-
-@router.post("/payment/confirm", summary="Confirm Single or Bulk Credit Card Bill Payment")
-async def confirm_card_bill_payments(
-    payload: CardPaymentConfirmRequest,
-    request: Request,
-    db: AsyncSession = Depends(get_db),
-    token_payload: dict = Depends(get_current_token_payload),
-    current_user: Optional[Any] = Depends(get_optional_current_user),
-):
-    identity = await MenuFavoriteService.resolve_authenticated_identity(
-        db=db,
-        request=request,
-        token_payload=token_payload,
-        current_user=current_user,
-    )
-    return await RetailerCardService.confirm_bill_payments(
-        db,
-        identity,
-        items=[item.model_dump() for item in payload.items],
-        confirmed=payload.confirmed,
-        mode=payload.mode,
     )
 
 

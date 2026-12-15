@@ -31,6 +31,7 @@ class CommonPayInRequest(BaseModel):
     card_network: Optional[str] = Field(None, description="Card Network: VISA, MASTERCARD, RUPAY")
     vendor_code: Optional[str] = Field(None, description="Optional vendor override if authorized")
     note: Optional[str] = Field(None, max_length=255, description="Optional Transaction Remark or Note")
+    mock_scenario: Optional[str] = Field(None, description="Test Mode scenario (SUCCESS, FAILED, PENDING, TIMEOUT)")
 
 
 class CommonPayInResponse(BaseModel):
@@ -59,6 +60,8 @@ class CommonPayInResponse(BaseModel):
     qr_string: Optional[str] = Field(None, description="Raw UPI payment URI / QR payload")
     qr_code_url: Optional[str] = Field(None, description="Visual QR code image URL")
     expires_at: Optional[str] = Field(None, description="Payment link / QR expiry timestamp")
+    is_mock: bool = Field(False, description="True when executed in isolated Test Mode")
+    execution_mode: str = Field("LIVE", description="TEST or LIVE execution mode")
     message: str = Field(..., description="Human-readable outcome description")
     timestamp: Optional[str] = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
@@ -249,6 +252,8 @@ class PayInStatusResponse(BaseModel):
     customer_payable_policy: Optional[str] = None
     policy_display_name: Optional[str] = None
     ledger_txn_id: Optional[str] = None
+    is_mock: bool = False
+    execution_mode: str = "LIVE"
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
 
