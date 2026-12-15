@@ -876,4 +876,96 @@ async def test_smspay_common_portal_login_password_roles_and_isolation(isolated_
         assert cross_res.status_code == 401
 
 
+@pytest.mark.asyncio
+async def test_workstation_lock_verify_pin_no_403_and_audit_exempt(isolated_db):
+    session_maker = isolated_db
+    ten_id = uuid.UUID("93538c98-0b19-493c-a247-4cdb02a46c68")
+    cmp_id = uuid.UUID("c1111111-1111-1111-1111-111111111111")
+
+    ret_id, _ = await _seed_retailer(
+        session_maker,
+        mobile="9876543210",
+        email="verifypin@near4you.store",
+        password="sa",
+        tenant_id=ten_id,
+        company_id=cmp_id,
+        company_ref_id=1,
+        retailer_ref_id=101,
+        retailer_code="RET-T1-A",
+        owner_name="Pin Tester",
+    )
+
+    async with session_maker() as db:
+        ret = (
+            await db.execute(
+                select(RetailerModel).where(RetailerModel.public_id == ret_id)
+            )
+        ).scalars().first()
+        ret.mpin_hash = hash_password("1234")
+        ret.mpin_locked = True
+        ret.mpin_failed_attempts = 5
+        await db.commit()
+
+    ret_tok = create_access_token(
+        subject=str(ret_id),
+        tenant_id=str(ten_id),
+        company_id=str(cmp_id),
+        roles=["RETAILER"],
+        company_ref_id=1,
+        tenant_ref_id=1,
+        user_type="RETAILER",
+        user_type_ref_id=2,
+        user_ref_id=101,
+        retailer_ref_id=101,
+        retailer_code="RET-T1-A",
+        mobile="9876543210",
+    )
+    audit_tok = create_access_token(
+        subject=str(uuid.uuid4()),
+        tenant_id=str(ten_id),
+        company_id=str(cmp_id),
+        roles=["AUDIT_USER"],
+        company_ref_id=1,
+        tenant_ref_id=1,
+        user_type="AUDIT_USER",
+        user_type_ref_id=5,
+        audit_portal_only=True,
+    )
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        # 1. Verify PIN must not return 403 even if stale mpin_locked/mpin_failed_attempts or p2p_audit_token cookie exist
+        v_res = await ac.post(
+            "/api/v1/auth/verify-pin",
+            headers={
+                "Authorization": f"Bearer {ret_tok}",
+                "Host": "login.near4you.store",
+                "Cookie": f"p2p_audit_token={audit_tok}",
+            },
+            json={"pin": "1234"},
+        )
+        assert v_res.status_code == 200, v_res.text
+        assert v_res.json()["status"] == "UNLOCKED"
+
+        # 2. Routine workstation lock must not lock Transaction MPIN flag
+        l_res = await ac.post(
+            "/api/v1/session/lock",
+            headers={"Authorization": f"Bearer {ret_tok}"},
+            json={"reason": "Idle lock"},
+        )
+        assert l_res.status_code == 200
+        async with session_maker() as db:
+            refreshed = (
+                await db.execute(select(RetailerModel).where(RetailerModel.public_id == ret_id))
+            ).scalars().first()
+            assert refreshed.mpin_locked is False
+
+        # 3. AUDIT_USER must not hit 403 on verify-pin
+        a_res = await ac.post(
+            "/api/v1/auth/verify-pin",
+            headers={"Authorization": f"Bearer {audit_tok}"},
+            json={"pin": "1234"},
+        )
+        assert a_res.status_code == 200, a_res.text
+
+
 

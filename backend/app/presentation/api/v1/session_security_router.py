@@ -136,6 +136,26 @@ def _hash_mpin(pin: str, customer_id_str: str) -> str:
 # LOCK & STATUS API ENDPOINTS (Database-Backed Persistent Terminal Lock)
 # ------------------------------------------------------------------------------
 
+def _is_exempt_terminal_lock(payload: dict) -> bool:
+    """Admins, Super Admins, and read-only Audit Portal users do not use Retailer POS terminal locks."""
+    roles = [str(r).upper() for r in (payload.get("roles") or [])]
+    if payload.get("role"):
+        roles.append(str(payload.get("role")).upper())
+    return bool(
+        payload.get("is_super_admin") is True
+        or payload.get("audit_portal_only") is True
+        or payload.get("user_type_ref_id") in (1, 5)
+        or any(
+            r in (
+                "ADMIN", "SUPER_ADMIN", "PLATFORM_ADMIN", "OPS_ADMIN",
+                "FINANCE", "COMPANY_ADMIN", "COMPLIANCE_OFFICER",
+                "AUDIT", "AUDIT_USER",
+            )
+            for r in roles
+        )
+    )
+
+
 @router.post("/session/lock", summary="Lock Active Terminal / Session")
 @router.post("/auth/security/lock", summary="Lock Active Terminal / Session (Alias)")
 async def lock_screen_session(
@@ -145,19 +165,10 @@ async def lock_screen_session(
 ):
     """
     Authoritative terminal lock endpoint.
-    Persists locked state directly to RetailerModel and UserSecuritySettingsModel,
-    preventing any transaction or session operations until verified unlock.
+    Persists locked state to UserSecuritySettingsModel so workstation screen lock
+    never collides with transaction MPIN lockout flags.
     """
-    # For Admin and Super Admin roles, do not apply retailer point-of-sale PIN terminal locks
-    roles = [str(r).upper() for r in (payload.get("roles") or [])]
-    if payload.get("role"):
-        roles.append(str(payload.get("role")).upper())
-    is_admin = (
-        payload.get("is_super_admin") is True
-        or payload.get("user_type_ref_id") == 1
-        or any(r in ("ADMIN", "SUPER_ADMIN", "PLATFORM_ADMIN", "OPS_ADMIN", "FINANCE", "COMPANY_ADMIN", "COMPLIANCE_OFFICER") for r in roles)
-    )
-    if is_admin:
+    if _is_exempt_terminal_lock(payload):
         return {
             "success": True,
             "is_locked": False,
@@ -201,13 +212,7 @@ async def lock_screen_session(
         stmt = select(RetailerModel).where(or_(*query_parts), RetailerModel.is_deleted == False)
         target_retailer = (await db.execute(stmt)).scalars().first()
 
-    if target_retailer:
-        # Note: Do NOT overwrite target_retailer.status (e.g. ACTIVE) with LOCKED.
-        # Terminal lock is managed authoritatively via mpin_locked.
-        target_retailer.mpin_locked = True
-        target_retailer.mpin_locked_at = now_utc
-        target_retailer.updated_date = now_utc
-
+    # Keep transaction mpin_locked separate; workstation lock is managed via UserSecuritySettingsModel.locked_until.
     # Update or Create UserSecuritySettings
     effective_uid = uid or (target_retailer.public_id if target_retailer else uuid.UUID("1072b5d2-0fd1-4323-a02a-03809d58b005"))
     sec = await get_or_create_user_security_settings(
@@ -254,16 +259,7 @@ async def get_session_lock_status(
     """
     Returns authoritative backend lock state. Prevents lock bypass on browser refresh.
     """
-    # For Admin and Super Admin roles, do not apply retailer point-of-sale PIN terminal locks
-    roles = [str(r).upper() for r in (payload.get("roles") or [])]
-    if payload.get("role"):
-        roles.append(str(payload.get("role")).upper())
-    is_admin = (
-        payload.get("is_super_admin") is True
-        or payload.get("user_type_ref_id") == 1
-        or any(r in ("ADMIN", "SUPER_ADMIN", "PLATFORM_ADMIN", "OPS_ADMIN", "FINANCE", "COMPANY_ADMIN", "COMPLIANCE_OFFICER") for r in roles)
-    )
-    if is_admin:
+    if _is_exempt_terminal_lock(payload):
         return {
             "success": True,
             "is_locked": False,
@@ -304,7 +300,7 @@ async def get_session_lock_status(
     lock_reason = None
 
     if target_retailer:
-        if str(target_retailer.status or "").upper() == "LOCKED" or bool(target_retailer.mpin_locked):
+        if str(target_retailer.status or "").upper() == "LOCKED":
             is_locked = True
             lock_reason = "Retailer terminal is marked as LOCKED."
 
@@ -319,7 +315,7 @@ async def get_session_lock_status(
         "success": True,
         "is_locked": is_locked,
         "status": "LOCKED" if is_locked else (target_retailer.status if target_retailer else "ACTIVE"),
-        "mpin_locked": bool(target_retailer.mpin_locked) if target_retailer else False,
+        "mpin_locked": is_locked,
         "reason": lock_reason
     }
 
@@ -345,17 +341,7 @@ async def unlock_screen_session(
             detail="Security PIN must be exactly 4 numeric digits."
         )
 
-    # 1. Resolve authenticated user context from token payload
-    # For Admin and Super Admin roles, do not apply retailer point-of-sale PIN terminal locks
-    roles = [str(r).upper() for r in (payload.get("roles") or [])]
-    if payload.get("role"):
-        roles.append(str(payload.get("role")).upper())
-    is_admin = (
-        payload.get("is_super_admin") is True
-        or payload.get("user_type_ref_id") == 1
-        or any(r in ("ADMIN", "SUPER_ADMIN", "PLATFORM_ADMIN", "OPS_ADMIN", "FINANCE", "COMPANY_ADMIN", "COMPLIANCE_OFFICER") for r in roles)
-    )
-    if is_admin:
+    if _is_exempt_terminal_lock(payload):
         return {
             "success": True,
             "is_locked": False,
@@ -414,17 +400,7 @@ async def unlock_screen_session(
 
         effective_uid = (target_retailer.public_id if target_retailer else None) or uid
 
-        # 3. Check if locked out due to repeated failed attempts
-        if target_retailer:
-            failed_attempts = int(target_retailer.mpin_failed_attempts or 0)
-            max_attempts = int(target_retailer.mpin_max_attempts or 5)
-            if bool(target_retailer.mpin_locked) and failed_attempts >= max_attempts:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Transaction PIN is locked due to repeated incorrect attempts. Please reset your PIN via WhatsApp authorization."
-                )
-
-        # 4. Resolve PIN Hash from available security models
+        # 3. Resolve PIN Hash from available security models
         sec_obj = None
         if effective_uid:
             sec_stmt = select(UserSecuritySettingsModel).where(UserSecuritySettingsModel.user_id == effective_uid)
@@ -518,15 +494,6 @@ async def unlock_screen_session(
 
         # 7. Failed PIN Attempt Branch
         else:
-            if target_retailer and hasattr(target_retailer, "mpin_failed_attempts"):
-                target_retailer.mpin_failed_attempts = (target_retailer.mpin_failed_attempts or 0) + 1
-                max_att = target_retailer.mpin_max_attempts or 5
-                if target_retailer.mpin_failed_attempts >= max_att:
-                    target_retailer.mpin_locked = True
-                    target_retailer.mpin_locked_at = now_utc
-                    target_retailer.status = "LOCKED"
-                target_retailer.updated_date = now_utc
-
             if sec_obj and hasattr(sec_obj, "failed_attempt_count"):
                 sec_obj.failed_attempt_count = (sec_obj.failed_attempt_count or 0) + 1
                 sec_obj.updated_date = now_utc
