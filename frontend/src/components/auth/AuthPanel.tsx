@@ -314,7 +314,7 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
     try {
       const res = await fetch(`${API_BASE}/auth/enterprise/captcha`);
       if (res.ok) {
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         setCaptchaCode(data.captcha_code || "K7N8P2");
       }
     } catch {
@@ -437,7 +437,7 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
       authoritativeRole = "DIST";
       userTypeRefId = 3;
     } else if (userTypeRefId === 1 || userData?.role === "ADMIN" || userData?.role === "SUPER_ADMIN" || userData?.role === "PLATFORM_ADMIN") {
-      authoritativeRole = "ADMIN";
+      authoritativeRole = role === "SUPER_ADMIN" ? "SUPER_ADMIN" : "ADMIN";
       userTypeRefId = 1;
     } else if (userTypeRefId === 2 || userData?.role === "RETAILER") {
       authoritativeRole = "RETAILER";
@@ -646,7 +646,15 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
         })
       });
 
-      const data = await res.json();
+      const rawText = await res.text();
+      let data: any = {};
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText);
+        } catch {
+          data = {};
+        }
+      }
       setLoading(false);
 
       if (res.ok && (data.status === "SUCCESS" || data.success === true)) {
@@ -686,9 +694,13 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
           data.data?.remember_session ?? rememberMe
         );
       } else {
+        const fallbackErr =
+          res.status >= 500
+            ? `Authentication service is temporarily unavailable (HTTP ${res.status}). Please verify the backend API is running.`
+            : "Invalid mobile number or password.";
         const errText = (data.detail && data.detail !== "Not Found")
           ? data.detail
-          : (data.message || "Invalid mobile number or password.");
+          : (data.message || fallbackErr);
         triggerError(errText);
       }
     } catch (err: any) {

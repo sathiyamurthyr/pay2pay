@@ -1,0 +1,267 @@
+import apiClient from "@/lib/api";
+
+export interface DynamicInputOption {
+  value: string;
+  label: string;
+}
+
+export interface DynamicInputField {
+  name: string;
+  label: string;
+  type: "text" | "uppercase_text" | "numeric" | "mobile" | "email" | "date" | "select";
+  required?: boolean;
+  default?: string;
+  min_length?: number;
+  max_length?: number;
+  min_value?: number;
+  max_value?: number;
+  pattern?: string;
+  placeholder?: string;
+  options?: DynamicInputOption[];
+  depends_on?: { field: string; equals: string };
+  api_param?: string;
+  pay_param?: string;
+  stage?: "FETCH" | "PAY" | "BOTH" | "DIRECT" | "MODE" | "PLAN";
+  mask_in_logs?: boolean;
+}
+
+export interface UtilityBillerSchema {
+  category_code: string;
+  operator_code: string;
+  operator_name: string;
+  supports_bill_fetch: boolean;
+  supports_direct_pay: boolean;
+  supports_plan_fetch: boolean;
+  fetch_endpoint: string;
+  pay_endpoint: string;
+  direct_pay_endpoint: string;
+  default_mode: string;
+  fields: DynamicInputField[];
+}
+
+export interface UtilityCategory {
+  category_ref_id: number;
+  service_ref_id: number;
+  category_code: string;
+  category_name: string;
+  service_code: string;
+  service_name: string;
+  description: string;
+  supports_bill_fetch: boolean;
+  supports_direct_pay: boolean;
+  supports_plan_fetch: boolean;
+  fetch_endpoint: string;
+  pay_endpoint: string;
+  direct_pay_endpoint: string;
+  default_mode: string;
+  icon_key: string;
+  is_enabled: boolean;
+}
+
+export interface UtilityBiller {
+  biller_ref_id: number;
+  category_code: string;
+  service_ref_id: number;
+  biller_id: string;
+  biller_name: string;
+  input_schema: UtilityBillerSchema;
+}
+
+export interface UnsupportedCategoryInfo {
+  category_code: string;
+  category_name: string;
+  reason: string;
+}
+
+export interface UtilityMpinConfig {
+  mpin_enabled: boolean;
+  mpin_locked: boolean;
+  mpin_length: 4 | 6;
+}
+
+export interface UtilityCatalogResponse {
+  company_ref_id: number;
+  user_ref_id: number;
+  vendor_code: string;
+  credentials_configured: boolean;
+  wallet_balance: number;
+  mpin_config: UtilityMpinConfig;
+  categories: UtilityCategory[];
+  billers: UtilityBiller[];
+  unsupported_categories: UnsupportedCategoryInfo[];
+  circles: Array<{ circle_id: string; circle_name: string }>;
+}
+
+export interface UtilityDthPlan {
+  plan_ref_id?: number;
+  category: string;
+  amount: number;
+  validity: string;
+  description: string;
+}
+
+export interface UtilityTransactionRecord {
+  bbps_transactions_ref_id: number;
+  public_id: string;
+  order_id: string;
+  company_ref_id: number;
+  company_name?: string;
+  user_ref_id: number;
+  user_type_ref_id: number;
+  retailer_code?: string | null;
+  retailer_name?: string | null;
+  vendor_code: string;
+  category_code?: string;
+  category_name: string;
+  service_name: string;
+  biller_id: string;
+  biller_name: string;
+  masked_identifier: string;
+  masked_mobile: string;
+  customer_name?: string | null;
+  fetch_ref_id: string;
+  bill_number?: string | null;
+  bill_date?: string | null;
+  due_date?: string | null;
+  bill_period?: string | null;
+  outstanding_amount: number;
+  min_permissible_amount: number;
+  max_permissible_amount: number;
+  bill_amount: number;
+  service_charge: number;
+  gst_amount: number;
+  total_debit: number;
+  commission_amount: number;
+  late_charges: number;
+  payment_flow: string;
+  bill_fetched_from_provider: boolean;
+  is_variable_amount?: boolean;
+  valid_till?: string | null;
+  available_wallet_balance?: number;
+  balance_after_debit?: number;
+  request_params_masked?: Record<string, any>;
+  additional_info?: Record<string, any>;
+  wallet_debit_txn_id?: string | null;
+  wallet_debit_status: string;
+  wallet_balance_before?: number | null;
+  wallet_balance_after?: number | null;
+  reversal_txn_id?: string | null;
+  reversal_status: string;
+  reversal_amount?: number | null;
+  bbps_operator_id?: string | null;
+  bbps_txn_id?: string | null;
+  bbps_status: string;
+  status_message?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+  is_idempotent?: boolean;
+  fetch_history?: any[];
+  payment_history?: any[];
+  status_checks?: any[];
+}
+
+export interface UtilityReportSummary {
+  total_transactions: number;
+  successful: number;
+  failed: number;
+  pending: number;
+  reversed: number;
+  total_bill_amount: number;
+  total_charges: number;
+  total_wallet_debit: number;
+}
+
+export function extractUtilityError(err: unknown, fallback: string): string {
+  const e = err as { response?: { data?: { detail?: unknown; message?: unknown } }; message?: unknown };
+  const detail = e?.response?.data?.detail;
+  if (typeof detail === "string" && detail.trim()) return detail;
+  const msg = e?.response?.data?.message || e?.message;
+  if (typeof msg === "string" && msg.trim()) return msg;
+  return fallback;
+}
+
+export const utilityBbpsApi = {
+  getCatalog: async (categoryCode?: string) => {
+    const res = await apiClient.get("/bbps/utility/catalog", {
+      params: categoryCode ? { category_code: categoryCode } : undefined,
+    });
+    return res.data as UtilityCatalogResponse;
+  },
+
+  fetchDthPlans: async (payload: { biller_id: string; circle_id: string; force_refresh?: boolean }) => {
+    const res = await apiClient.post("/bbps/utility/dth/plans", payload);
+    return res.data as { source: string; operator_name: string; plans: UtilityDthPlan[] };
+  },
+
+  fetchBill: async (payload: {
+    category_code: string;
+    biller_id: string;
+    inputs: Record<string, any>;
+  }) => {
+    const res = await apiClient.post("/bbps/utility/fetch-bill", payload);
+    return res.data as { success: boolean; bill: UtilityTransactionRecord };
+  },
+
+  payBill: async (payload: {
+    order_id: string;
+    confirmed_amount?: number;
+    consumer_mobile_no?: string;
+    idempotency_key: string;
+    mpin?: string;
+  }) => {
+    const res = await apiClient.post("/bbps/utility/pay", payload);
+    return res.data as { success: boolean; transaction: UtilityTransactionRecord };
+  },
+
+  checkStatus: async (orderId: string) => {
+    const res = await apiClient.post(`/bbps/utility/status/${encodeURIComponent(orderId)}`);
+    return res.data as { success: boolean; transaction: UtilityTransactionRecord };
+  },
+
+  listTransactions: async (params?: {
+    category_code?: string;
+    biller_id?: string;
+    status?: string;
+    search?: string;
+    date_from?: string;
+    date_to?: string;
+    limit?: number;
+  }) => {
+    const res = await apiClient.get("/bbps/utility/transactions", { params });
+    return res.data as {
+      count: number;
+      summary: UtilityReportSummary;
+      items: UtilityTransactionRecord[];
+    };
+  },
+
+  getTransactionDetail: async (orderId: string) => {
+    const res = await apiClient.get(`/bbps/utility/transactions/${encodeURIComponent(orderId)}`);
+    return res.data as { success: boolean; transaction: UtilityTransactionRecord };
+  },
+
+  downloadReport: async (
+    fmt: "csv" | "xlsx",
+    params?: {
+      category_code?: string;
+      biller_id?: string;
+      status?: string;
+      search?: string;
+      date_from?: string;
+      date_to?: string;
+    }
+  ) => {
+    const res = await apiClient.get("/bbps/utility/reports/export", {
+      params: { fmt, ...params },
+      responseType: "blob",
+    });
+    const url = window.URL.createObjectURL(new Blob([res.data]));
+    const link = document.createElement("a");
+    link.href = url;
+    link.setAttribute("download", fmt === "xlsx" ? "utility_bill_report.xlsx" : "utility_bill_report.csv");
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.URL.revokeObjectURL(url);
+  },
+};

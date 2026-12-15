@@ -759,3 +759,121 @@ async def test_whatsapp_otp_external_api_stopped_keeps_db_record(isolated_db):
             assert otp_row.is_verified is False
 
 
+@pytest.mark.asyncio
+async def test_smspay_common_portal_login_password_roles_and_isolation(isolated_db):
+    """
+    Reproduces POST https://login.smspay.store/api/v1/auth/enterprise/login-password
+    with portal_role="COMMON":
+    1. SMSPay Retailer (company_ref_id=2) succeeds with 200.
+    2. SMSPay Company Admin (company_ref_id=2) succeeds on login.smspay.store with 200
+       instead of being misclassified as is_retailer_portal=True (401).
+    3. Cross-company account (company_ref_id=1) is still rejected with 401 on login.smspay.store.
+    """
+    from app.infrastructure.db.models import AdminUserModel
+
+    tenant_smspay = uuid.uuid4()
+    comp_smspay = uuid.uuid4()
+    tenant_n4y = uuid.uuid4()
+    comp_n4y = uuid.uuid4()
+
+    await _seed_retailer(
+        isolated_db,
+        mobile="9025232475",
+        email="ret.smspay@smspay.store",
+        password="sa",
+        tenant_id=tenant_smspay,
+        company_id=comp_smspay,
+        company_ref_id=2,
+        retailer_ref_id=9201,
+        retailer_code="SMS-RET-01",
+        owner_name="SMSPay Retailer",
+    )
+    await _seed_retailer(
+        isolated_db,
+        mobile="9025232476",
+        email="ret.n4y@near4you.store",
+        password="sa",
+        tenant_id=tenant_n4y,
+        company_id=comp_n4y,
+        company_ref_id=1,
+        retailer_ref_id=9202,
+        retailer_code="N4Y-RET-01",
+        owner_name="N4Y Retailer",
+    )
+    async with isolated_db() as db:
+        db.add(
+            AdminUserModel(
+                public_id=uuid.uuid4(),
+                tenant_id=tenant_smspay,
+                company_id=comp_smspay,
+                tenant_ref_id=1,
+                company_ref_id=2,
+                email="admin9025@smspay.store",
+                username="admin9025",
+                phone="9025232477",
+                hashed_password=hash_password("sa"),
+                full_name="SMSPay Admin",
+                user_type="ADMIN",
+                status="ACTIVE",
+                is_deleted=False,
+            )
+        )
+        await db.commit()
+
+    headers = {
+        "Host": "login.smspay.store",
+        "Origin": "https://login.smspay.store",
+        "Referer": "https://login.smspay.store/login",
+    }
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        # 1. SMSPay Retailer on login.smspay.store (COMMON)
+        ret_res = await ac.post(
+            "/api/v1/auth/enterprise/login-password",
+            headers=headers,
+            json={
+                "mobile_number": "9025232475",
+                "password": "sa",
+                "portal_role": "COMMON",
+                "captcha_code": "",
+                "remember_me": True,
+                "trust_device": True,
+                "trust_days": 30,
+            },
+        )
+        assert ret_res.status_code == 200
+        assert ret_res.json()["data"]["user"]["company_ref_id"] == 2
+        assert ret_res.json()["data"]["redirect_url"] == "/retailer/dashboard"
+
+        # 2. SMSPay Admin on login.smspay.store (COMMON) -> previously failed with 401
+        adm_res = await ac.post(
+            "/api/v1/auth/enterprise/login-password",
+            headers=headers,
+            json={
+                "mobile_number": "9025232477",
+                "password": "sa",
+                "portal_role": "COMMON",
+                "captcha_code": "",
+                "remember_me": True,
+                "trust_device": True,
+                "trust_days": 30,
+            },
+        )
+        assert adm_res.status_code == 200
+        assert adm_res.json()["data"]["user"]["company_ref_id"] == 2
+        assert adm_res.json()["data"]["redirect_url"] == "/admin/dashboard"
+
+        # 3. Cross-company Near4You account rejected on login.smspay.store
+        cross_res = await ac.post(
+            "/api/v1/auth/enterprise/login-password",
+            headers=headers,
+            json={
+                "mobile_number": "9025232476",
+                "password": "sa",
+                "portal_role": "COMMON",
+            },
+        )
+        assert cross_res.status_code == 401
+
+
+

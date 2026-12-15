@@ -270,3 +270,124 @@ class EarthlyPathRechargeClient:
             "/BbpsCheckStatus",
             {"OrderId": order_id},
         )
+
+    @classmethod
+    async def do_dth_recharge(
+        cls,
+        creds: EarthlyPathCredentials,
+        *,
+        order_id: str,
+        subscriber_id: str,
+        amount: str,
+        op_code: str,
+        param1: str = "",
+        param2: str = "",
+    ) -> Dict[str, Any]:
+        return await cls.post(
+            creds,
+            "/DoRecharge",
+            {
+                "orderId": order_id,
+                "MobileNo": subscriber_id,
+                "Amount": amount,
+                "OpCode": str(op_code).strip(),
+                "ServiceType": "DTH",
+                "Param1": param1,
+                "Param2": param2,
+            },
+        )
+
+    @classmethod
+    async def bbps_bill_fetch(
+        cls,
+        creds: EarthlyPathCredentials,
+        *,
+        endpoint: str,
+        consumer_no: str,
+        operator_code: str,
+        param1: str = "",
+        param2: str = "",
+        mobile_no: str = "",
+        dob: str = "",
+    ) -> Dict[str, Any]:
+        clean_ep = "/" + endpoint.lstrip("/")
+        if clean_ep == "/InsuranceBillFetch":
+            body: Dict[str, Any] = {
+                "consumerNo": consumer_no,
+                "operatorCode": str(operator_code).strip(),
+                "MobileNo": mobile_no,
+                "dob": dob,
+                "Param1": param1,
+            }
+        else:
+            body = {
+                "consumerNo": consumer_no,
+                "operatorCode": str(operator_code).strip(),
+                "Param1": param1,
+                "Param2": param2,
+            }
+        return await cls.post(creds, clean_ep, body)
+
+    @classmethod
+    async def bbps_bill_payment(
+        cls,
+        creds: EarthlyPathCredentials,
+        *,
+        endpoint: str,
+        order_id: str,
+        consumer_no: str,
+        consumer_name: str,
+        bill_due_date: str,
+        bill_amount: str,
+        operator_code: str,
+        bill_validation_id: str = "",
+        consumer_mobile_no: str = "",
+        param1: str = "",
+        param2: str = "",
+    ) -> Dict[str, Any]:
+        clean_ep = "/" + endpoint.lstrip("/")
+        if clean_ep in ("/BbpsDirectPay", "/OfflineBbpsDirectPay", "/GasBillDirectPay", "/DoPostpaidDirectPay", "/FastagBillPayment"):
+            body: Dict[str, Any] = {
+                "orderId": order_id,
+                "consumerNo": consumer_no,
+                "billAmount": bill_amount,
+                "operatorCode": str(operator_code).strip(),
+                "Param1": param1,
+                "Param2": param2,
+            }
+            if clean_ep != "/GasBillDirectPay":
+                body["billDueDate"] = bill_due_date
+            return await cls.post(creds, clean_ep, body)
+
+        if clean_ep == "/InsuranceDirectPay":
+            return await cls.post(
+                creds,
+                clean_ep,
+                {
+                    "orderId": order_id,
+                    "consumerNo": consumer_no,
+                    "billAmount": bill_amount,
+                    "operatorCode": str(operator_code).strip(),
+                    "consumerMobileNo": consumer_mobile_no,
+                    "billDueDate": bill_due_date,
+                    "Param1": param1,
+                    "Param2": param2,
+                },
+            )
+
+        return await cls.post(
+            creds,
+            clean_ep,
+            {
+                "orderId": order_id,
+                "consumerNo": consumer_no,
+                "consumerName": consumer_name or "Customer",
+                "billDueDate": bill_due_date or "",
+                "billAmount": bill_amount,
+                "operatorCode": str(operator_code).strip(),
+                "billValidationId": bill_validation_id,
+                "consumerMobileNo": consumer_mobile_no,
+                "Param1": param1,
+                "Param2": param2,
+            },
+        )
