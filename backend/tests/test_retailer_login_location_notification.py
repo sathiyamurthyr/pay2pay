@@ -997,5 +997,45 @@ async def test_workstation_lock_verify_pin_no_403_and_audit_exempt(isolated_db):
         )
         assert a_res.status_code == 200, a_res.text
 
+        # 5. pin/setup must reject silent overwrite when an existing PIN is configured
+        overwrite_denied = await ac.post(
+            "/api/v1/auth/security/pin/setup",
+            headers={"Authorization": f"Bearer {ret_tok}"},
+            json={"pin": "1212", "confirm_pin": "1212"},
+        )
+        assert overwrite_denied.status_code == 400, overwrite_denied.text
+
+        # 6. pin/setup with valid current_pin updates both tables and verifies 1212
+        overwrite_ok = await ac.post(
+            "/api/v1/auth/security/pin/setup",
+            headers={"Authorization": f"Bearer {ret_tok}"},
+            json={"pin": "1212", "confirm_pin": "1212", "current_pin": "1234"},
+        )
+        assert overwrite_ok.status_code == 200, overwrite_ok.text
+
+        v1212 = await ac.post(
+            "/api/v1/auth/verify-pin",
+            headers={"Authorization": f"Bearer {ret_tok}", "Host": "login.near4you.store"},
+            json={"pin": "1212"},
+        )
+        assert v1212.status_code == 200, v1212.text
+        assert v1212.json()["status"] == "UNLOCKED"
+
+        # 7. Verify PIN still succeeds if user_security_settings matches even when retailer.mpin_hash was NULL
+        async with session_maker() as db:
+            r_row = (
+                await db.execute(select(RetailerModel).where(RetailerModel.public_id == ret_id))
+            ).scalars().first()
+            r_row.mpin_hash = None
+            await db.commit()
+
+        v_fallback = await ac.post(
+            "/api/v1/auth/verify-pin",
+            headers={"Authorization": f"Bearer {ret_tok}"},
+            json={"pin": "1212"},
+        )
+        assert v_fallback.status_code == 200, v_fallback.text
+        assert v_fallback.json()["status"] == "UNLOCKED"
+
 
 

@@ -1943,16 +1943,20 @@ async def change_password(
     if clean_mobile:
         mobile_variants = [clean_mobile, f"91{clean_mobile}", f"+91{clean_mobile}"]
 
-    # 2. Lookup RegistrationDraftModel for OTP verification
+    # 2. Lookup RegistrationDraftModel strictly scoped to current retailer before mobile fallback
     draft = None
-    if target_ident or clean_mobile:
-        conds = []
-        if target_ident:
-            conds.append(RegistrationDraftModel.registration_id == str(target_ident))
-        if clean_mobile:
-            conds.append(RegistrationDraftModel.mobile_number.like(f"%{clean_mobile}"))
-        draft_stmt = select(RegistrationDraftModel).where(or_(*conds)).order_by(desc(RegistrationDraftModel.last_activity_at))
+    if target_ident:
+        draft_stmt = select(RegistrationDraftModel).where(
+            RegistrationDraftModel.registration_id == str(target_ident)
+        ).order_by(desc(RegistrationDraftModel.last_activity_at))
         draft = (await db.execute(draft_stmt)).scalars().first()
+    if not draft and clean_mobile:
+        m_stmt = select(RegistrationDraftModel).where(
+            RegistrationDraftModel.mobile_number.like(f"%{clean_mobile}")
+        )
+        if session_company_ref_id is not None:
+            m_stmt = m_stmt.where(RegistrationDraftModel.company_ref_id == session_company_ref_id)
+        draft = (await db.execute(m_stmt.order_by(desc(RegistrationDraftModel.last_activity_at)))).scalars().first()
 
     # STRICT WHATSAPP OTP VERIFICATION
     otp_clean = req.otp_code.strip()
@@ -2159,16 +2163,20 @@ async def change_mpin(
     if clean_mobile:
         mobile_variants = [clean_mobile, f"91{clean_mobile}", f"+91{clean_mobile}"]
 
-    # 2. Lookup RegistrationDraftModel for OTP verification
+    # 2. Lookup RegistrationDraftModel strictly scoped to current retailer before mobile fallback
     draft = None
-    if target_ident or clean_mobile:
-        conds = []
-        if target_ident:
-            conds.append(RegistrationDraftModel.registration_id == str(target_ident))
-        if clean_mobile:
-            conds.append(RegistrationDraftModel.mobile_number.like(f"%{clean_mobile}"))
-        draft_stmt = select(RegistrationDraftModel).where(or_(*conds)).order_by(desc(RegistrationDraftModel.last_activity_at))
+    if target_ident:
+        draft_stmt = select(RegistrationDraftModel).where(
+            RegistrationDraftModel.registration_id == str(target_ident)
+        ).order_by(desc(RegistrationDraftModel.last_activity_at))
         draft = (await db.execute(draft_stmt)).scalars().first()
+    if not draft and clean_mobile:
+        m_stmt = select(RegistrationDraftModel).where(
+            RegistrationDraftModel.mobile_number.like(f"%{clean_mobile}")
+        )
+        if session_company_ref_id is not None:
+            m_stmt = m_stmt.where(RegistrationDraftModel.company_ref_id == session_company_ref_id)
+        draft = (await db.execute(m_stmt.order_by(desc(RegistrationDraftModel.last_activity_at)))).scalars().first()
 
     # STRICT WHATSAPP OTP VERIFICATION
     otp_clean = req.otp_code.strip()

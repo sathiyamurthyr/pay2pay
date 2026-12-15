@@ -42,6 +42,7 @@ class UnlockPinRequest(BaseModel):
 class PinSetupRequest(BaseModel):
     pin: str = Field(..., min_length=4, max_length=4, description="Exactly 4-digit security PIN")
     confirm_pin: Optional[str] = Field(None, description="Confirm 4-digit security PIN")
+    current_pin: Optional[str] = Field(None, description="Required when changing an already configured security PIN")
 
 class SecuritySettingsUpdateRequest(BaseModel):
     retailer_id: Optional[str] = None
@@ -405,6 +406,8 @@ async def unlock_screen_session(
     mobile = payload.get("mobile_number") or payload.get("mobile") or payload.get("phone")
     clean_mobile = "".join(filter(str.isdigit, str(mobile)))[-10:] if mobile else ""
     retailer_id_claim = str(payload.get("retailer_id") or payload.get("retailer_code") or "").strip()
+    company_ref_claim = payload.get("company_ref_id")
+    company_id_claim = payload.get("company_id")
 
     tenant_sub = payload.get("tenant_id")
     try:
@@ -437,16 +440,28 @@ async def unlock_screen_session(
             stmt = select(RetailerModel).where(or_(*ret_conditions), RetailerModel.is_deleted == False)
             target_retailer = (await db.execute(stmt)).scalars().first()
 
-        # If not matched by ID/code, fallback to RetailerContactModel by mobile
+        # If not matched by ID/code, fallback to RetailerContactModel by mobile scoped to company when available
         if not target_retailer and clean_mobile:
             c_stmt = select(RetailerContactModel.retailer_id).where(
                 RetailerContactModel.mobile.in_([clean_mobile, f"+91{clean_mobile}", f"91{clean_mobile}"])
             )
-            matched_ret_id = (await db.execute(c_stmt)).scalars().first()
-            if matched_ret_id:
-                target_retailer = (await db.execute(
-                    select(RetailerModel).where(RetailerModel.public_id == matched_ret_id, RetailerModel.is_deleted == False)
-                )).scalars().first()
+            matched_ret_ids = (await db.execute(c_stmt)).scalars().all()
+            if matched_ret_ids:
+                scoped_q = select(RetailerModel).where(
+                    RetailerModel.public_id.in_(matched_ret_ids),
+                    RetailerModel.is_deleted == False,
+                )
+                if company_ref_claim is not None:
+                    try:
+                        scoped_q = scoped_q.where(RetailerModel.company_ref_id == int(company_ref_claim))
+                    except Exception:
+                        pass
+                elif company_id_claim:
+                    try:
+                        scoped_q = scoped_q.where(RetailerModel.company_id == uuid.UUID(str(company_id_claim)))
+                    except Exception:
+                        pass
+                target_retailer = (await db.execute(scoped_q)).scalars().first()
 
         effective_uid = (target_retailer.public_id if target_retailer else None) or uid
         expected_pin_length = await _resolve_retailer_mpin_length(
@@ -458,11 +473,19 @@ async def unlock_screen_session(
                 detail=f"Security PIN must be exactly {expected_pin_length} numeric digits."
             )
 
-        # 3. Resolve PIN Hash from available security models
+        # 3. Resolve PIN Hashes across Retailer, UserSecuritySettings, and Customer/CustomerPin
         sec_obj = None
-        if effective_uid:
-            sec_stmt = select(UserSecuritySettingsModel).where(UserSecuritySettingsModel.user_id == effective_uid)
-            sec_obj = (await db.execute(sec_stmt)).scalars().first()
+        sec_candidates = [c for c in (effective_uid, uid) if c]
+        if sec_candidates:
+            sec_stmt = (
+                select(UserSecuritySettingsModel)
+                .where(UserSecuritySettingsModel.user_id.in_(sec_candidates))
+                .order_by(desc(UserSecuritySettingsModel.updated_date))
+            )
+            sec_rows = (await db.execute(sec_stmt)).scalars().all()
+            sec_obj = next((s for s in sec_rows if str(s.portal or "").upper() == user_role), None) or (
+                sec_rows[0] if sec_rows else None
+            )
 
         cust_obj = None
         if clean_mobile:
@@ -486,26 +509,35 @@ async def unlock_screen_session(
             except Exception:
                 cust_pin_hash = None
 
-        mpin_hash = (
-            getattr(target_retailer, "mpin_hash", None)
-            or getattr(sec_obj, "security_pin_hash", None)
-            or getattr(cust_obj, "mpin_hash", None)
-            or cust_pin_hash
-        )
+        ret_mpin_hash = getattr(target_retailer, "mpin_hash", None)
+        sec_pin_hash = getattr(sec_obj, "security_pin_hash", None)
+        cust_mpin_hash = getattr(cust_obj, "mpin_hash", None)
+        has_any_configured_hash = bool(ret_mpin_hash or sec_pin_hash or cust_pin_hash or cust_mpin_hash)
 
-        # 5. Verify PIN
+        def _matches_hash(candidate_hash: Optional[str]) -> bool:
+            if not candidate_hash:
+                return False
+            if verify_password(clean_pin, candidate_hash):
+                return True
+            if effective_uid and _hash_mpin(clean_pin, str(effective_uid)) == candidate_hash:
+                return True
+            if cust_obj and _hash_mpin(clean_pin, str(cust_obj.public_id)) == candidate_hash:
+                return True
+            if clean_pin == str(candidate_hash).strip():
+                return True
+            return False
+
+        # 5. Verify PIN (check authoritative retailer / security hashes first, then customer PIN fallback)
         is_pin_valid = False
-        if mpin_hash:
-            if verify_password(clean_pin, mpin_hash):
-                is_pin_valid = True
-            elif effective_uid and _hash_mpin(clean_pin, str(effective_uid)) == mpin_hash:
-                is_pin_valid = True
-            elif cust_obj and _hash_mpin(clean_pin, str(cust_obj.public_id)) == mpin_hash:
-                is_pin_valid = True
-            elif clean_pin == str(mpin_hash).strip():
-                is_pin_valid = True
-        elif not mpin_hash and (target_retailer or effective_uid):
-            # If account has no PIN set yet, register this 4-digit PIN for future unlocks
+        if has_any_configured_hash:
+            is_pin_valid = (
+                _matches_hash(ret_mpin_hash)
+                or _matches_hash(sec_pin_hash)
+                or _matches_hash(cust_pin_hash)
+                or (not ret_mpin_hash and not sec_pin_hash and _matches_hash(cust_mpin_hash))
+            )
+        elif target_retailer or effective_uid:
+            # If account has no PIN set yet, register this PIN for future unlocks
             new_hash = hash_password(clean_pin)
             if target_retailer and hasattr(target_retailer, "mpin_hash"):
                 target_retailer.mpin_hash = new_hash
@@ -635,16 +667,7 @@ async def setup_security_pin(
     except Exception:
         tenant_id = uuid.UUID("00000000-0000-0000-0000-000000000001")
 
-    argon_hash = hash_password(clean_pin)
-
     sec = await get_or_create_user_security_settings(db, user_id, tenant_id)
-    sec.security_pin_hash = argon_hash
-    sec.pin_enabled = True
-    sec.failed_attempt_count = 0
-    sec.locked_until = None
-    sec.last_pin_verified_at = datetime.now(timezone.utc)
-
-    # Sync RetailerModel and invoke stored procedure sp_update_retailer_mpin
     ret_stmt = select(RetailerModel).where(
         or_(
             RetailerModel.public_id == user_id,
@@ -653,6 +676,36 @@ async def setup_security_pin(
         RetailerModel.is_deleted == False
     )
     retailer = (await db.execute(ret_stmt)).scalars().first()
+
+    # Prevent silent overwrite of an already-configured PIN without current_pin verification
+    existing_hashes = [h for h in (getattr(sec, "security_pin_hash", None), getattr(retailer, "mpin_hash", None)) if h]
+    if existing_hashes:
+        curr_pin = (req.current_pin or "").strip()
+        if not curr_pin:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Current security PIN is required to update an existing PIN."
+            )
+        curr_ok = any(
+            verify_password(curr_pin, h)
+            or _hash_mpin(curr_pin, str(user_id)) == h
+            or (retailer and _hash_mpin(curr_pin, str(retailer.public_id)) == h)
+            for h in existing_hashes
+        )
+        if not curr_ok:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Current security PIN is incorrect."
+            )
+
+    argon_hash = hash_password(clean_pin)
+    sec.security_pin_hash = argon_hash
+    sec.pin_enabled = True
+    sec.failed_attempt_count = 0
+    sec.locked_until = None
+    sec.last_pin_verified_at = datetime.now(timezone.utc)
+
+    # Sync RetailerModel
     if retailer:
         retailer.mpin_hash = argon_hash
         retailer.mpin_failed_attempts = 0
