@@ -1,0 +1,1706 @@
+"""
+Unified Utility Bill Payment & Recharge Engine (`bbps_transactions`).
+
+Reuses:
+- Existing `bbps_*` unified database tables (`BbpsVendorModel`, `BbpsCategoryModel`,
+  `BbpsServiceModel`, `BbpsBillerMasterModel`, `BbpsChargeConfigModel`,
+  `BbpsTransactionModel`, `BbpsBillFetchHistoryModel`, `BbpsPaymentRequestHistoryModel`,
+  `BbpsStatusCheckHistoryModel`, `BbpsReversalHistoryModel`, `BbpsTransactionAuditLogModel`).
+- Existing `EarthlyPathRechargeClient` & `classify_earthlypath_response`.
+- Existing `WalletBalanceAdjustmentService` for atomic wallet debits & reversals.
+- Existing `BbpsUnifiedService` for fee/GST calculations and exact reversals.
+- Existing `MobileRechargeService` for MPIN verification and vendor credential fallback.
+"""
+
+from __future__ import annotations
+
+import csv
+import hmac
+import io
+import logging
+import re
+import uuid
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from typing import Any, Dict, List, Optional, Tuple
+
+import httpx
+from openpyxl import Workbook
+from openpyxl.styles import Font, PatternFill
+from sqlalchemy import desc, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.application.bbps_service import (
+    BbpsUnifiedService,
+    _d2,
+    mask_identifier,
+    mask_mobile,
+)
+from app.application.earthlypath_recharge_client import (
+    EarthlyPathCredentials,
+    EarthlyPathRechargeClient,
+    classify_earthlypath_response,
+)
+from app.application.mobile_recharge_service import (
+    EARTHLYPATH_CIRCLES,
+    MobileRechargeService,
+)
+from app.application.utility_bbps_catalog import (
+    CATEGORY_METADATA,
+    EARTHLYPATH_UTILITY_OPERATORS,
+    MISSING_UTILITY_CATEGORIES,
+    build_biller_input_schema,
+)
+from app.application.wallet_balance_service import (
+    WalletAdjustmentDTO,
+    WalletBalanceAdjustmentService,
+)
+from app.infrastructure.db.bbps_models import (
+    BbpsBillFetchHistoryModel,
+    BbpsBillerMasterModel,
+    BbpsCategoryModel,
+    BbpsChargeConfigModel,
+    BbpsPaymentRequestHistoryModel,
+    BbpsServiceModel,
+    BbpsStatusCheckHistoryModel,
+    BbpsTransactionModel,
+    BbpsVendorModel,
+    BbpsVendorServiceMappingModel,
+    DEFAULT_TENANT_ID,
+)
+from app.infrastructure.db.customer_models import CustomerServiceConfigurationModel
+from app.infrastructure.db.mobile_recharge_models import (
+    MobileRechargePlanCacheModel,
+    MobileRechargeVendorConfigModel,
+)
+from app.infrastructure.db.models import CompanyModel
+
+logger = logging.getLogger("utility_bbps_service")
+
+DEFAULT_EARTHLYPATH_BASE_URL = "https://api.Earthlypath.com/api"
+FETCH_TTL_MINUTES = 25
+
+
+def _ensure_utc(dt: Optional[datetime]) -> Optional[datetime]:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _safe_str(val: Any) -> str:
+    return str(val or "").strip()
+
+
+class UtilityBbpsService:
+    """Single reusable utility transaction engine backed by `bbps_transactions`."""
+
+    @classmethod
+    async def ensure_company_utility_ready(
+        cls, db: AsyncSession, company_ref_id: int
+    ) -> Optional[BbpsVendorModel]:
+        """
+        Ensures unified BBPS categories/services, active EarthlyPath vendor mirror,
+        and documented utility billers exist cleanly for the company.
+        """
+        await BbpsUnifiedService.ensure_tables_and_seed(db)
+
+        cat_map: Dict[str, BbpsCategoryModel] = {}
+        svc_map: Dict[str, BbpsServiceModel] = {}
+
+        for cat_code, meta in CATEGORY_METADATA.items():
+            cat_row = (
+                await db.execute(
+                    select(BbpsCategoryModel).where(
+                        BbpsCategoryModel.category_code == cat_code
+                    )
+                )
+            ).scalars().first()
+            if not cat_row:
+                cat_row = BbpsCategoryModel(
+                    category_code=cat_code,
+                    category_name=meta["category_name"],
+                    api_category_key=meta["api_category_key"],
+                    is_active=True,
+                )
+                db.add(cat_row)
+                await db.flush()
+            else:
+                if not cat_row.is_active:
+                    cat_row.is_active = True
+                if not cat_row.api_category_key:
+                    cat_row.api_category_key = meta["api_category_key"]
+            cat_map[cat_code] = cat_row
+
+            svc_code = meta["service_code"]
+            svc_row = (
+                await db.execute(
+                    select(BbpsServiceModel).where(
+                        BbpsServiceModel.service_code == svc_code
+                    )
+                )
+            ).scalars().first()
+            if not svc_row:
+                svc_row = BbpsServiceModel(
+                    category_ref_id=cat_row.bbps_categories_ref_id,
+                    service_code=svc_code,
+                    service_name=meta["service_name"],
+                    is_active=True,
+                )
+                db.add(svc_row)
+                await db.flush()
+            elif not svc_row.is_active:
+                svc_row.is_active = True
+            svc_map[cat_code] = svc_row
+
+        # Resolve company vendor (bbps_vendors or mirror from mobile_recharge_vendor_config or placeholder metadata vendor)
+        vendor = (
+            await db.execute(
+                select(BbpsVendorModel).where(
+                    BbpsVendorModel.company_ref_id == company_ref_id,
+                    or_(
+                        BbpsVendorModel.vendor_code == "EARTHLYPATH",
+                        BbpsVendorModel.base_url.ilike("%earthlypath%"),
+                    ),
+                )
+                .order_by(BbpsVendorModel.is_active.desc(), BbpsVendorModel.priority.asc())
+            )
+        ).scalars().first()
+
+        mr_vendor = (
+            await db.execute(
+                select(MobileRechargeVendorConfigModel).where(
+                    MobileRechargeVendorConfigModel.cmp_ref_id == company_ref_id,
+                    MobileRechargeVendorConfigModel.vendor_code == "EARTHLYPATH",
+                )
+            )
+        ).scalars().first()
+
+        if vendor and (not vendor.authorised_key or not vendor.token_key) and mr_vendor and mr_vendor.authorised_key and mr_vendor.token_key:
+            vendor.base_url = mr_vendor.base_url or DEFAULT_EARTHLYPATH_BASE_URL
+            vendor.authorised_key = mr_vendor.authorised_key
+            vendor.token_key = mr_vendor.token_key
+            vendor.is_active = bool(mr_vendor.is_active)
+        elif not vendor:
+            vendor = BbpsVendorModel(
+                company_ref_id=company_ref_id,
+                vendor_code="EARTHLYPATH",
+                vendor_name="EarthlyPath Utility & BBPS",
+                base_url=(mr_vendor.base_url if mr_vendor and mr_vendor.base_url else DEFAULT_EARTHLYPATH_BASE_URL),
+                authorised_key=(mr_vendor.authorised_key if mr_vendor and mr_vendor.authorised_key else ""),
+                token_key=(mr_vendor.token_key if mr_vendor and mr_vendor.token_key else ""),
+                priority=1,
+                is_active=bool(mr_vendor.is_active) if mr_vendor else True,
+                created_by="SYSTEM",
+                updated_by="SYSTEM",
+            )
+            db.add(vendor)
+            await db.flush()
+
+        # Ensure vendor-service mappings exist for all documented utility categories
+        existing_maps = {
+            (m.category_ref_id, m.service_ref_id): m
+            for m in (
+                await db.execute(
+                    select(BbpsVendorServiceMappingModel).where(
+                        BbpsVendorServiceMappingModel.company_ref_id == company_ref_id,
+                        BbpsVendorServiceMappingModel.vendor_ref_id == vendor.bbps_vendors_ref_id,
+                    )
+                )
+            ).scalars().all()
+        }
+        for cat_code in CATEGORY_METADATA:
+            c_ref = cat_map[cat_code].bbps_categories_ref_id
+            s_ref = svc_map[cat_code].bbps_services_ref_id
+            if (c_ref, s_ref) not in existing_maps:
+                db.add(
+                    BbpsVendorServiceMappingModel(
+                        company_ref_id=company_ref_id,
+                        vendor_ref_id=vendor.bbps_vendors_ref_id,
+                        category_ref_id=c_ref,
+                        service_ref_id=s_ref,
+                        priority=1,
+                        is_enabled=True,
+                        updated_by="SYSTEM",
+                    )
+                )
+
+        # Seed documented billers once if not already present for this company + vendor
+        existing_billers = {
+            (b.service_ref_id, b.biller_id)
+            for b in (
+                await db.execute(
+                    select(BbpsBillerMasterModel).where(
+                        BbpsBillerMasterModel.company_ref_id == company_ref_id,
+                        BbpsBillerMasterModel.vendor_ref_id == vendor.bbps_vendors_ref_id,
+                    )
+                )
+            ).scalars().all()
+        }
+        for op in EARTHLYPATH_UTILITY_OPERATORS:
+            c_code = op["category"]
+            c_row = cat_map[c_code]
+            s_row = svc_map[c_code]
+            b_key = (s_row.bbps_services_ref_id, str(op["code"]))
+            if b_key not in existing_billers:
+                db.add(
+                    BbpsBillerMasterModel(
+                        company_ref_id=company_ref_id,
+                        vendor_ref_id=vendor.bbps_vendors_ref_id,
+                        category_ref_id=c_row.bbps_categories_ref_id,
+                        service_ref_id=s_row.bbps_services_ref_id,
+                        biller_id=str(op["code"]),
+                        biller_name=op["name"],
+                        is_active=True,
+                        raw_biller_json=build_biller_input_schema(
+                            c_code, str(op["code"]), op["name"]
+                        ),
+                    )
+                )
+                existing_billers.add(b_key)
+
+        await db.commit()
+        return vendor
+
+    @classmethod
+    async def _check_bbps_platform_enabled(
+        cls, db: AsyncSession, company_ref_id: int
+    ) -> None:
+        cfg_rows = (
+            await db.execute(
+                select(CustomerServiceConfigurationModel).where(
+                    CustomerServiceConfigurationModel.is_deleted == False,
+                    CustomerServiceConfigurationModel.service_code == "BBPS",
+                    or_(
+                        CustomerServiceConfigurationModel.company_ref_id == company_ref_id,
+                        CustomerServiceConfigurationModel.company_ref_id.is_(None),
+                    ),
+                )
+            )
+        ).scalars().all()
+        chosen = None
+        for row in cfg_rows:
+            if chosen is None or row.company_ref_id == company_ref_id:
+                chosen = row
+        if chosen is not None and not bool(chosen.is_enabled):
+            raise PermissionError("BBPS Utility service is currently disabled for your company.")
+
+    @classmethod
+    async def _resolve_earthlypath_creds(
+        cls, db: AsyncSession, company_ref_id: int
+    ) -> Tuple[EarthlyPathCredentials, BbpsVendorModel]:
+        vendor = await cls.ensure_company_utility_ready(db, company_ref_id)
+        if not vendor or not vendor.is_active:
+            raise ValueError("Utility BBPS provider is disabled for your company.")
+
+        # Try bbps_vendors first, else fallback to mobile_recharge_vendor_config via MobileRechargeService
+        if vendor.authorised_key and vendor.token_key:
+            return (
+                EarthlyPathCredentials(
+                    base_url=vendor.base_url or DEFAULT_EARTHLYPATH_BASE_URL,
+                    authorised_key=vendor.authorised_key,
+                    token_key=vendor.token_key,
+                    timeout_seconds=30,
+                ),
+                vendor,
+            )
+
+        creds, _ = await MobileRechargeService._resolve_vendor_credentials(db, company_ref_id)
+        return creds, vendor
+
+    @classmethod
+    async def get_catalog(
+        cls,
+        db: AsyncSession,
+        *,
+        company_ref_id: int,
+        user_ref_id: int,
+        retailer_uuid: uuid.UUID,
+        category_code: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        await cls._check_bbps_platform_enabled(db, company_ref_id)
+        vendor = await cls.ensure_company_utility_ready(db, company_ref_id)
+
+        cats = (
+            await db.execute(
+                select(BbpsCategoryModel).where(
+                    BbpsCategoryModel.category_code.in_(list(CATEGORY_METADATA.keys())),
+                    BbpsCategoryModel.is_active == True,
+                )
+            )
+        ).scalars().all()
+        svcs = (
+            await db.execute(
+                select(BbpsServiceModel).where(BbpsServiceModel.is_active == True)
+            )
+        ).scalars().all()
+        svc_by_cat = {s.category_ref_id: s for s in svcs}
+
+        chg_cfgs = {
+            (c.category_ref_id, c.service_ref_id): c
+            for c in (
+                await db.execute(
+                    select(BbpsChargeConfigModel).where(
+                        BbpsChargeConfigModel.company_ref_id == company_ref_id,
+                        BbpsChargeConfigModel.biller_ref_id.is_(None),
+                    )
+                )
+            ).scalars().all()
+        }
+
+        categories_out: List[Dict[str, Any]] = []
+        target_cat = (category_code or "").strip().upper() or None
+        enabled_cat_refs: List[int] = []
+
+        order_idx = {k: i for i, k in enumerate(CATEGORY_METADATA.keys())}
+        cats_sorted = sorted(cats, key=lambda c: order_idx.get(c.category_code, 99))
+
+        for c in cats_sorted:
+            meta = CATEGORY_METADATA.get(c.category_code)
+            svc = svc_by_cat.get(c.bbps_categories_ref_id)
+            if not meta or not svc:
+                continue
+            cfg = chg_cfgs.get((c.bbps_categories_ref_id, svc.bbps_services_ref_id))
+            is_enabled = cfg.is_enabled if cfg is not None else True
+            if is_enabled:
+                enabled_cat_refs.append(c.bbps_categories_ref_id)
+            categories_out.append({
+                "category_ref_id": c.bbps_categories_ref_id,
+                "service_ref_id": svc.bbps_services_ref_id,
+                "category_code": c.category_code,
+                "category_name": meta["category_name"],
+                "service_code": svc.service_code,
+                "service_name": svc.service_name,
+                "description": meta["description"],
+                "supports_bill_fetch": meta["supports_bill_fetch"],
+                "supports_direct_pay": meta["supports_direct_pay"],
+                "supports_plan_fetch": meta["supports_plan_fetch"],
+                "fetch_endpoint": meta["fetch_endpoint"],
+                "pay_endpoint": meta["pay_endpoint"],
+                "direct_pay_endpoint": meta["direct_pay_endpoint"],
+                "default_mode": meta["default_mode"],
+                "icon_key": meta["icon_key"],
+                "is_enabled": is_enabled,
+            })
+
+        biller_stmt = select(BbpsBillerMasterModel).where(
+            BbpsBillerMasterModel.company_ref_id == company_ref_id,
+            BbpsBillerMasterModel.vendor_ref_id == vendor.bbps_vendors_ref_id,
+            BbpsBillerMasterModel.is_active == True,
+        )
+        if target_cat and target_cat in CATEGORY_METADATA:
+            matched_cat = next((c for c in cats_sorted if c.category_code == target_cat), None)
+            if matched_cat:
+                biller_stmt = biller_stmt.where(
+                    BbpsBillerMasterModel.category_ref_id == matched_cat.bbps_categories_ref_id
+                )
+        elif enabled_cat_refs:
+            biller_stmt = biller_stmt.where(
+                BbpsBillerMasterModel.category_ref_id.in_(enabled_cat_refs)
+            )
+
+        biller_rows = (
+            await db.execute(
+                biller_stmt.order_by(
+                    BbpsBillerMasterModel.category_ref_id.asc(),
+                    BbpsBillerMasterModel.biller_name.asc(),
+                )
+            )
+        ).scalars().all()
+        cat_code_by_ref = {c.bbps_categories_ref_id: c.category_code for c in cats_sorted}
+
+        billers_out: List[Dict[str, Any]] = []
+        for b in biller_rows:
+            c_code = cat_code_by_ref.get(b.category_ref_id)
+            if not c_code:
+                continue
+            schema = b.raw_biller_json or build_biller_input_schema(c_code, b.biller_id, b.biller_name)
+            billers_out.append({
+                "biller_ref_id": b.bbps_biller_master_ref_id,
+                "category_code": c_code,
+                "service_ref_id": b.service_ref_id,
+                "biller_id": b.biller_id,
+                "biller_name": b.biller_name,
+                "input_schema": schema,
+            })
+
+        wallet_bal = float(_d2(await WalletBalanceAdjustmentService.get_realtime_wallet_balance(db, retailer_uuid)))
+        mpin_cfg = await MobileRechargeService._resolve_mpin_config(
+            db, retailer_uuid=retailer_uuid, cmp_ref_id=company_ref_id
+        )
+
+        credentials_configured = bool(vendor.authorised_key and vendor.token_key)
+        if not credentials_configured:
+            mr_v = (
+                await db.execute(
+                    select(MobileRechargeVendorConfigModel).where(
+                        MobileRechargeVendorConfigModel.cmp_ref_id == company_ref_id,
+                        MobileRechargeVendorConfigModel.vendor_code == "EARTHLYPATH",
+                        MobileRechargeVendorConfigModel.is_active == True,
+                    )
+                )
+            ).scalars().first()
+            credentials_configured = bool(mr_v and mr_v.authorised_key and mr_v.token_key)
+
+        return {
+            "company_ref_id": company_ref_id,
+            "user_ref_id": user_ref_id,
+            "vendor_code": vendor.vendor_code,
+            "credentials_configured": credentials_configured,
+            "wallet_balance": wallet_bal,
+            "mpin_config": mpin_cfg,
+            "categories": categories_out,
+            "billers": billers_out,
+            "unsupported_categories": MISSING_UTILITY_CATEGORIES,
+            "circles": [{"circle_id": cid, "circle_name": cname} for cid, cname, _ in EARTHLYPATH_CIRCLES],
+        }
+
+    @classmethod
+    def _validate_and_normalize_inputs(
+        cls,
+        *,
+        schema: Dict[str, Any],
+        raw_inputs: Dict[str, Any],
+        stage: str,  # "FETCH" | "DIRECT"
+    ) -> Dict[str, Any]:
+        fields = schema.get("fields") or []
+        cleaned: Dict[str, Any] = {}
+        flow_mode = str(raw_inputs.get("paymentFlowMode") or schema.get("default_mode") or "FETCH_AND_PAY").upper()
+
+        for f in fields:
+            fname = f["name"]
+            fstage = f.get("stage", "BOTH")
+            dep = f.get("depends_on")
+            if dep:
+                dep_val = str(cleaned.get(dep["field"]) or raw_inputs.get(dep["field"]) or flow_mode).upper()
+                if dep_val != str(dep["equals"]).upper():
+                    continue
+            if stage == "FETCH" and fstage not in ("BOTH", "FETCH", "MODE"):
+                continue
+            if fstage == "PLAN":
+                continue
+
+            raw_val = raw_inputs.get(fname)
+            val_str = _safe_str(raw_val)
+            ftype = f.get("type", "text")
+            if ftype == "uppercase_text":
+                val_str = val_str.upper().replace(" ", "")
+
+            is_req = bool(f.get("required"))
+            if fname == "directAmount" and (stage == "DIRECT" or flow_mode in ("DIRECT_PAY", "DIRECT_RECHARGE")):
+                is_req = True
+
+            if is_req and not val_str:
+                raise ValueError(f"{f['label']} is required.")
+
+            if val_str:
+                if ftype == "numeric":
+                    try:
+                        num = float(val_str)
+                    except ValueError as exc:
+                        raise ValueError(f"{f['label']} must be a valid numeric amount.") from exc
+                    if f.get("min_value") is not None and num < float(f["min_value"]):
+                        raise ValueError(f"{f['label']} must be at least ₹{f['min_value']}.")
+                    if f.get("max_value") is not None and num > float(f["max_value"]):
+                        raise ValueError(f"{f['label']} cannot exceed ₹{f['max_value']}.")
+                    cleaned[fname] = f"{_d2(num):.2f}"
+                else:
+                    if f.get("min_length") and len(val_str) < int(f["min_length"]):
+                        raise ValueError(f"{f['label']} must be at least {f['min_length']} characters.")
+                    if f.get("max_length") and len(val_str) > int(f["max_length"]):
+                        raise ValueError(f"{f['label']} must not exceed {f['max_length']} characters.")
+                    if f.get("pattern") and not re.match(f["pattern"], val_str):
+                        raise ValueError(f"Enter a valid {f['label']}.")
+                    cleaned[fname] = val_str
+            elif f.get("default"):
+                cleaned[fname] = str(f["default"])
+
+        return cleaned
+
+    @classmethod
+    async def fetch_dth_plans(
+        cls,
+        db: AsyncSession,
+        *,
+        company_ref_id: int,
+        biller_id: str,
+        circle_id: str = "20",
+        force_refresh: bool = False,
+    ) -> Dict[str, Any]:
+        await cls._check_bbps_platform_enabled(db, company_ref_id)
+        creds, vendor = await cls._resolve_earthlypath_creds(db, company_ref_id)
+        biller = (
+            await db.execute(
+                select(BbpsBillerMasterModel).where(
+                    BbpsBillerMasterModel.company_ref_id == company_ref_id,
+                    BbpsBillerMasterModel.vendor_ref_id == vendor.bbps_vendors_ref_id,
+                    BbpsBillerMasterModel.biller_id == str(biller_id).strip(),
+                )
+            )
+        ).scalars().first()
+        if not biller:
+            raise LookupError("DTH operator not found.")
+
+        c_id = str(circle_id or "20").strip()
+        op_code = f"DTH_{biller.biller_id}"
+        now = datetime.now(timezone.utc)
+
+        if not force_refresh:
+            cached = (
+                await db.execute(
+                    select(MobileRechargePlanCacheModel).where(
+                        MobileRechargePlanCacheModel.cmp_ref_id == company_ref_id,
+                        MobileRechargePlanCacheModel.operator_code == op_code,
+                        MobileRechargePlanCacheModel.circle_id == c_id,
+                    )
+                )
+            ).scalars().all()
+            if cached and all((_ensure_utc(p.expires_at) or now) > now for p in cached):
+                return {
+                    "source": "cache",
+                    "operator_name": biller.biller_name,
+                    "plans": [
+                        {
+                            "plan_ref_id": p.mobile_recharge_plan_cache_ref_id,
+                            "category": p.category_name,
+                            "amount": float(p.amount),
+                            "validity": p.validity or "",
+                            "description": p.description or "",
+                        }
+                        for p in cached
+                    ],
+                }
+
+        try:
+            raw = await EarthlyPathRechargeClient.fetch_plans(
+                creds, operator_id=biller.biller_id, circle_id=c_id
+            )
+        except httpx.TimeoutException as exc:
+            raise RuntimeError("DTH plan provider timed out. Please enter recharge amount manually or retry.") from exc
+
+        records = (raw.get("dataContent") or {}).get("records") if isinstance(raw.get("dataContent"), dict) else None
+        if not isinstance(records, dict):
+            raise RuntimeError(raw.get("statusMsg") or "No plans returned by provider for this DTH operator.")
+
+        plans_out: List[Dict[str, Any]] = []
+        for cat_name, items in records.items():
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                try:
+                    amt = float(item.get("Rs") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if amt <= 0:
+                    continue
+                plans_out.append({
+                    "category": str(cat_name),
+                    "amount": amt,
+                    "validity": str(item.get("Validity") or ""),
+                    "description": str(item.get("Desc") or ""),
+                })
+        return {
+            "source": "live",
+            "operator_name": biller.biller_name,
+            "plans": plans_out,
+        }
+
+    @classmethod
+    async def fetch_bill(
+        cls,
+        db: AsyncSession,
+        *,
+        company_ref_id: int,
+        user_ref_id: int,
+        user_type_ref_id: int,
+        user_uuid: uuid.UUID,
+        user_code: Optional[str],
+        user_name: Optional[str],
+        category_code: str,
+        biller_id: str,
+        inputs: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """
+        Fetches a live utility bill from the documented EarthlyPath endpoint or creates
+        a confirmation quote for Direct Pay / DTH Recharge (without fabricating a bill).
+        Never debits the wallet during Fetch/Prepare.
+        """
+        cat_code = (category_code or "").strip().upper()
+        if cat_code not in CATEGORY_METADATA:
+            raise ValueError(f"Service category '{cat_code}' is not supported by the active provider.")
+
+        await cls._check_bbps_platform_enabled(db, company_ref_id)
+        creds, vendor = await cls._resolve_earthlypath_creds(db, company_ref_id)
+        meta = CATEGORY_METADATA[cat_code]
+        cat_row, svc_row = await BbpsUnifiedService.resolve_category_and_service(
+            db, cat_code, meta["service_code"]
+        )
+
+        # Ensure service enabled for company
+        cfg = (
+            await db.execute(
+                select(BbpsChargeConfigModel).where(
+                    BbpsChargeConfigModel.company_ref_id == company_ref_id,
+                    BbpsChargeConfigModel.category_ref_id == cat_row.bbps_categories_ref_id,
+                    BbpsChargeConfigModel.service_ref_id == svc_row.bbps_services_ref_id,
+                    BbpsChargeConfigModel.biller_ref_id.is_(None),
+                )
+            )
+        ).scalars().first()
+        if cfg and not cfg.is_enabled:
+            raise PermissionError(f"{meta['category_name']} service is currently disabled by Company Admin.")
+
+        biller = (
+            await db.execute(
+                select(BbpsBillerMasterModel).where(
+                    BbpsBillerMasterModel.company_ref_id == company_ref_id,
+                    BbpsBillerMasterModel.vendor_ref_id == vendor.bbps_vendors_ref_id,
+                    BbpsBillerMasterModel.category_ref_id == cat_row.bbps_categories_ref_id,
+                    BbpsBillerMasterModel.service_ref_id == svc_row.bbps_services_ref_id,
+                    BbpsBillerMasterModel.biller_id == str(biller_id).strip(),
+                    BbpsBillerMasterModel.is_active == True,
+                )
+            )
+        ).scalars().first()
+        if not biller:
+            raise LookupError("Selected utility biller/operator was not found or is inactive for your company.")
+
+        schema = biller.raw_biller_json or build_biller_input_schema(cat_code, biller.biller_id, biller.biller_name)
+        requested_mode = str(inputs.get("paymentFlowMode") or schema.get("default_mode") or "FETCH_AND_PAY").upper()
+        is_direct = requested_mode in ("DIRECT_PAY", "DIRECT_RECHARGE") or not meta["supports_bill_fetch"]
+
+        cleaned = cls._validate_and_normalize_inputs(
+            schema=schema,
+            raw_inputs=inputs,
+            stage="DIRECT" if is_direct else "FETCH",
+        )
+        consumer_no = cleaned["consumerNo"]
+        consumer_mobile = cleaned.get("consumerMobileNo") or (consumer_no if cat_code == "POSTPAID" else "")
+
+        order_id = f"N4YUTL{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}{uuid.uuid4().hex[:6].upper()}"
+        valid_till = (datetime.now(timezone.utc) + timedelta(minutes=FETCH_TTL_MINUTES)).isoformat()
+
+        if is_direct:
+            amt_raw = cleaned.get("directAmount") or inputs.get("directAmount") or inputs.get("amount")
+            if not amt_raw:
+                raise ValueError("Payable amount is required for Direct Recharge / Prepaid Meter mode.")
+            bill_d = _d2(amt_raw)
+            if bill_d <= 0:
+                raise ValueError("Payable amount must be greater than ₹0.00.")
+
+            charges, snapshot = await BbpsUnifiedService.calculate_charges(
+                db,
+                company_ref_id,
+                cat_row.bbps_categories_ref_id,
+                svc_row.bbps_services_ref_id,
+                bill_d,
+                biller.bbps_biller_master_ref_id,
+                vendor.bbps_vendors_ref_id,
+            )
+            comm_calc = snapshot.pop("_commercial_calc", None)
+            masked_inputs = {
+                k: (mask_identifier(v) if k in ("consumerNo", "consumerMobileNo") else v)
+                for k, v in cleaned.items()
+                if k not in ("directAmount", "paymentFlowMode")
+            }
+            flow_name = "DIRECT_RECHARGE" if cat_code == "DTH" else "DIRECT_PAY"
+            snapshot.update({
+                "payment_flow": flow_name,
+                "supports_bill_fetch": False,
+                "bill_fetched_from_provider": False,
+                "valid_till": valid_till,
+                "consumer_no": consumer_no,
+                "consumer_mobile": consumer_mobile,
+                "request_params": {k: v for k, v in cleaned.items() if k not in ("directAmount", "paymentFlowMode")},
+                "request_params_masked": masked_inputs,
+                "pay_endpoint": meta["direct_pay_endpoint"],
+                "operator_code": biller.biller_id,
+                "commission_amount": float((comm_calc or {}).get("retailer_commission_amount") or 0.0),
+                "late_charges": 0.0,
+                "bill_additional_info": {},
+            })
+            txn = BbpsTransactionModel(
+                order_id=order_id,
+                tenant_id=DEFAULT_TENANT_ID,
+                company_ref_id=company_ref_id,
+                user_ref_id=user_ref_id,
+                user_type_ref_id=user_type_ref_id,
+                vendor_ref_id=vendor.bbps_vendors_ref_id,
+                category_ref_id=cat_row.bbps_categories_ref_id,
+                service_ref_id=svc_row.bbps_services_ref_id,
+                biller_ref_id=biller.bbps_biller_master_ref_id,
+                user_uuid=user_uuid,
+                user_code=user_code,
+                user_name=user_name,
+                vendor_code=vendor.vendor_code,
+                category_name=cat_row.category_name,
+                service_name=svc_row.service_name,
+                biller_id=biller.biller_id,
+                biller_name=biller.biller_name,
+                masked_identifier=mask_identifier(consumer_no),
+                masked_mobile=mask_mobile(consumer_mobile) if consumer_mobile else "N/A",
+                customer_name=None,
+                fetch_ref_id=f"DIRECT-{order_id}",
+                bill_number=order_id,
+                bill_date=None,
+                due_date=datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+                bill_period="DIRECT",
+                outstanding_amount=float(bill_d),
+                min_amount_due=float(bill_d),
+                min_permissible_amount=10.0,
+                max_permissible_amount=100000.0,
+                bill_amount=float(charges["bill_amount"]),
+                service_charge=float(charges["service_charge"]),
+                gst_amount=float(charges["gst_amount"]),
+                total_debit=float(charges["total_debit"]),
+                mdr_config_snapshot=snapshot,
+                wallet_debit_status="NOT_STARTED",
+                reversal_status="NONE",
+                bbps_status="FETCHED",
+                status_message="Direct payment confirmation ready (no bill fetch required).",
+            )
+            db.add(txn)
+            await db.flush()
+            await BbpsUnifiedService._audit(
+                db, txn, "DIRECT_QUOTE_PREPARED", user_name or user_code or "retailer", {"flow": flow_name}
+            )
+            await db.commit()
+            await db.refresh(txn)
+            wallet_bal = _d2(await WalletBalanceAdjustmentService.get_realtime_wallet_balance(db, user_uuid))
+            return cls._build_fetch_response(txn, wallet_bal, charges, {})
+
+        # Live Provider Bill Fetch
+        fetch_ep = meta["fetch_endpoint"]
+        try:
+            raw_res = await EarthlyPathRechargeClient.bbps_bill_fetch(
+                creds,
+                endpoint=fetch_ep,
+                consumer_no=consumer_no,
+                operator_code=biller.biller_id,
+                param1=cleaned.get("Param1", ""),
+                param2=cleaned.get("Param2", ""),
+                mobile_no=cleaned.get("consumerMobileNo", ""),
+                dob=cleaned.get("dob", ""),
+            )
+        except httpx.TimeoutException as exc:
+            raise RuntimeError("Utility biller timed out while fetching bill details. Please try again.") from exc
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"Unable to reach utility biller gateway: {exc}") from exc
+
+        sc = str(raw_res.get("statusCode") or "").strip().upper()
+        st = str(raw_res.get("status") or "").strip().upper()
+        dc = raw_res.get("dataContent") if isinstance(raw_res.get("dataContent"), dict) else {}
+        val_id = str(dc.get("billValidationId") or dc.get("fetchRefId") or "").strip()
+
+        if sc not in ("1", "TXN", "SUCCESS") and st not in ("TXN", "1", "SUCCESS"):
+            raise RuntimeError(raw_res.get("statusMsg") or "Unable to fetch utility bill from biller.")
+        if not dc or (not dc.get("billAmount") and not dc.get("outstandingAmount")):
+            raise RuntimeError(raw_res.get("statusMsg") or "Bill not found or zero payable bill returned by biller.")
+
+        bill_d = _d2(dc.get("billAmount") or dc.get("outstandingAmount") or 0)
+        if bill_d <= 0:
+            raise RuntimeError("No payable due amount returned by the biller.")
+
+        if not val_id and cat_code != "FASTAG":
+            raise RuntimeError(raw_res.get("statusMsg") or "Provider did not return a billValidationId.")
+        if not val_id:
+            val_id = f"FTG-{order_id}"
+
+        charges, snapshot = await BbpsUnifiedService.calculate_charges(
+            db,
+            company_ref_id,
+            cat_row.bbps_categories_ref_id,
+            svc_row.bbps_services_ref_id,
+            bill_d,
+            biller.bbps_biller_master_ref_id,
+            vendor.bbps_vendors_ref_id,
+        )
+        comm_calc = snapshot.pop("_commercial_calc", None)
+
+        # Preserve any documented/returned additional info fields ONLY when present
+        known_keys = {
+            "billValidationId", "fetchRefId", "consumerNo", "consumerName",
+            "billDate", "dueDate", "billAmount", "billNumber", "billPeriod",
+            "outstandingAmount", "minAmountDue", "minPermissibleAmount", "maxPermissibleAmount",
+        }
+        additional_info = {
+            k: v for k, v in dc.items() if k not in known_keys and v is not None and str(v).strip() != ""
+        }
+
+        late_fee = float(_d2(dc.get("lateFee") or dc.get("latePaymentCharges") or 0))
+        min_perm = float(_d2(dc.get("minPermissibleAmount") or (10.0 if cat_code == "FASTAG" else bill_d)))
+        max_perm = float(_d2(dc.get("maxPermissibleAmount") or (50000.0 if cat_code == "FASTAG" else bill_d)))
+
+        # Store Param1=dob, Param2=email for Insurance pay per EarthlyPath documentation
+        pay_param1 = cleaned.get("dob") if cat_code == "INSURANCE" else cleaned.get("Param1", "")
+        pay_param2 = cleaned.get("email") if cat_code == "INSURANCE" else cleaned.get("Param2", "")
+        masked_inputs = {
+            k: (mask_identifier(v) if k in ("consumerNo", "consumerMobileNo") else v)
+            for k, v in cleaned.items()
+        }
+
+        snapshot.update({
+            "payment_flow": "FETCH_AND_PAY",
+            "supports_bill_fetch": True,
+            "bill_fetched_from_provider": True,
+            "valid_till": str(dc.get("validTill") or valid_till),
+            "consumer_no": consumer_no,
+            "consumer_mobile": consumer_mobile,
+            "pay_param1": pay_param1,
+            "pay_param2": pay_param2,
+            "request_params_masked": masked_inputs,
+            "pay_endpoint": meta["pay_endpoint"],
+            "operator_code": biller.biller_id,
+            "commission_amount": float((comm_calc or {}).get("retailer_commission_amount") or 0.0),
+            "late_charges": late_fee,
+            "bill_additional_info": additional_info,
+        })
+
+        txn = BbpsTransactionModel(
+            order_id=order_id,
+            tenant_id=DEFAULT_TENANT_ID,
+            company_ref_id=company_ref_id,
+            user_ref_id=user_ref_id,
+            user_type_ref_id=user_type_ref_id,
+            vendor_ref_id=vendor.bbps_vendors_ref_id,
+            category_ref_id=cat_row.bbps_categories_ref_id,
+            service_ref_id=svc_row.bbps_services_ref_id,
+            biller_ref_id=biller.bbps_biller_master_ref_id,
+            user_uuid=user_uuid,
+            user_code=user_code,
+            user_name=user_name,
+            vendor_code=vendor.vendor_code,
+            category_name=cat_row.category_name,
+            service_name=svc_row.service_name,
+            biller_id=biller.biller_id,
+            biller_name=biller.biller_name,
+            masked_identifier=mask_identifier(consumer_no),
+            masked_mobile=mask_mobile(consumer_mobile) if consumer_mobile else "N/A",
+            customer_name=_safe_str(dc.get("consumerName")) or None,
+            fetch_ref_id=val_id,
+            bill_number=_safe_str(dc.get("billNumber")) or val_id,
+            bill_date=_safe_str(dc.get("billDate")) or None,
+            due_date=_safe_str(dc.get("dueDate")) or None,
+            bill_period=_safe_str(dc.get("billPeriod")) or None,
+            outstanding_amount=float(_d2(dc.get("outstandingAmount") or bill_d)),
+            min_amount_due=float(_d2(dc.get("minAmountDue") or 0)),
+            min_permissible_amount=min_perm,
+            max_permissible_amount=max_perm,
+            bill_amount=float(charges["bill_amount"]),
+            service_charge=float(charges["service_charge"]),
+            gst_amount=float(charges["gst_amount"]),
+            total_debit=float(charges["total_debit"]),
+            mdr_config_snapshot=snapshot,
+            wallet_debit_status="NOT_STARTED",
+            reversal_status="NONE",
+            bbps_status="FETCHED",
+            status_message=raw_res.get("statusMsg") or "Bill fetched successfully.",
+        )
+        db.add(txn)
+        await db.flush()
+
+        db.add(
+            BbpsBillFetchHistoryModel(
+                bbps_transactions_ref_id=txn.bbps_transactions_ref_id,
+                company_ref_id=txn.company_ref_id,
+                user_ref_id=txn.user_ref_id,
+                user_type_ref_id=txn.user_type_ref_id,
+                vendor_ref_id=txn.vendor_ref_id,
+                category_ref_id=txn.category_ref_id,
+                service_ref_id=txn.service_ref_id,
+                biller_ref_id=txn.biller_ref_id,
+                order_id=txn.order_id,
+                fetch_ref_id=val_id,
+                request_payload={
+                    "endpoint": fetch_ep,
+                    "operatorCode": biller.biller_id,
+                    "consumerNo": mask_identifier(consumer_no),
+                },
+                response_payload=raw_res,
+            )
+        )
+        await BbpsUnifiedService._audit(
+            db,
+            txn,
+            "BILL_FETCHED",
+            user_name or user_code or "retailer",
+            {"endpoint": fetch_ep, "bill_validation_id": val_id},
+        )
+        await db.commit()
+        await db.refresh(txn)
+
+        wallet_bal = _d2(await WalletBalanceAdjustmentService.get_realtime_wallet_balance(db, user_uuid))
+        return cls._build_fetch_response(txn, wallet_bal, charges, additional_info)
+
+    @classmethod
+    def _build_fetch_response(
+        cls,
+        txn: BbpsTransactionModel,
+        wallet_bal: Decimal,
+        charges: Dict[str, Decimal],
+        additional_info: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        snap = txn.mdr_config_snapshot or {}
+        base = cls.serialize_transaction(txn)
+        return {
+            **base,
+            "is_variable_amount": float(txn.max_permissible_amount) > float(txn.min_permissible_amount) and float(txn.min_permissible_amount) > 0,
+            "valid_till": snap.get("valid_till"),
+            "available_wallet_balance": float(wallet_bal),
+            "balance_after_debit": float(_d2(wallet_bal - charges["total_debit"])),
+            "additional_info": additional_info,
+        }
+
+    @classmethod
+    async def confirm_and_pay(
+        cls,
+        db: AsyncSession,
+        *,
+        company_ref_id: int,
+        user_ref_id: int,
+        user_type_ref_id: int,
+        user_uuid: uuid.UUID,
+        user_code: Optional[str],
+        actor_email: str,
+        order_id: str,
+        confirmed_amount: Optional[float] = None,
+        consumer_mobile_no: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
+        mpin: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Strict Confirmation -> MPIN -> Expiry/Amount Check -> Atomic Wallet Debit ->
+        Provider Payment -> Finalize / Pending / Auto-Reversal.
+        """
+        await cls._check_bbps_platform_enabled(db, company_ref_id)
+        await MobileRechargeService._verify_optional_mpin(
+            db, retailer_uuid=user_uuid, cmp_ref_id=company_ref_id, mpin=mpin
+        )
+
+        clean_idemp = idempotency_key.strip() if idempotency_key else None
+        if clean_idemp:
+            existing_rows = (
+                await db.execute(
+                    select(BbpsTransactionModel)
+                    .where(
+                        BbpsTransactionModel.company_ref_id == company_ref_id,
+                        BbpsTransactionModel.user_ref_id == user_ref_id,
+                        BbpsTransactionModel.user_type_ref_id == user_type_ref_id,
+                    )
+                    .order_by(desc(BbpsTransactionModel.bbps_transactions_ref_id))
+                    .limit(50)
+                )
+            ).scalars().all()
+            for r in existing_rows:
+                if (r.mdr_config_snapshot or {}).get("idempotency_key") == clean_idemp:
+                    return cls.serialize_transaction(r, is_idempotent=True)
+
+        txn = (
+            await db.execute(
+                select(BbpsTransactionModel).where(
+                    BbpsTransactionModel.order_id == order_id.strip(),
+                    BbpsTransactionModel.company_ref_id == company_ref_id,
+                    BbpsTransactionModel.user_ref_id == user_ref_id,
+                    BbpsTransactionModel.user_type_ref_id == user_type_ref_id,
+                )
+            )
+        ).scalars().first()
+        if not txn:
+            raise LookupError("Prepared bill record not found for your account.")
+
+        if txn.bbps_status in ("SUCCESS", "PENDING") or txn.wallet_debit_status == "SUCCESS":
+            if clean_idemp and (txn.mdr_config_snapshot or {}).get("idempotency_key") == clean_idemp:
+                return cls.serialize_transaction(txn, is_idempotent=True)
+            raise ValueError(f"Duplicate payment blocked: order {txn.order_id} is already '{txn.bbps_status}'.")
+        if txn.bbps_status == "FAILED":
+            raise ValueError("This bill quote has already failed. Please fetch the bill again.")
+
+        snap = dict(txn.mdr_config_snapshot or {})
+        valid_till_str = snap.get("valid_till")
+        if valid_till_str:
+            try:
+                vt = _ensure_utc(datetime.fromisoformat(str(valid_till_str)))
+                if vt and vt < datetime.now(timezone.utc):
+                    raise ValueError("Fetched bill reference has expired. Please fetch the bill again.")
+            except ValueError as exc:
+                if "expired" in str(exc).lower():
+                    raise
+
+        bill_d = _d2(txn.outstanding_amount or txn.bill_amount)
+        if confirmed_amount is not None:
+            req_amt = _d2(confirmed_amount)
+            if req_amt != bill_d:
+                min_p = _d2(txn.min_permissible_amount)
+                max_p = _d2(txn.max_permissible_amount)
+                if not (max_p > min_p and min_p <= req_amt <= max_p):
+                    raise ValueError(f"Bill amount modification not permitted (expected ₹{bill_d:.2f}).")
+                bill_d = req_amt
+
+        creds, vendor = await cls._resolve_earthlypath_creds(db, company_ref_id)
+        charges, new_snap = await BbpsUnifiedService.calculate_charges(
+            db,
+            txn.company_ref_id,
+            txn.category_ref_id,
+            txn.service_ref_id,
+            bill_d,
+            txn.biller_ref_id,
+            vendor.bbps_vendors_ref_id,
+        )
+        comm_calc = new_snap.pop("_commercial_calc", None)
+        snap.update(new_snap)
+        if clean_idemp:
+            snap["idempotency_key"] = clean_idemp
+
+        pay_mobile = _safe_str(consumer_mobile_no) or _safe_str(snap.get("consumer_mobile"))
+        if pay_mobile:
+            snap["consumer_mobile"] = pay_mobile
+            txn.masked_mobile = mask_mobile(pay_mobile)
+
+        wallet_bal_before = _d2(await WalletBalanceAdjustmentService.get_realtime_wallet_balance(db, user_uuid))
+        if wallet_bal_before < charges["total_debit"]:
+            raise ValueError(
+                f"Insufficient wallet balance. Required: ₹{charges['total_debit']:.2f}, Available: ₹{wallet_bal_before:.2f}."
+            )
+
+        txn.bill_amount = float(charges["bill_amount"])
+        txn.service_charge = float(charges["service_charge"])
+        txn.gst_amount = float(charges["gst_amount"])
+        txn.total_debit = float(charges["total_debit"])
+        txn.mdr_config_snapshot = snap
+
+        # Atomic wallet debit via existing CR/DR SP
+        debit_dto = WalletAdjustmentDTO(
+            user_ref_id=txn.user_ref_id,
+            user_type_ref_id=txn.user_type_ref_id,
+            retailer_code=user_code,
+            user_id=str(user_uuid),
+            entry_type="DEBIT",
+            amount=float(charges["total_debit"]),
+            payout_amount=float(charges["bill_amount"]),
+            charge_amount=float(charges["service_charge"]),
+            gst_amount=float(charges["gst_amount"]),
+            service_name="BBPS",
+            wallet_type="MAIN",
+            user_type="RETAILER",
+            txn_id=txn.order_id,
+            ref_id=txn.fetch_ref_id,
+            table_ref_id=str(txn.public_id),
+            company_ref_id=txn.company_ref_id,
+            narration=f"BBPS {txn.category_name} - {txn.biller_name} ({txn.masked_identifier})",
+            actor_id=str(user_uuid),
+            actor_name=actor_email,
+        )
+        debit_res = await WalletBalanceAdjustmentService.execute_wallet_balance_update(db, debit_dto)
+        if not debit_res.success:
+            txn.wallet_debit_status = "FAILED"
+            txn.bbps_status = "DEBIT_FAILED"
+            txn.status_message = debit_res.error_message or "Wallet debit failed."
+            await BbpsUnifiedService._audit(db, txn, "WALLET_DEBIT_FAILED", actor_email, {"error": txn.status_message})
+            await db.commit()
+            raise ValueError(txn.status_message)
+
+        txn.wallet_debit_txn_id = debit_res.txn_id
+        txn.wallet_debit_status = "SUCCESS"
+        txn.wallet_balance_before = debit_res.balance_before
+        txn.wallet_balance_after = debit_res.balance_after
+        await BbpsUnifiedService._audit(
+            db, txn, "WALLET_DEBIT_SUCCESS", actor_email, {"debit_txn_id": debit_res.txn_id, "total_debit": txn.total_debit}
+        )
+        await db.commit()
+
+        # Execute Provider Payment ONLY after confirmed wallet debit
+        flow = str(snap.get("payment_flow") or "FETCH_AND_PAY").upper()
+        pay_ep = str(snap.get("pay_endpoint") or "/BbpsBillPayment")
+        consumer_no = str(snap.get("consumer_no") or "")
+        op_code = str(snap.get("operator_code") or txn.biller_id)
+        param1 = str(snap.get("pay_param1") or snap.get("request_params", {}).get("Param1") or "")
+        param2 = str(snap.get("pay_param2") or snap.get("request_params", {}).get("Param2") or "")
+
+        try:
+            if flow == "DIRECT_RECHARGE" or pay_ep == "/DoRecharge":
+                pay_res = await EarthlyPathRechargeClient.do_dth_recharge(
+                    creds,
+                    order_id=txn.order_id,
+                    subscriber_id=consumer_no,
+                    amount=f"{charges['bill_amount']:.2f}",
+                    op_code=op_code,
+                    param1=param1,
+                    param2=param2,
+                )
+            else:
+                pay_res = await EarthlyPathRechargeClient.bbps_bill_payment(
+                    creds,
+                    endpoint=pay_ep,
+                    order_id=txn.order_id,
+                    consumer_no=consumer_no,
+                    consumer_name=txn.customer_name or "Customer",
+                    bill_due_date=txn.due_date or "",
+                    bill_amount=f"{charges['bill_amount']:.2f}",
+                    operator_code=op_code,
+                    bill_validation_id=txn.fetch_ref_id if flow == "FETCH_AND_PAY" else "",
+                    consumer_mobile_no=pay_mobile,
+                    param1=param1,
+                    param2=param2,
+                )
+        except Exception as exc:
+            # Never blindly retry or reverse an unknown timeout!
+            txn.bbps_status = "PENDING"
+            txn.status_message = f"Provider response pending/timeout ({exc}). Verify final status via Check Status."
+            await BbpsUnifiedService._audit(db, txn, "BBPS_PAY_TIMEOUT", actor_email, {"error": str(exc)})
+            await db.commit()
+            await db.refresh(txn)
+            return cls.serialize_transaction(txn)
+
+        norm = classify_earthlypath_response(pay_res, fallback_order_id=txn.order_id)
+        if norm.operator_ref:
+            txn.bbps_operator_id = norm.operator_ref
+        if norm.vendor_txn_id:
+            txn.bbps_txn_id = norm.vendor_txn_id
+
+        db.add(
+            BbpsPaymentRequestHistoryModel(
+                bbps_transactions_ref_id=txn.bbps_transactions_ref_id,
+                company_ref_id=txn.company_ref_id,
+                user_ref_id=txn.user_ref_id,
+                user_type_ref_id=txn.user_type_ref_id,
+                vendor_ref_id=txn.vendor_ref_id,
+                category_ref_id=txn.category_ref_id,
+                service_ref_id=txn.service_ref_id,
+                biller_ref_id=txn.biller_ref_id,
+                order_id=txn.order_id,
+                vendor_txn_id=txn.bbps_operator_id or txn.bbps_txn_id,
+                request_payload={
+                    "endpoint": pay_ep,
+                    "orderId": txn.order_id,
+                    "operatorCode": op_code,
+                    "consumerNo": txn.masked_identifier,
+                    "amount": f"{charges['bill_amount']:.2f}",
+                },
+                response_payload=pay_res,
+                status_code=norm.status_code,
+            )
+        )
+
+        if norm.state == "PENDING":
+            txn.bbps_status = "PENDING"
+            txn.status_message = norm.message
+            if comm_calc:
+                from app.application.commercial_charges_service import CommercialChargesService
+
+                await CommercialChargesService.upsert_transaction_snapshot(
+                    db,
+                    txn_reference=txn.order_id,
+                    cmp_ref_id=txn.company_ref_id,
+                    vendor_ref_id=txn.vendor_ref_id,
+                    service_ref_id=txn.service_ref_id,
+                    calc=comm_calc,
+                    txn_status="PENDING",
+                )
+            await BbpsUnifiedService._audit(db, txn, "BBPS_PAY_PENDING", actor_email, {"status_code": norm.status_code})
+            await db.commit()
+            await db.refresh(txn)
+            return cls.serialize_transaction(txn)
+
+        if norm.state == "SUCCESS":
+            txn.bbps_status = "SUCCESS"
+            txn.status_message = norm.message
+            if comm_calc:
+                from app.application.commercial_charges_service import CommercialChargesService
+
+                await CommercialChargesService.upsert_transaction_snapshot(
+                    db,
+                    txn_reference=txn.order_id,
+                    cmp_ref_id=txn.company_ref_id,
+                    vendor_ref_id=txn.vendor_ref_id,
+                    service_ref_id=txn.service_ref_id,
+                    calc=comm_calc,
+                    txn_status="SUCCESS",
+                )
+            await cls._credit_commission_idempotently(db, txn, actor_email=actor_email)
+            await BbpsUnifiedService._audit(db, txn, "BBPS_PAY_SUCCESS", actor_email, {"operator_id": txn.bbps_operator_id})
+            await db.commit()
+            await db.refresh(txn)
+            return cls.serialize_transaction(txn)
+
+        # FAILED -> atomic exact reversal
+        txn.status_message = norm.message
+        await BbpsUnifiedService._execute_exact_reversal(
+            db, txn, actor_email=actor_email, reason=txn.status_message
+        )
+        if comm_calc:
+            from app.application.commercial_charges_service import CommercialChargesService
+
+            await CommercialChargesService.upsert_transaction_snapshot(
+                db,
+                txn_reference=txn.order_id,
+                cmp_ref_id=txn.company_ref_id,
+                vendor_ref_id=txn.vendor_ref_id,
+                service_ref_id=txn.service_ref_id,
+                calc=comm_calc,
+                txn_status="REVERSED" if txn.reversal_status == "REVERSED" else "FAILED",
+            )
+        await db.commit()
+        await db.refresh(txn)
+        return cls.serialize_transaction(txn)
+
+    @classmethod
+    async def check_status(
+        cls,
+        db: AsyncSession,
+        *,
+        company_ref_id: int,
+        order_id: str,
+        user_ref_id: Optional[int],
+        user_type_ref_id: Optional[int],
+        is_admin: bool,
+        actor_email: str,
+    ) -> Dict[str, Any]:
+        stmt = select(BbpsTransactionModel).where(
+            BbpsTransactionModel.order_id == order_id.strip(),
+            BbpsTransactionModel.company_ref_id == company_ref_id,
+        )
+        if not is_admin:
+            if user_ref_id is not None:
+                stmt = stmt.where(BbpsTransactionModel.user_ref_id == user_ref_id)
+            if user_type_ref_id is not None:
+                stmt = stmt.where(BbpsTransactionModel.user_type_ref_id == user_type_ref_id)
+
+        txn = (await db.execute(stmt)).scalars().first()
+        if not txn:
+            raise LookupError("Utility transaction not found.")
+
+        creds, _ = await cls._resolve_earthlypath_creds(db, company_ref_id)
+        try:
+            raw_res = await EarthlyPathRechargeClient.check_status(creds, order_id=txn.order_id)
+        except httpx.TimeoutException as exc:
+            raise RuntimeError("Status check request timed out. Transaction remains unchanged.") from exc
+
+        norm = classify_earthlypath_response(raw_res, fallback_order_id=txn.order_id)
+        if norm.operator_ref:
+            txn.bbps_operator_id = norm.operator_ref
+        if norm.vendor_txn_id:
+            txn.bbps_txn_id = norm.vendor_txn_id
+
+        db.add(
+            BbpsStatusCheckHistoryModel(
+                bbps_transactions_ref_id=txn.bbps_transactions_ref_id,
+                company_ref_id=txn.company_ref_id,
+                user_ref_id=txn.user_ref_id,
+                user_type_ref_id=txn.user_type_ref_id,
+                vendor_ref_id=txn.vendor_ref_id,
+                category_ref_id=txn.category_ref_id,
+                service_ref_id=txn.service_ref_id,
+                biller_ref_id=txn.biller_ref_id,
+                order_id=txn.order_id,
+                checked_status=norm.state,
+                response_payload=raw_res,
+            )
+        )
+
+        if norm.state == "SUCCESS":
+            txn.bbps_status = "SUCCESS"
+            txn.status_message = norm.message
+            await cls._credit_commission_idempotently(db, txn, actor_email=actor_email)
+        elif norm.state == "PENDING":
+            txn.bbps_status = "PENDING"
+            txn.status_message = norm.message
+        elif norm.state == "FAILED":
+            txn.status_message = norm.message
+            await BbpsUnifiedService._execute_exact_reversal(
+                db, txn, actor_email=actor_email, reason=txn.status_message
+            )
+
+        from app.application.commercial_charges_service import CommercialChargesService
+        await CommercialChargesService.update_snapshot_status(
+            db, txn.order_id, "REVERSED" if txn.reversal_status == "REVERSED" else txn.bbps_status
+        )
+        await BbpsUnifiedService._audit(db, txn, "STATUS_CHECK", actor_email, {"checked_status": norm.state})
+        await db.commit()
+        await db.refresh(txn)
+        return cls.serialize_transaction(txn)
+
+    @classmethod
+    async def _credit_commission_idempotently(
+        cls,
+        db: AsyncSession,
+        txn: BbpsTransactionModel,
+        *,
+        actor_email: str,
+    ) -> None:
+        snap = dict(txn.mdr_config_snapshot or {})
+        comm_d = _d2(snap.get("commission_amount") or 0)
+        if comm_d <= Decimal("0.00"):
+            return
+        if snap.get("commission_credit_status") == "CREDITED" and snap.get("commission_credit_txn_id"):
+            return
+        if txn.reversal_status == "REVERSED":
+            return
+
+        comm_ref_id = f"COMM-{txn.order_id}"
+        dto = WalletAdjustmentDTO(
+            user_ref_id=txn.user_ref_id,
+            user_type_ref_id=txn.user_type_ref_id,
+            retailer_code=txn.user_code,
+            user_id=str(txn.user_uuid),
+            entry_type="CREDIT",
+            amount=float(comm_d),
+            payout_amount=float(comm_d),
+            charge_amount=0.0,
+            gst_amount=0.0,
+            service_name="COMMISSION",
+            wallet_type="MAIN",
+            user_type="RETAILER",
+            txn_id=txn.order_id,
+            ref_id=comm_ref_id,
+            table_ref_id=str(txn.public_id),
+            company_ref_id=txn.company_ref_id,
+            narration=f"Commission Credit - BBPS {txn.category_name} ({txn.biller_name} {txn.masked_identifier}) - TID: {txn.order_id}",
+            actor_id=str(txn.user_uuid),
+            actor_name=actor_email,
+        )
+        res = await WalletBalanceAdjustmentService.execute_wallet_balance_update(db, dto)
+        if res.success:
+            snap["commission_credit_txn_id"] = comm_ref_id
+            snap["commission_credit_status"] = "CREDITED"
+            txn.mdr_config_snapshot = snap
+            txn.wallet_balance_after = res.balance_after
+            await BbpsUnifiedService._audit(
+                db,
+                txn,
+                "COMMISSION_CREDIT",
+                actor_email,
+                {"commission_txn_id": comm_ref_id, "amount": float(comm_d)},
+            )
+
+    @classmethod
+    async def process_provider_callback(
+        cls,
+        db: AsyncSession,
+        *,
+        agent_id: Optional[str],
+        supplied_secret: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        clean_id = _safe_str(agent_id)
+        if not clean_id:
+            raise ValueError("Missing agentId / OrderId in callback.")
+        txn = (
+            await db.execute(select(BbpsTransactionModel).where(BbpsTransactionModel.order_id == clean_id))
+        ).scalars().first()
+        if not txn:
+            raise LookupError("Utility transaction not found for callback.")
+
+        mr_v = (
+            await db.execute(
+                select(MobileRechargeVendorConfigModel).where(
+                    MobileRechargeVendorConfigModel.cmp_ref_id == txn.company_ref_id,
+                    MobileRechargeVendorConfigModel.vendor_code == "EARTHLYPATH",
+                )
+            )
+        ).scalars().first()
+        if mr_v and mr_v.callback_secret:
+            if not supplied_secret or not hmac.compare_digest(mr_v.callback_secret, supplied_secret):
+                raise PermissionError("Invalid callback signature/secret.")
+
+        return await cls.check_status(
+            db,
+            company_ref_id=txn.company_ref_id,
+            order_id=txn.order_id,
+            user_ref_id=None,
+            user_type_ref_id=None,
+            is_admin=True,
+            actor_email="earthlypath-callback",
+        )
+
+    @classmethod
+    async def list_transactions(
+        cls,
+        db: AsyncSession,
+        *,
+        company_ref_id: int,
+        user_ref_id: Optional[int],
+        user_type_ref_id: Optional[int],
+        is_admin: bool,
+        category_code: Optional[str] = None,
+        biller_id: Optional[str] = None,
+        status_filter: Optional[str] = None,
+        search: Optional[str] = None,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        limit: int = 100,
+    ) -> Dict[str, Any]:
+        await BbpsUnifiedService.ensure_tables_and_seed(db)
+
+        stmt = select(BbpsTransactionModel).where(
+            BbpsTransactionModel.company_ref_id == company_ref_id,
+        )
+        if not is_admin:
+            if user_ref_id is not None:
+                stmt = stmt.where(BbpsTransactionModel.user_ref_id == user_ref_id)
+            if user_type_ref_id is not None:
+                stmt = stmt.where(BbpsTransactionModel.user_type_ref_id == user_type_ref_id)
+        elif user_ref_id is not None:
+            stmt = stmt.where(BbpsTransactionModel.user_ref_id == user_ref_id)
+
+        if category_code and category_code.strip().upper() != "ALL":
+            c_up = category_code.strip().upper()
+            cat_row = (
+                await db.execute(select(BbpsCategoryModel).where(BbpsCategoryModel.category_code == c_up))
+            ).scalars().first()
+            if cat_row:
+                stmt = stmt.where(BbpsTransactionModel.category_ref_id == cat_row.bbps_categories_ref_id)
+            else:
+                stmt = stmt.where(BbpsTransactionModel.category_name.ilike(f"%{c_up}%"))
+
+        if biller_id and biller_id.strip().upper() != "ALL":
+            stmt = stmt.where(BbpsTransactionModel.biller_id == biller_id.strip())
+
+        if status_filter and status_filter.strip().upper() != "ALL":
+            st_up = status_filter.strip().upper()
+            if st_up == "REVERSED":
+                stmt = stmt.where(BbpsTransactionModel.reversal_status == "REVERSED")
+            else:
+                stmt = stmt.where(BbpsTransactionModel.bbps_status == st_up)
+        else:
+            # Exclude abandoned un-debited FETCHED quotes unless requested specifically
+            stmt = stmt.where(BbpsTransactionModel.bbps_status != "FETCHED")
+
+        if search and search.strip():
+            like = f"%{search.strip()}%"
+            stmt = stmt.where(
+                or_(
+                    BbpsTransactionModel.order_id.ilike(like),
+                    BbpsTransactionModel.masked_identifier.ilike(like),
+                    BbpsTransactionModel.bill_number.ilike(like),
+                    BbpsTransactionModel.customer_name.ilike(like),
+                    BbpsTransactionModel.biller_name.ilike(like),
+                    BbpsTransactionModel.bbps_operator_id.ilike(like),
+                )
+            )
+
+        rows = (
+            await db.execute(stmt.order_by(desc(BbpsTransactionModel.created_at)).limit(limit))
+        ).scalars().all()
+
+        # Optional IST/ISO date range filtering in memory for cross-DB portability (SQLite + Postgres)
+        df = _safe_str(date_from)[:10] if date_from else None
+        dt = _safe_str(date_to)[:10] if date_to else None
+        filtered: List[BbpsTransactionModel] = []
+        for r in rows:
+            d_str = r.created_at.strftime("%Y-%m-%d") if r.created_at else ""
+            if df and d_str and d_str < df:
+                continue
+            if dt and d_str and d_str > dt:
+                continue
+            filtered.append(r)
+
+        comp = (
+            await db.execute(select(CompanyModel).where(CompanyModel.company_ref_id == company_ref_id))
+        ).scalars().first()
+        company_name = (comp.display_name or comp.company_name) if comp else f"Company #{company_ref_id}"
+
+        cat_by_ref = {
+            c.bbps_categories_ref_id: c.category_code
+            for c in (await db.execute(select(BbpsCategoryModel))).scalars().all()
+        }
+
+        items: List[Dict[str, Any]] = []
+        succ = fail = pend = rev = 0
+        tot_bill = Decimal("0.00")
+        tot_chg = Decimal("0.00")
+        tot_debit = Decimal("0.00")
+
+        for r in filtered:
+            ser = cls.serialize_transaction(r)
+            ser["company_name"] = company_name
+            ser["category_code"] = cat_by_ref.get(r.category_ref_id, "UTILITY")
+            items.append(ser)
+            st = (r.bbps_status or "").upper()
+            if r.reversal_status == "REVERSED":
+                rev += 1
+            elif st == "SUCCESS":
+                succ += 1
+            elif st == "PENDING":
+                pend += 1
+            elif st in ("FAILED", "DEBIT_FAILED"):
+                fail += 1
+            if st in ("SUCCESS", "PENDING"):
+                tot_bill += _d2(r.bill_amount)
+                tot_chg += _d2(r.service_charge) + _d2(r.gst_amount)
+                tot_debit += _d2(r.total_debit)
+
+        return {
+            "count": len(items),
+            "summary": {
+                "total_transactions": len(items),
+                "successful": succ,
+                "failed": fail,
+                "pending": pend,
+                "reversed": rev,
+                "total_bill_amount": float(tot_bill),
+                "total_charges": float(tot_chg),
+                "total_wallet_debit": float(tot_debit),
+            },
+            "items": items,
+        }
+
+    @classmethod
+    async def get_transaction_detail(
+        cls,
+        db: AsyncSession,
+        *,
+        company_ref_id: int,
+        order_id: str,
+        user_ref_id: Optional[int],
+        user_type_ref_id: Optional[int],
+        is_admin: bool,
+    ) -> Dict[str, Any]:
+        stmt = select(BbpsTransactionModel).where(
+            BbpsTransactionModel.company_ref_id == company_ref_id,
+            BbpsTransactionModel.order_id == order_id.strip(),
+        )
+        if not is_admin:
+            if user_ref_id is not None:
+                stmt = stmt.where(BbpsTransactionModel.user_ref_id == user_ref_id)
+            if user_type_ref_id is not None:
+                stmt = stmt.where(BbpsTransactionModel.user_type_ref_id == user_type_ref_id)
+
+        txn = (await db.execute(stmt)).scalars().first()
+        if not txn:
+            raise LookupError("Utility transaction not found.")
+
+        comp = (
+            await db.execute(select(CompanyModel).where(CompanyModel.company_ref_id == company_ref_id))
+        ).scalars().first()
+        fetches = (
+            await db.execute(
+                select(BbpsBillFetchHistoryModel).where(
+                    BbpsBillFetchHistoryModel.bbps_transactions_ref_id == txn.bbps_transactions_ref_id
+                )
+            )
+        ).scalars().all()
+        pays = (
+            await db.execute(
+                select(BbpsPaymentRequestHistoryModel).where(
+                    BbpsPaymentRequestHistoryModel.bbps_transactions_ref_id == txn.bbps_transactions_ref_id
+                )
+            )
+        ).scalars().all()
+        checks = (
+            await db.execute(
+                select(BbpsStatusCheckHistoryModel).where(
+                    BbpsStatusCheckHistoryModel.bbps_transactions_ref_id == txn.bbps_transactions_ref_id
+                )
+            )
+        ).scalars().all()
+
+        out = cls.serialize_transaction(txn)
+        out["company_name"] = (comp.display_name or comp.company_name) if comp else f"Company #{company_ref_id}"
+        out["fetch_history"] = [
+            {"fetch_ref_id": f.fetch_ref_id, "request": f.request_payload, "response": f.response_payload, "created_at": f.created_at.isoformat() if f.created_at else None}
+            for f in fetches
+        ]
+        out["payment_history"] = [
+            {"vendor_txn_id": p.vendor_txn_id, "status_code": p.status_code, "request": p.request_payload, "response": p.response_payload, "created_at": p.created_at.isoformat() if p.created_at else None}
+            for p in pays
+        ]
+        out["status_checks"] = [
+            {"checked_status": c.checked_status, "response": c.response_payload, "created_at": c.created_at.isoformat() if c.created_at else None}
+            for c in checks
+        ]
+        return out
+
+    @classmethod
+    def serialize_transaction(
+        cls, t: BbpsTransactionModel, *, is_idempotent: bool = False
+    ) -> Dict[str, Any]:
+        base = BbpsUnifiedService.serialize_transaction(t)
+        snap = t.mdr_config_snapshot or {}
+        return {
+            **base,
+            "commission_amount": float(snap.get("commission_amount") or 0.0),
+            "late_charges": float(snap.get("late_charges") or 0.0),
+            "payment_flow": snap.get("payment_flow") or "FETCH_AND_PAY",
+            "bill_fetched_from_provider": bool(snap.get("bill_fetched_from_provider", True)),
+            "request_params_masked": snap.get("request_params_masked") or {},
+            "additional_info": snap.get("bill_additional_info") or {},
+            "is_idempotent": is_idempotent,
+        }
+
+    @classmethod
+    def export_report_bytes(
+        cls, *, rows: List[Dict[str, Any]], fmt: str = "csv"
+    ) -> Tuple[bytes, str, str]:
+        headers = [
+            "Transaction Date",
+            "Transaction ID",
+            "Company",
+            "Retailer",
+            "Service Category",
+            "Biller Name",
+            "Customer Reference",
+            "Bill Number",
+            "Bill Amount",
+            "Convenience Charges",
+            "Tax (GST)",
+            "Total Amount",
+            "Commission",
+            "Retailer Debit",
+            "Provider Reference",
+            "Transaction Status",
+            "Payment Status",
+        ]
+        matrix = [
+            [
+                r.get("created_at") or "",
+                r.get("order_id") or "",
+                r.get("company_name") or f"Company #{r.get('company_ref_id')}",
+                r.get("retailer_name") or r.get("retailer_code") or f"User #{r.get('user_ref_id')}",
+                r.get("category_name") or "",
+                r.get("biller_name") or "",
+                r.get("masked_identifier") or "",
+                r.get("bill_number") or "",
+                r.get("bill_amount") or 0,
+                r.get("service_charge") or 0,
+                r.get("gst_amount") or 0,
+                r.get("total_debit") or 0,
+                r.get("commission_amount") or 0,
+                r.get("total_debit") if r.get("wallet_debit_status") == "SUCCESS" else 0,
+                r.get("bbps_operator_id") or r.get("bbps_txn_id") or "",
+                "REVERSED" if r.get("reversal_status") == "REVERSED" else (r.get("bbps_status") or ""),
+                r.get("wallet_debit_status") or "",
+            ]
+            for r in rows
+        ]
+
+        if fmt.lower() == "xlsx":
+            wb = Workbook()
+            ws = wb.active
+            ws.title = "Utility Bill Report"
+            ws.append(headers)
+            fill = PatternFill("solid", fgColor="1E293B")
+            font = Font(bold=True, color="FFFFFF")
+            for cell in ws[1]:
+                cell.fill = fill
+                cell.font = font
+            for line in matrix:
+                ws.append(line)
+            out = io.BytesIO()
+            wb.save(out)
+            return (
+                out.getvalue(),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "utility_bill_report.xlsx",
+            )
+
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(headers)
+        w.writerows(matrix)
+        return (
+            buf.getvalue().encode("utf-8-sig"),
+            "text/csv; charset=utf-8",
+            "utility_bill_report.csv",
+        )

@@ -37,6 +37,30 @@ class WhatsAppService:
         Dispatch WhatsApp Authentication OTP using official approved Meta template: ss_auth_otp_v1.
         Attempts Sathus Notification Platform first, with non-blocking fallback to direct Meta Cloud API.
         """
+        # Normalize mobile number to exact 10 digits
+        clean_digits = "".join(filter(str.isdigit, str(mobile_number)))
+        if len(clean_digits) >= 10:
+            clean_mobile = clean_digits[-10:]
+        else:
+            clean_mobile = clean_digits
+        formatted_mobile = f"91{clean_mobile}" if len(clean_mobile) == 10 else clean_mobile
+
+        if not getattr(settings, "WHATSAPP_OTP_ENABLED", False):
+            project_code = global_notification_platform_client.resolve_company_code(company_context)
+            logger.info(
+                f"[WHATSAPP OTP DISABLED] Skipping external WhatsApp OTP API call for +{formatted_mobile} (Project: {project_code})."
+            )
+            return {
+                "status": "DISABLED",
+                "delivered": False,
+                "disabled": True,
+                "status_code": 200,
+                "recipient": formatted_mobile,
+                "project_code": project_code,
+                "platform": "disabled",
+                "message": "External WhatsApp OTP API calling is disabled.",
+            }
+
         if getattr(global_notification_platform_client, "enabled", True):
             try:
                 res = await global_notification_platform_client.send_auth_otp_whatsapp(
@@ -51,14 +75,6 @@ class WhatsAppService:
                 logger.warning(f"[WHATSAPP SERVICE] Sathus Notification Platform dispatch failed for OTP: {ex}. Falling back to direct Meta Cloud API.")
 
         # Direct Meta Cloud API Fallback
-        # Normalize mobile number to exact 10 digits
-        clean_digits = "".join(filter(str.isdigit, str(mobile_number)))
-        if len(clean_digits) >= 10:
-            clean_mobile = clean_digits[-10:]
-        else:
-            clean_mobile = clean_digits
-
-        formatted_mobile = f"91{clean_mobile}" if len(clean_mobile) == 10 else clean_mobile
 
         # ── Check Centralized Sathus Notification Platform Integration ─────────
         notif_enabled = getattr(settings, "NOTIFICATION_PLATFORM_ENABLED", False)

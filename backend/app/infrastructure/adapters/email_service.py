@@ -6,6 +6,8 @@ Handles HTML email templates and SMTP transmission for Email OTP Verification & 
 import asyncio
 import logging
 import smtplib
+import time
+from datetime import datetime, timezone
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.mime.application import MIMEApplication
@@ -1272,6 +1274,119 @@ Thank you,
         except RuntimeError:
             loop = asyncio.get_event_loop()
         return await loop.run_in_executor(None, lambda: self.send_customer_registration_email_sync(**kwargs))
+
+    def send_login_notification_email_sync(
+        self,
+        *,
+        recipient_email: str,
+        subject: str,
+        html_body: str,
+        plain_text: str,
+        company_context: Optional[Any] = None,
+        max_attempts: int = 2,
+    ) -> Dict[str, Any]:
+        """Synchronously sends retailer login security notification email with retry and SSL fallback."""
+        if not recipient_email or "@" not in recipient_email:
+            return {"status": "SKIPPED", "delivered": False, "reason": "Invalid recipient email address."}
+
+        smtp_server = self.smtp_server if self.smtp_server is not None else getattr(settings, "SMTP_SERVER", "smtp.gmail.com")
+        smtp_port = self.smtp_port if self.smtp_port is not None else getattr(settings, "SMTP_PORT", 587)
+        smtp_username = self.smtp_username if self.smtp_username is not None else getattr(settings, "SMTP_USERNAME", "")
+        smtp_password = self.smtp_password if self.smtp_password is not None else getattr(settings, "SMTP_PASSWORD", "")
+        from_email = self.from_email if self.from_email is not None else (getattr(settings, "SMTP_FROM_EMAIL", "") or smtp_username)
+        from_name = self.from_name if self.from_name is not None else getattr(settings, "SMTP_FROM_NAME", "FinTech Platform")
+
+        if smtp_password:
+            smtp_password = smtp_password.strip()
+
+        if not smtp_username or not smtp_password:
+            logger.info(f"[EMAIL SERVICE SIMULATED] Login alert '{subject}' for {recipient_email} (No SMTP credentials configured)")
+            return {
+                "status": "SIMULATED",
+                "delivered": False,
+                "recipient": recipient_email,
+                "subject": subject,
+                "provider": "SIMULATED",
+            }
+
+        msg = MIMEMultipart("alternative")
+        msg["Subject"] = subject
+        msg["From"] = f"{from_name} <{from_email or smtp_username}>"
+        msg["To"] = recipient_email
+        msg.attach(MIMEText(plain_text, "plain"))
+        msg.attach(MIMEText(html_body, "html"))
+
+        last_error: Optional[str] = None
+        for attempt in range(1, max(1, max_attempts) + 1):
+            try:
+                with smtplib.SMTP(smtp_server, int(smtp_port), timeout=12.0) as server:
+                    server.ehlo()
+                    server.starttls()
+                    server.ehlo()
+                    server.login(smtp_username, smtp_password)
+                    server.send_message(msg)
+                logger.info(f"[EMAIL SERVICE SUCCESS] Login alert sent to {recipient_email} via Port {smtp_port}")
+                return {
+                    "status": "SENT",
+                    "delivered": True,
+                    "recipient": recipient_email,
+                    "subject": subject,
+                    "provider": f"SMTP_{smtp_port}",
+                }
+            except Exception as ex587:
+                logger.warning(f"[LOGIN EMAIL ATTEMPT {attempt}] Port {smtp_port} failed for {recipient_email}: {ex587}")
+                try:
+                    with smtplib.SMTP_SSL(smtp_server, 465, timeout=12.0) as ssl_server:
+                        ssl_server.ehlo()
+                        ssl_server.login(smtp_username, smtp_password)
+                        ssl_server.send_message(msg)
+                    logger.info(f"[EMAIL SERVICE SUCCESS] Login alert sent to {recipient_email} via Port 465 SSL")
+                    return {
+                        "status": "SENT",
+                        "delivered": True,
+                        "recipient": recipient_email,
+                        "subject": subject,
+                        "provider": "SMTP_465",
+                    }
+                except Exception as ex465:
+                    last_error = f"{ex587} / {ex465}"
+                    logger.error(f"[LOGIN EMAIL ATTEMPT {attempt}] Failed for {recipient_email}: {last_error}")
+                    if attempt < max_attempts:
+                        time.sleep(0.5 * attempt)
+
+        return {
+            "status": "FAILED",
+            "delivered": False,
+            "recipient": recipient_email,
+            "subject": subject,
+            "detail": last_error or "SMTP delivery failed",
+        }
+
+    async def send_login_notification_email(
+        self,
+        *,
+        recipient_email: str,
+        subject: str,
+        html_body: str,
+        plain_text: str,
+        company_context: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """Async wrapper for retailer login security notification email."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = asyncio.get_event_loop()
+        return await loop.run_in_executor(
+            None,
+            lambda: self.send_login_notification_email_sync(
+                recipient_email=recipient_email,
+                subject=subject,
+                html_body=html_body,
+                plain_text=plain_text,
+                company_context=company_context,
+            ),
+        )
+
 
 email_service = EmailService()
 

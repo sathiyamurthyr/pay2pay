@@ -55,6 +55,7 @@ import { retailerApi } from "@/services/retailer-api";
 import { useRetailerApprovalGuard } from "@/hooks/useRetailerApprovalGuard";
 import { useSessionSecurity } from "@/context/SessionSecurityProvider";
 import { useCompanyBranding } from "@/hooks/useCompanyBranding";
+import { flushPendingLoginLocation } from "@/lib/telemetry";
 
 import { MobileBottomNav } from "./mobile-bottom-nav";
 import { MobileQuickActionsFAB } from "./mobile-quick-actions-fab";
@@ -164,6 +165,11 @@ export const RetailerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
     verifyAndEnforceSession();
     // Intentionally NO window 'focus' or 'pageshow' listener to prevent aggressive auto-refresh/logout
   }, [verifyAndEnforceSession]);
+
+  useEffect(() => {
+    if (!isAuthenticatedSession) return;
+    flushPendingLoginLocation().catch(() => {});
+  }, [isAuthenticatedSession]);
 
   const isPayInPage = pathname === "/retailer/payin";
 

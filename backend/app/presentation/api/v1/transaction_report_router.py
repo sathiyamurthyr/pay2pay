@@ -937,7 +937,9 @@ async def get_transaction_report(
         elif svc_up in ("CREDIT_CARD", "CC_BILL_PAY"):
             where_clauses.append("UPPER(u.service) IN ('CREDIT_CARD', 'CREDIT_CARD_PAYMENT', 'CC_BILL_PAY', 'CC_BILL_PAY_TEST', 'CC_BILL_PAY_BULK_TEST')")
         elif svc_up == "BBPS":
-            where_clauses.append("UPPER(u.service) IN ('BBPS', 'BBPS_BILL', 'CREDIT_CARD', 'CREDIT_CARD_PAYMENT', 'CC_BILL_PAY', 'CC_BILL_PAY_TEST', 'CC_BILL_PAY_BULK_TEST')")
+            where_clauses.append(
+                "(UPPER(u.service) IN ('BBPS', 'BBPS_BILL', 'BBPS_CC_BILL_PAY', 'CREDIT_CARD', 'CREDIT_CARD_PAYMENT', 'CC_BILL_PAY', 'CC_BILL_PAY_TEST', 'CC_BILL_PAY_BULK_TEST') OR u.txn_id ILIKE 'N4YUTL%' OR u.txn_id ILIKE 'N4YCC%')"
+            )
         elif svc_up in ("QR_CODE", "QR_PAYIN", "UPI"):
             where_clauses.append("UPPER(u.service) IN ('QR_CODE', 'QR_PAYIN', 'QR_PAYMENT', 'QR_TEST', 'UPI')")
         elif svc_up == "TOPUP":
@@ -1809,7 +1811,65 @@ async def get_transaction_dynamic_details(
         except Exception:
             pass
 
-    # Fallback Tier 5: Check isolated Test Mode wallet ledger (mobile_recharge_mock_wallet_ledger)
+    # Fallback Tier 5: Check bbps_transactions (Unified Utility & CC BBPS)
+    if not rows and await _table_exists(db, "bbps_transactions"):
+        try:
+            bp_joins = []
+            if has_retailer:
+                bp_joins.append("LEFT JOIN retailer r ON r.retailer_ref_id = bt.user_ref_id")
+            if has_company:
+                bp_joins.append("LEFT JOIN company comp ON comp.company_ref_id = bt.company_ref_id")
+            if has_cb and has_company:
+                bp_joins.append("LEFT JOIN company_branding cb ON cb.company_id = comp.public_id AND cb.is_active = TRUE")
+            bp_fb = await db.execute(text(f"""
+                SELECT bt.order_id, bt.category_name, bt.service_name, bt.biller_id, bt.biller_name,
+                       bt.masked_identifier, bt.customer_name, bt.bill_number, bt.bill_amount,
+                       bt.service_charge, bt.gst_amount, bt.total_debit, bt.wallet_balance_before,
+                       bt.wallet_balance_after, bt.bbps_status, bt.status_message, bt.reversal_txn_id,
+                       bt.reversal_status, bt.created_at, bt.updated_at, bt.user_ref_id, bt.company_ref_id,
+                       {"r.retailer_code, COALESCE(r.store_name, r.owner_name, bt.user_name, 'Retailer')" if has_retailer else "NULL AS retailer_code, COALESCE(bt.user_name, 'Retailer')"} AS resolved_retailer_name,
+                       {"COALESCE(comp.display_name, comp.company_name, comp.legal_name, '')" if has_company else "''"} AS resolved_company_name,
+                       {"COALESCE(comp.legal_name, comp.company_name, '')" if has_company else "''"} AS resolved_legal_name,
+                       {"COALESCE(comp.company_code, '')" if has_company else "''"} AS resolved_company_code,
+                       {"COALESCE(cb.logo_url, '/branding/logo.png')" if (has_cb and has_company) else "'/branding/logo.png'"} AS resolved_logo_url
+                FROM bbps_transactions bt
+                {' '.join(bp_joins)}
+                WHERE bt.order_id = :base_txn_id
+                   OR bt.bbps_operator_id = :txn_id
+                   OR bt.bbps_txn_id = :txn_id
+                   OR bt.reversal_txn_id = :txn_id
+                ORDER BY bt.bbps_transactions_ref_id DESC
+                LIMIT 1;
+            """), {"base_txn_id": base_lookup_id, "txn_id": clean_input_id})
+            bp_row = bp_fb.fetchone()
+            if bp_row:
+                bm = dict(bp_row._mapping)
+                rows = [{
+                    "txn_id": bm.get("order_id"),
+                    "ref_id": bm.get("reversal_txn_id") or bm.get("biller_id") or bm.get("order_id"),
+                    "service_name": "BBPS",
+                    "wallet_type": "MAIN",
+                    "entry_type": "CREDIT" if (bm.get("reversal_status") == "REVERSED" and clean_input_id.upper().startswith("REV-")) else "DEBIT",
+                    "amount": Decimal(str(bm.get("total_debit") or bm.get("bill_amount") or 0)),
+                    "balance_before": Decimal(str(bm.get("wallet_balance_before") or 0)),
+                    "balance_after": Decimal(str(bm.get("wallet_balance_after") or 0)),
+                    "status": bm.get("bbps_status") or "SUCCESS",
+                    "narration": f"BBPS {bm.get('category_name')} - {bm.get('biller_name')} ({bm.get('masked_identifier')})",
+                    "created_at": bm.get("created_at"),
+                    "updated_at": bm.get("updated_at"),
+                    "retailer_ref_id": bm.get("user_ref_id"),
+                    "company_ref_id": bm.get("company_ref_id"),
+                    "retailer_code": bm.get("retailer_code"),
+                    "resolved_retailer_name": bm.get("resolved_retailer_name"),
+                    "resolved_company_name": bm.get("resolved_company_name"),
+                    "resolved_legal_name": bm.get("resolved_legal_name"),
+                    "resolved_company_code": bm.get("resolved_company_code"),
+                    "resolved_logo_url": bm.get("resolved_logo_url"),
+                }]
+        except Exception as e:
+            logger.warning(f"Error checking bbps_transactions fallback for {txn_id}: {e}")
+
+    # Fallback Tier 6: Check isolated Test Mode wallet ledger (mobile_recharge_mock_wallet_ledger)
     if not rows and await _table_exists(db, "mobile_recharge_mock_wallet_ledger"):
         try:
             ml_joins = []
@@ -1892,7 +1952,7 @@ async def get_transaction_dynamic_details(
         except Exception as e:
             logger.warning(f"Error checking mock wallet ledger fallback for {txn_id}: {e}")
 
-    # Fallback Tier 6: Check bbps_cc_transactions
+    # Fallback Tier 7: Check bbps_cc_transactions
     if not rows and await _table_exists(db, "bbps_cc_transactions"):
         try:
             cc_joins = []
@@ -2580,6 +2640,62 @@ async def get_transaction_dynamic_details(
                     reversal_ref_found = reversal_ref_found or mr.get("reversal_txn_id")
         except Exception as e:
             logger.warning(f"Error loading mobile recharge details for {txn_id}: {e}")
+
+    # Service Table: BBPS UTILITY & CC
+    elif "BBPS" in service_code or base_lookup_id.upper().startswith(("N4YUTL", "N4YCC")):
+        try:
+            bp_res = await db.execute(text("""
+                SELECT bt.order_id, bt.category_name, bt.service_name, bt.biller_id, bt.biller_name,
+                       bt.masked_identifier, bt.masked_mobile, bt.customer_name, bt.fetch_ref_id,
+                       bt.bill_number, bt.bill_date, bt.due_date, bt.bill_amount, bt.service_charge,
+                       bt.gst_amount, bt.total_debit, bt.bbps_operator_id, bt.bbps_txn_id,
+                       bt.bbps_status, bt.status_message, bt.reversal_txn_id, bt.reversal_status
+                FROM bbps_transactions bt
+                WHERE bt.order_id = :base_txn_id
+                   OR bt.bbps_operator_id = :txn_id
+                   OR bt.bbps_txn_id = :txn_id
+                   OR bt.reversal_txn_id = :txn_id
+                ORDER BY bt.bbps_transactions_ref_id DESC
+                LIMIT 1;
+            """), {"base_txn_id": base_lookup_id, "txn_id": clean_input_id})
+            bp_det = bp_res.fetchone()
+            if bp_det:
+                bm = dict(bp_det._mapping)
+                vendor_name_val = "EarthlyPath BBPS"
+                vendor_api_status_val = (bm.get("bbps_status") or primary.get("status") or "SUCCESS").upper()
+                vendor_api_response_val = bm.get("status_message")
+                service_details = {
+                    "service_category": bm.get("category_name"),
+                    "service_name": bm.get("service_name"),
+                    "biller_name": bm.get("biller_name"),
+                    "biller_id": bm.get("biller_id"),
+                    "consumer_reference": bm.get("masked_identifier"),
+                    "bill_number": bm.get("bill_number"),
+                    "bill_date": bm.get("bill_date"),
+                    "due_date": bm.get("due_date"),
+                    "bill_validation_id": bm.get("fetch_ref_id"),
+                    "bill_amount": round_curr(bm.get("bill_amount")),
+                    "convenience_fee": round_curr(bm.get("service_charge")),
+                    "gst_amount": round_curr(bm.get("gst_amount")),
+                    "operator_ref": bm.get("bbps_operator_id"),
+                    "vendor_txn_id": bm.get("bbps_txn_id"),
+                    "reversal_txn_id": bm.get("reversal_txn_id"),
+                    "reversal_status": bm.get("reversal_status"),
+                }
+                if bm.get("customer_name"):
+                    customer_info["customer"] = bm.get("customer_name")
+                if bm.get("masked_mobile") and bm.get("masked_mobile") != "N/A":
+                    customer_info["customer_mobile"] = bm.get("masked_mobile")
+                if bm.get("bbps_operator_id"):
+                    processing_info["utr"] = bm.get("bbps_operator_id")
+                if bm.get("bbps_txn_id"):
+                    processing_info["rrn"] = bm.get("bbps_txn_id")
+                processing_info["gateway"] = "EarthlyPath BBPS"
+                if bm.get("reversal_txn_id"):
+                    has_reversal_entry = True
+                    reversal_ref_found = reversal_ref_found or bm.get("reversal_txn_id")
+        except Exception as e:
+            logger.warning(f"Error loading BBPS details for {txn_id}: {e}")
 
     if str(primary.get("wallet_type") or "").upper() == "TEST_WALLET":
         service_details.setdefault("execution_mode", "TEST_MODE")

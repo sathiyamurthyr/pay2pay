@@ -6,8 +6,8 @@ import hashlib
 from datetime import datetime, timezone, timedelta
 from typing import Optional, Dict, Any
 from pydantic import BaseModel, Field
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, Query
-from sqlalchemy.ext.asyncio import AsyncSession
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, Query
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy import select, and_, or_, desc, case, text
 from app.core.database import get_db, AsyncSessionLocal
 import logging
@@ -17,9 +17,48 @@ from app.infrastructure.adapters.whatsapp_service import whatsapp_service
 from app.infrastructure.adapters.email_service import email_service
 from app.infrastructure.db.auth_models import (
     AuthUserModel, LoginHistoryModel, TrustedDeviceModel, OtpTransactionModel,
-    FailedLoginAttemptModel, PasswordResetTokenModel, PasswordResetAuditModel
+    FailedLoginAttemptModel, PasswordResetTokenModel, PasswordResetAuditModel,
+    LocationHistoryModel,
 )
 from app.infrastructure.db.models import RetailerModel, RetailerContactModel, AdminUserModel, RetailerWalletModel, CompanyModel, DistributorModel, SuperDistributorModel
+from app.infrastructure.db.session_security_models import UserSecuritySettingsModel
+
+
+async def _clear_workstation_screen_lock(
+    db: AsyncSession,
+    *,
+    user_uuid: Optional[uuid.UUID],
+    retailer: Optional[RetailerModel] = None,
+) -> None:
+    """Clear idle workstation screen-lock flags after a fresh primary authentication."""
+    try:
+        if retailer is not None:
+            if str(getattr(retailer, "status", "") or "").upper() == "LOCKED":
+                retailer.status = "ACTIVE"
+            if getattr(retailer, "mpin_locked", False):
+                retailer.mpin_locked = False
+            if getattr(retailer, "mpin_failed_attempts", 0):
+                retailer.mpin_failed_attempts = 0
+            if getattr(retailer, "mpin_locked_at", None) is not None:
+                retailer.mpin_locked_at = None
+        if user_uuid is not None:
+            sec_rows = (
+                await db.execute(
+                    select(UserSecuritySettingsModel).where(
+                        UserSecuritySettingsModel.user_id == user_uuid
+                    )
+                )
+            ).scalars().all()
+            for sec in sec_rows:
+                sec.locked_until = None
+                sec.failed_attempt_count = 0
+        await db.commit()
+    except Exception as exc:
+        logger.debug(f"[Workstation lock reset notice] {exc}")
+        try:
+            await db.rollback()
+        except Exception:
+            pass
 from app.infrastructure.db.registration_models import RegistrationDraftModel, RegistrationAadhaarModel
 from app.infrastructure.db.verification_models import RetailerVerificationModel
 from app.core.security import verify_password, hash_password, create_access_token, decode_access_token
@@ -338,6 +377,9 @@ router = APIRouter(prefix="/auth/enterprise", tags=["Enterprise Authentication"]
 
 
 class TelemetryPayload(BaseModel):
+    session_id: Optional[str] = None
+    login_event_id: Optional[str] = None
+    defer_notification: Optional[bool] = None
     fingerprint: Dict[str, Any] = Field(default_factory=dict)
     network: Dict[str, Any] = Field(default_factory=dict)
     location: Dict[str, Any] = Field(default_factory=dict)
@@ -490,7 +532,10 @@ async def process_remember_and_trust_device(
     effective_days = trust_days if trust_days in [30, 90, 365] else 30
 
     if existing_device:
-        if existing_device.expires_at > now_utc:
+        exp_at = existing_device.expires_at
+        if exp_at is not None and exp_at.tzinfo is None:
+            exp_at = exp_at.replace(tzinfo=timezone.utc)
+        if exp_at and exp_at > now_utc:
             # Active trusted device recognized!
             existing_device.last_used_at = now_utc
             existing_device.ip_address = client_ip[:45]
@@ -601,6 +646,55 @@ async def process_remember_and_trust_device(
 
 
 
+def resolve_request_claims(request: Request) -> Optional[Dict[str, Any]]:
+    """Extracts and validates JWT claims from Authorization header or session cookies."""
+    auth_header = request.headers.get("authorization") or request.headers.get("Authorization")
+    token = None
+    if auth_header and auth_header.startswith("Bearer "):
+        token = auth_header.split(" ", 1)[1].strip()
+    if not token:
+        token = (
+            request.cookies.get("p2p_retailer_token")
+            or request.cookies.get("p2p_access_token")
+            or request.cookies.get("pay2pay_access_token")
+            or request.cookies.get("pay2pay_auth_token")
+            or request.cookies.get("p2p_admin_token")
+            or request.cookies.get("p2p_super_admin_token")
+            or request.cookies.get("access_token")
+            or request.cookies.get("token")
+        )
+    if not token:
+        return None
+    try:
+        payload = decode_access_token(token)
+        if not payload or payload.get("is_expired"):
+            return None
+        return payload
+    except Exception:
+        return None
+
+
+def _build_session_factory(db: AsyncSession):
+    bind = db.get_bind()
+    if bind is not None:
+        async_bind = bind if isinstance(bind, AsyncEngine) else AsyncEngine(bind)
+        return async_sessionmaker(bind=async_bind, class_=AsyncSession, expire_on_commit=False)
+    return AsyncSessionLocal
+
+
+def _should_defer_login_notification(telemetry: Optional[Dict[str, Any]]) -> bool:
+    if not isinstance(telemetry, dict):
+        return False
+    loc = telemetry.get("location") if isinstance(telemetry.get("location"), dict) else {}
+    # If coordinates or explicit terminal permission status are already present, do NOT defer
+    if loc.get("latitude") is not None and loc.get("longitude") is not None:
+        return False
+    perm = str(loc.get("permission_status") or loc.get("permissionStatus") or "").strip().upper()
+    if perm in ("GRANTED", "DENIED", "UNAVAILABLE", "TIMEOUT"):
+        return False
+    return bool(telemetry.get("defer_notification") or telemetry.get("defer_login_notification"))
+
+
 @router.get("/captcha")
 async def get_captcha():
     """Generates a real-time Captcha image and token."""
@@ -608,10 +702,181 @@ async def get_captcha():
 
 
 @router.post("/telemetry")
-async def submit_telemetry(payload: TelemetryPayload, db: AsyncSession = Depends(get_db)):
-    """Receives and stores silent device, network, location & fingerprint telemetry."""
-    await EnterpriseAuthService.record_telemetry(db, user_id=None, telemetry=payload.model_dump())
+@router.post("/login-location")
+async def submit_telemetry(
+    payload: TelemetryPayload,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Receives and stores device, browser, and geolocation telemetry.
+    When session_id or login_event_id is provided, requires an authenticated session,
+    enforces strict user & tenant ownership, associates location with the login event,
+    and triggers the retailer login notification email once.
+    """
+    client_ip = EnterpriseAuthService.resolve_client_ip(request)
+    user_agent = request.headers.get("user-agent")
+    payload_dict = payload.model_dump()
+
+    if payload.session_id or payload.login_event_id:
+        claims = resolve_request_claims(request)
+        if not claims or not claims.get("sub"):
+            raise HTTPException(
+                status_code=401,
+                detail="Authentication required to bind login location telemetry.",
+            )
+        try:
+            auth_user_id = uuid.UUID(str(claims["sub"]))
+        except ValueError:
+            raise HTTPException(status_code=401, detail="Invalid authenticated user identifier.")
+
+        auth_tenant_id: Optional[uuid.UUID] = None
+        if claims.get("tenant_id"):
+            try:
+                auth_tenant_id = uuid.UUID(str(claims["tenant_id"]))
+            except ValueError:
+                auth_tenant_id = None
+
+        try:
+            login_event, loc_rec, already_finalized = await EnterpriseAuthService.update_login_location_from_session(
+                db=db,
+                auth_user_id=auth_user_id,
+                auth_tenant_id=auth_tenant_id,
+                session_id=payload.session_id,
+                login_event_id=payload.login_event_id,
+                telemetry=payload_dict,
+                public_ip=client_ip,
+                user_agent=user_agent,
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+        # Trigger retailer login email once if still pending
+        if (login_event.user_type_ref_id == 2 or str(login_event.user_type_ref_id or "") == "2") and (
+            login_event.email_notification_status in (None, "PENDING")
+        ):
+            session_factory = _build_session_factory(db)
+            background_tasks.add_task(
+                EnterpriseAuthService.dispatch_retailer_login_email,
+                login_event.session_id,
+                session_factory=session_factory,
+            )
+
+        return {
+            "status": "SUCCESS",
+            "message": "Login location and device telemetry recorded.",
+            "already_recorded": already_finalized,
+            "session_id": login_event.session_id,
+            "login_event_id": str(login_event.public_id),
+            "permission_status": login_event.location_permission_status,
+            "capture_source": login_event.capture_source,
+            "location": {
+                "latitude": loc_rec.latitude,
+                "longitude": loc_rec.longitude,
+                "accuracy_meters": loc_rec.accuracy_meters,
+                "address": loc_rec.address,
+                "city": loc_rec.city,
+                "state": loc_rec.state,
+                "country": loc_rec.country,
+                "postal_code": loc_rec.postal_code,
+                "captured_at": loc_rec.captured_at.isoformat() if loc_rec.captured_at else None,
+            },
+        }
+
+    # Pre-login anonymous hardware/browser telemetry (never binds user_id or tenant_id)
+    await EnterpriseAuthService.record_telemetry(
+        db,
+        user_id=None,
+        telemetry=payload_dict,
+        client_ip=client_ip,
+        user_agent=user_agent,
+    )
     return {"status": "SUCCESS", "message": "Device telemetry ingested successfully."}
+
+
+@router.get("/login-history")
+async def get_my_login_history(
+    request: Request,
+    limit: int = Query(20, ge=1, le=50),
+    db: AsyncSession = Depends(get_db),
+):
+    """Returns recent authenticated login & location history scoped strictly to the caller's user and tenant."""
+    claims = resolve_request_claims(request)
+    if not claims or not claims.get("sub"):
+        raise HTTPException(status_code=401, detail="Authentication required to view login history.")
+
+    try:
+        auth_user_id = uuid.UUID(str(claims["sub"]))
+    except ValueError:
+        raise HTTPException(status_code=401, detail="Invalid authenticated user identifier.")
+
+    await EnterpriseAuthService.ensure_auth_location_schema(db)
+
+    conds = [LoginHistoryModel.user_id == auth_user_id]
+    if claims.get("tenant_id"):
+        try:
+            conds.append(LoginHistoryModel.tenant_id == uuid.UUID(str(claims["tenant_id"])))
+        except ValueError:
+            pass
+    if claims.get("company_ref_id") is not None:
+        try:
+            conds.append(
+                or_(
+                    LoginHistoryModel.company_ref_id == int(claims["company_ref_id"]),
+                    LoginHistoryModel.company_ref_id.is_(None),
+                )
+            )
+        except (TypeError, ValueError):
+            pass
+
+    stmt = (
+        select(LoginHistoryModel)
+        .where(*conds)
+        .order_by(LoginHistoryModel.logged_in_at.desc(), LoginHistoryModel.id.desc())
+        .limit(limit)
+    )
+    rows = (await db.execute(stmt)).scalars().all()
+
+    items = []
+    for row in rows:
+        items.append({
+            "login_event_id": str(row.public_id),
+            "session_id": row.session_id,
+            "login_method": row.login_method,
+            "success": bool(row.success),
+            "logged_in_at": row.logged_in_at.isoformat() if row.logged_in_at else None,
+            "login_timezone": row.login_timezone or "Asia/Kolkata",
+            "ip_address": row.public_ip,
+            "device_type": row.device_type or "Unknown",
+            "device_model": row.device_model or "Unknown",
+            "os_name": row.os_name or "Unknown",
+            "os_version": row.os_version or "Unknown",
+            "browser": row.browser or "Unknown",
+            "browser_version": row.browser_version or "Unknown",
+            "location_permission_status": row.location_permission_status or "PENDING",
+            "capture_source": row.capture_source or "NONE",
+            "latitude": row.latitude,
+            "longitude": row.longitude,
+            "accuracy_meters": row.location_accuracy,
+            "address": row.location_address,
+            "city": row.city,
+            "state": row.state,
+            "country": row.country,
+            "postal_code": row.postal_code,
+            "location_captured_at": row.location_captured_at.isoformat() if row.location_captured_at else None,
+            "email_notification_status": row.email_notification_status,
+        })
+
+    return {
+        "status": "SUCCESS",
+        "count": len(items),
+        "items": items,
+    }
 
 
 @router.post("/risk-check")
@@ -636,6 +901,7 @@ async def login_with_password(
     payload: PasswordLoginPayload,
     request: Request,
     response: Response,
+    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db)
 ):
     """Authenticates admin or retailer with mobile number and password."""
@@ -709,9 +975,30 @@ async def login_with_password(
         raw_input.upper()
     ]
 
+    expected_company_ref_id = resolve_request_company_ref(request)
+
     # 1. Check if user is an Admin User (admin_user table)
     admin_user = None
     try:
+        admin_order_clauses = []
+        if expected_company_ref_id is not None:
+            admin_order_clauses.append(
+                case(
+                    (AdminUserModel.company_ref_id == expected_company_ref_id, 0),
+                    (AdminUserModel.company_ref_id.is_(None), 1),
+                    else_=2,
+                )
+            )
+        admin_order_clauses.extend([
+            case(
+                (AdminUserModel.username == raw_input, 1),
+                (AdminUserModel.email == raw_input, 2),
+                (AdminUserModel.phone == clean_mobile, 3),
+                (AdminUserModel.user_type == "PLATFORM_ADMIN", 4),
+                else_=5
+            ),
+            AdminUserModel.id.asc(),
+        ])
         a_stmt = select(AdminUserModel).where(
             or_(
                 AdminUserModel.phone.in_(mobile_variants),
@@ -721,16 +1008,7 @@ async def login_with_password(
                 AdminUserModel.email.ilike(raw_input)
             ),
             AdminUserModel.is_deleted == False
-        ).order_by(
-            case(
-                (AdminUserModel.username == raw_input, 1),
-                (AdminUserModel.email == raw_input, 2),
-                (AdminUserModel.phone == clean_mobile, 3),
-                (AdminUserModel.user_type == "PLATFORM_ADMIN", 4),
-                else_=5
-            ),
-            AdminUserModel.id.asc()
-        )
+        ).order_by(*admin_order_clauses)
         a_res = await db.execute(a_stmt)
         admin_user = a_res.scalars().first()
     except Exception as e:
@@ -782,7 +1060,6 @@ async def login_with_password(
     # 2. Check if user is in auth_user or retailer table strictly scoped to domain company
     existing_retailer = None
     auth_user = None
-    expected_company_ref_id = resolve_request_company_ref(request)
     try:
         r_conds = [
             RetailerContactModel.mobile.in_(mobile_variants),
@@ -807,9 +1084,18 @@ async def login_with_password(
             _, existing_retailer = r_res
 
         auth_user_conds = [AuthUserModel.mobile_number.in_(mobile_variants)]
+        auth_order = []
         if expected_company_ref_id and not is_admin_portal:
-            auth_user_conds.append(AuthUserModel.company_ref_id == expected_company_ref_id)
+            auth_user_conds.append(
+                or_(
+                    AuthUserModel.company_ref_id == expected_company_ref_id,
+                    AuthUserModel.company_ref_id.is_(None),
+                )
+            )
+            auth_order.append(case((AuthUserModel.company_ref_id == expected_company_ref_id, 0), else_=1))
         auth_user_stmt = select(AuthUserModel).where(*auth_user_conds)
+        if auth_order:
+            auth_user_stmt = auth_user_stmt.order_by(*auth_order)
         auth_user = (await db.execute(auth_user_stmt)).scalars().first()
         if auth_user and not existing_retailer:
             ret_conds = [RetailerModel.public_id == auth_user.user_id]
@@ -822,16 +1108,34 @@ async def login_with_password(
 
     auth_role = (getattr(auth_user, "role", "") or "").strip().upper() if auth_user else ""
 
+    is_explicit_common = (
+        req_portal in ("COMMON", "ALL", "UNIFIED")
+        or (
+            not req_portal
+            and (
+                "login." in host_header
+                or "login." in origin_header
+                or "login." in referer_header
+                or referer_header.rstrip("/").endswith("/login")
+            )
+        )
+    )
+
     is_retailer_portal = (
         req_portal in ("RETAILER", "MERCHANT")
         or "retailer." in origin_header
         or "retailer." in referer_header
         or "/retailer" in referer_header
         or "retailer." in host_header
-        or ":4001" in host_header
-        or ":3060" in host_header
-        or ("smspay.store" in host_header and not is_admin_portal and not is_distributor_portal and not is_super_distributor_portal)
-        or ("near4you.store" in host_header and not is_admin_portal and not is_distributor_portal and not is_super_distributor_portal)
+        or (not is_explicit_common and ":4001" in host_header)
+        or (not is_explicit_common and ":3060" in host_header)
+        or (
+            not is_explicit_common
+            and not is_admin_portal
+            and not is_distributor_portal
+            and not is_super_distributor_portal
+            and ("smspay.store" in host_header or "near4you.store" in host_header)
+        )
     )
 
     is_common_portal = (
@@ -1370,6 +1674,25 @@ async def login_with_password(
 
     # A. Check Admin Password Match strictly against database hash ONLY when on Admin Portal
     if is_admin_portal and admin_user is not None and admin_user.hashed_password:
+        admin_ut_pre = (getattr(admin_user, "user_type", "") or "").strip().upper()
+        try:
+            role_q = await db.execute(
+                select(RoleModel.code)
+                .join(UserRoleModel, UserRoleModel.role_id == RoleModel.id)
+                .where(UserRoleModel.user_id == admin_user.id)
+            )
+            admin_roles_pre = {str(c).strip().upper() for c in role_q.scalars().all() if c}
+        except Exception:
+            admin_roles_pre = set()
+        is_audit_only_account = (
+            admin_ut_pre == "AUDIT_USER"
+            or ("AUDIT_USER" in admin_roles_pre and not admin_roles_pre.intersection({"ADMIN", "PLATFORM_ADMIN", "SUPER_ADMIN"}))
+        )
+        if is_audit_only_account and req_portal != "AUDIT":
+            raise HTTPException(
+                status_code=403,
+                detail="Access denied: Audit users must sign in exclusively through the dedicated Audit Portal (/audit/login)."
+            )
         try:
             if dynamic_verify_password(payload.password, admin_user.hashed_password):
                 is_valid_pass = True
@@ -1429,7 +1752,38 @@ async def login_with_password(
             except Exception:
                 is_valid_pass = False
 
-        # 3. If password_hash is missing, NULL, empty, or an old default -> PASSWORD_SETUP_REQUIRED
+        # 3. Fallback for Admin credentials on Common/Admin login BEFORE retailer setup prompt
+        # (blocks AUDIT_USER and strictly isolates pure Retailer portals)
+        if not is_valid_pass and ((not is_retailer_portal and not existing_retailer) or is_common_portal):
+            if admin_user and admin_user.hashed_password:
+                adm_ut_fb = (getattr(admin_user, "user_type", "") or "").strip().upper()
+                try:
+                    fb_roles_q = await db.execute(
+                        select(RoleModel.code)
+                        .join(UserRoleModel, UserRoleModel.role_id == RoleModel.id)
+                        .where(UserRoleModel.user_id == admin_user.id)
+                    )
+                    fb_roles = {str(c).strip().upper() for c in fb_roles_q.scalars().all() if c}
+                except Exception:
+                    fb_roles = set()
+                is_fb_audit_only = (
+                    adm_ut_fb == "AUDIT_USER"
+                    or ("AUDIT_USER" in fb_roles and not fb_roles.intersection({"ADMIN", "PLATFORM_ADMIN", "SUPER_ADMIN"}))
+                )
+                if is_fb_audit_only and req_portal != "AUDIT":
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Access denied: Audit users must sign in exclusively through the dedicated Audit Portal (/audit/login)."
+                    )
+                try:
+                    if dynamic_verify_password(payload.password, admin_user.hashed_password):
+                        is_valid_pass = True
+                        is_admin = True
+                        is_retailer_portal = False
+                except Exception:
+                    pass
+
+        # 4. If password_hash is missing, NULL, empty, or an old default -> PASSWORD_SETUP_REQUIRED
         if not is_valid_pass and (existing_retailer or auth_user):
             if not stored_hash or is_insecure_or_missing_hash(stored_hash):
                 return {
@@ -1445,17 +1799,6 @@ async def login_with_password(
                         "redirect_url": f"/forgot-password?setup=true&mobile={clean_mobile}"
                     }
                 }
-
-        # 4. Fallback for Admin credentials ONLY when NOT on retailer portal and user is NOT a retailer
-        if not is_valid_pass and not is_retailer_portal and not existing_retailer:
-            if admin_user and admin_user.hashed_password:
-                try:
-                    if dynamic_verify_password(payload.password, admin_user.hashed_password):
-                        is_valid_pass = True
-                        is_admin = True
-                        is_retailer_portal = False
-                except Exception:
-                    pass
 
         # 5. Fail-closed: record failed attempt and raise 401
         if not is_valid_pass:
@@ -1486,26 +1829,8 @@ async def login_with_password(
         except Exception:
             pass
 
-        try:
-            history = LoginHistoryModel(
-                tenant_id=admin_user.tenant_id if admin_user else (existing_retailer.tenant_id if existing_retailer else DEFAULT_TENANT_ID),
-                user_id=admin_user.public_id if admin_user else (existing_retailer.public_id if existing_retailer else uuid.uuid4()),
-                session_id=session_id,
-                correlation_id=correlation_id,
-                trace_id=trace_id,
-                request_id=f"REQ-{uuid.uuid4().hex[:8]}",
-                login_method="PASSWORD",
-                success=True,
-                risk_score=risk_info.get("risk_score", 5),
-                risk_level=risk_info.get("risk_level", "LOW"),
-                public_ip=request.client.host if request.client else "127.0.0.1",
-                device_fingerprint=fp_hash,
-                browser=payload.telemetry.get("browser", {}).get("name", "Chrome") if payload.telemetry else "Chrome"
-            )
-            db.add(history)
-            await db.commit()
-        except Exception:
-            pass
+        client_ip = EnterpriseAuthService.resolve_client_ip(request)
+        user_agent = request.headers.get("user-agent")
 
         # Retailer User details
         full_name = getattr(existing_retailer, "owner_name", None) or getattr(existing_retailer, "store_name", None) or (auth_user.full_name if auth_user else "Retailer Partner")
@@ -1578,11 +1903,15 @@ async def login_with_password(
                     )
                 is_super = False
                 admin_ut = (getattr(admin_user, "user_type", None) or "").strip().upper()
-                db_role_codes = [
-                    str(ur.role.code).upper()
-                    for ur in (getattr(admin_user, "user_roles", None) or [])
-                    if getattr(ur, "role", None) and getattr(ur.role, "code", None)
-                ]
+                try:
+                    adm_role_q = await db.execute(
+                        select(RoleModel.code)
+                        .join(UserRoleModel, UserRoleModel.role_id == RoleModel.id)
+                        .where(UserRoleModel.user_id == admin_user.id)
+                    )
+                    db_role_codes = [str(c).upper() for c in adm_role_q.scalars().all() if c]
+                except Exception:
+                    db_role_codes = []
                 preserved_roles = [r for r in ([admin_ut] if admin_ut and admin_ut != "SUPER_ADMIN" else []) + db_role_codes if r and r != "SUPER_ADMIN"]
                 user_roles = list(dict.fromkeys(preserved_roles)) or ["ADMIN"]
                 auth_role_name = user_roles[0]
@@ -1672,6 +2001,30 @@ async def login_with_password(
                             tenant_str = str(crow[4])
                 except Exception:
                     pass
+
+            try:
+                await EnterpriseAuthService.record_login_event(
+                    db=db,
+                    user_id=uuid.UUID(subject_id),
+                    tenant_id=uuid.UUID(tenant_str),
+                    company_id=uuid.UUID(company_str) if company_str else None,
+                    tenant_ref_id=ten_ref_id,
+                    company_ref_id=comp_ref_id,
+                    retailer_ref_id=None,
+                    user_type_ref_id=1,
+                    session_id=session_id,
+                    correlation_id=correlation_id,
+                    trace_id=trace_id,
+                    login_method="PASSWORD",
+                    public_ip=client_ip,
+                    user_agent=user_agent,
+                    device_fingerprint=fp_hash,
+                    risk_info=risk_info,
+                    telemetry=payload.telemetry,
+                    defer_notification=True,
+                )
+            except Exception as e_adm_hist:
+                logger.warning(f"Admin login history notice: {e_adm_hist}")
 
             admin_trusted_dev = await process_remember_and_trust_device(
                 db=db,
@@ -1779,6 +2132,46 @@ async def login_with_password(
             redirect_url = "/retailer/account-under-review"
             onboarding_status = "UNDER_REVIEW"
 
+        if existing_retailer is not None or ret_public_id:
+            await _clear_workstation_screen_lock(
+                db,
+                user_uuid=uuid.UUID(ret_public_id) if ret_public_id else None,
+                retailer=existing_retailer,
+            )
+
+        login_event_id_str = None
+        try:
+            login_event = await EnterpriseAuthService.record_login_event(
+                db=db,
+                user_id=uuid.UUID(ret_public_id),
+                tenant_id=uuid.UUID(tenant_str),
+                company_id=uuid.UUID(company_str) if company_str else None,
+                tenant_ref_id=ten_ref_id,
+                company_ref_id=comp_ref_id,
+                retailer_ref_id=ret_ref_id,
+                user_type_ref_id=2,
+                session_id=session_id,
+                correlation_id=correlation_id,
+                trace_id=trace_id,
+                login_method="PASSWORD",
+                public_ip=client_ip,
+                user_agent=user_agent,
+                device_fingerprint=fp_hash,
+                risk_info=risk_info,
+                telemetry=payload.telemetry,
+                details={"mobile": clean_mobile, "role": "RETAILER", "retailer_id": ret_public_id, "status": ret_status},
+                defer_notification=_should_defer_login_notification(payload.telemetry),
+            )
+            login_event_id_str = str(login_event.public_id)
+            if not _should_defer_login_notification(payload.telemetry):
+                background_tasks.add_task(
+                    EnterpriseAuthService.dispatch_retailer_login_email,
+                    session_id,
+                    session_factory=_build_session_factory(db),
+                )
+        except Exception as e_ret_hist:
+            logger.warning(f"Retailer login history/email scheduling notice: {e_ret_hist}")
+
         ret_trusted_dev = await process_remember_and_trust_device(
             db=db,
             request=request,
@@ -1820,6 +2213,7 @@ async def login_with_password(
             "message": ret_message,
             "data": {
                 "session_id": session_id,
+                "login_event_id": login_event_id_str,
                 "correlation_id": correlation_id,
                 "trace_id": trace_id,
                 "access_token": access_token,
@@ -2007,7 +2401,9 @@ async def send_login_otp(payload: OtpSendPayload, db: AsyncSession = Depends(get
     if (payload.channel or "WHATSAPP").upper() == "WHATSAPP":
         try:
             wa_res = await whatsapp_service.send_otp(clean_mobile, live_otp)
-            if not wa_res.get("delivered", False):
+            if wa_res.get("disabled"):
+                wa_delivery_status = "DISABLED"
+            elif not wa_res.get("delivered", False):
                 wa_delivery_status = "FAILED"
         except Exception:
             wa_delivery_status = "FAILED"
@@ -2015,7 +2411,11 @@ async def send_login_otp(payload: OtpSendPayload, db: AsyncSession = Depends(get
     masked_mobile = f"******{clean_mobile[-4:]}"
     return {
         "status": "SUCCESS",
-        "message": f"OTP sent successfully to WhatsApp {masked_mobile}.",
+        "message": (
+            f"OTP generated for {masked_mobile} (external WhatsApp API disabled)."
+            if wa_delivery_status == "DISABLED"
+            else f"OTP sent successfully to WhatsApp {masked_mobile}."
+        ),
         "data": {
             "otp_id": otp_id,
             "flow": flow,
@@ -2032,6 +2432,7 @@ async def verify_login_otp(
     payload: OtpVerifyPayload,
     request: Request,
     response: Response,
+    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db)
 ):
     """Verifies OTP and dynamically routes directly based on actual database account status."""
@@ -2098,6 +2499,14 @@ async def verify_login_otp(
 
     session_id = f"SESS-{uuid.uuid4().hex[:12].upper()}"
     correlation_id = f"CORR-{uuid.uuid4().hex[:12].upper()}"
+    trace_id = f"TRACE-{uuid.uuid4().hex[:12].upper()}"
+    client_ip = EnterpriseAuthService.resolve_client_ip(request)
+    user_agent = request.headers.get("user-agent")
+    otp_fp_hash = (
+        payload.telemetry.get("fingerprint", {}).get("hash", str(payload.mobile_number))
+        if isinstance(payload.telemetry, dict)
+        else str(payload.mobile_number)
+    )
 
     # ── CASE A: EXISTING RETAILER -> ROUTE BY STATUS ──
     if retailer_record:
@@ -2107,28 +2516,6 @@ async def verify_login_otp(
             bool(retailer_record.is_active)
             and (ret_status not in ("SUSPENDED", "BLOCKED", "INACTIVE", "DEACTIVATED", "FROZEN", "CLOSED"))
         )
-
-        try:
-            history = LoginHistoryModel(
-                tenant_id=retailer_record.tenant_id if retailer_record and retailer_record.tenant_id else DEFAULT_TENANT_ID,
-                user_id=retailer_record.public_id if retailer_record else uuid.uuid4(),
-                session_id=session_id,
-                correlation_id=correlation_id,
-                trace_id=f"TRACE-{uuid.uuid4().hex[:12].upper()}",
-                request_id=f"REQ-{uuid.uuid4().hex[:8]}",
-                login_method="OTP",
-                success=True,
-                risk_score=5,
-                risk_level="LOW",
-                public_ip=request.client.host if request.client else "127.0.0.1",
-                device_fingerprint=str(payload.mobile_number),
-                browser=request.headers.get("user-agent", "Chrome"),
-                details={"mobile": clean_mobile, "role": "RETAILER", "retailer_id": str(retailer_record.public_id), "status": ret_status}
-            )
-            db.add(history)
-            await db.commit()
-        except Exception:
-            pass
 
         tenant_str = str(retailer_record.tenant_id if retailer_record.tenant_id else DEFAULT_TENANT_ID)
         company_str = str(retailer_record.company_id if retailer_record.company_id else DEFAULT_COMPANY_ID)
@@ -2151,6 +2538,45 @@ async def verify_login_otp(
         rem_session = getattr(payload, "remember_me", True) if getattr(payload, "remember_me", None) is not None else True
         trust_dev = getattr(payload, "trust_device", False) or False
         trust_d = getattr(payload, "trust_days", 30) or 30
+
+        if retailer_record is not None or subject_id:
+            await _clear_workstation_screen_lock(
+                db,
+                user_uuid=uuid.UUID(subject_id) if subject_id else None,
+                retailer=retailer_record,
+            )
+
+        login_event_id_str = None
+        try:
+            login_event = await EnterpriseAuthService.record_login_event(
+                db=db,
+                user_id=uuid.UUID(subject_id),
+                tenant_id=uuid.UUID(tenant_str),
+                company_id=uuid.UUID(company_str) if company_str else None,
+                tenant_ref_id=ten_ref_id,
+                company_ref_id=comp_ref_id,
+                retailer_ref_id=ret_ref_id,
+                user_type_ref_id=2,
+                session_id=session_id,
+                correlation_id=correlation_id,
+                trace_id=trace_id,
+                login_method="OTP",
+                public_ip=client_ip,
+                user_agent=user_agent,
+                device_fingerprint=otp_fp_hash,
+                telemetry=getattr(payload, "telemetry", None),
+                details={"mobile": clean_mobile, "role": "RETAILER", "retailer_id": subject_id, "status": ret_status},
+                defer_notification=_should_defer_login_notification(getattr(payload, "telemetry", None)),
+            )
+            login_event_id_str = str(login_event.public_id)
+            if not _should_defer_login_notification(getattr(payload, "telemetry", None)):
+                background_tasks.add_task(
+                    EnterpriseAuthService.dispatch_retailer_login_email,
+                    session_id,
+                    session_factory=_build_session_factory(db),
+                )
+        except Exception as e_otp_hist:
+            logger.warning(f"Retailer OTP login history/email scheduling notice: {e_otp_hist}")
 
         ret_trusted_dev = await process_remember_and_trust_device(
             db=db,
@@ -2267,6 +2693,7 @@ async def verify_login_otp(
                 "company_ref_id": comp_ref_id,
                 "redirect_url": redirect_url,
                 "session_id": session_id,
+                "login_event_id": login_event_id_str,
                 "correlation_id": correlation_id,
                 "access_token": access_token,
                 "token_type": "Bearer",
@@ -3156,7 +3583,7 @@ async def enterprise_logout(request: Request, response: Response, db: AsyncSessi
         "p2p_token", "pay2pay_token",
         "p2p_access_token", "pay2pay_access_token", "pay2pay_auth_token",
         "p2p_sales_token", "pay2pay_sales_token",
-        "p2p_retailer_token", "p2p_dist_token", "p2p_sd_token", "p2p_admin_token",
+        "p2p_retailer_token", "p2p_dist_token", "p2p_sd_token", "p2p_admin_token", "p2p_super_admin_token", "p2p_audit_token",
         "p2p_user_role", "pay2pay_user_role", "pay2pay_active_role",
         "p2p_user_type_ref_id", "pay2pay_user_type_ref_id",
         "p2p_active_role", "p2p_active_destination",
@@ -3190,23 +3617,12 @@ async def enterprise_logout(request: Request, response: Response, db: AsyncSessi
 
 def resolve_request_user_id(request: Request) -> Optional[uuid.UUID]:
     """Helper to extract authenticated user UUID from Bearer token or session cookies."""
-    auth_header = request.headers.get("authorization") or request.headers.get("Authorization")
-    token = None
-    if auth_header and auth_header.startswith("Bearer "):
-        token = auth_header.split(" ")[1].strip()
-    if not token:
-        token = (
-            request.cookies.get("p2p_access_token")
-            or request.cookies.get("pay2pay_access_token")
-            or request.cookies.get("p2p_retailer_token")
-            or request.cookies.get("access_token")
-        )
-    if not token:
+    payload = resolve_request_claims(request)
+    sub = payload.get("sub") if payload else None
+    if not sub:
         return None
     try:
-        payload = decode_access_token(token)
-        sub = payload.get("sub") if payload else None
-        return uuid.UUID(sub) if sub else None
+        return uuid.UUID(str(sub))
     except Exception:
         return None
 
@@ -3216,6 +3632,7 @@ async def verify_biometric_login(
     payload: BiometricVerifyPayload,
     request: Request,
     response: Response,
+    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db)
 ):
     """
@@ -3285,6 +3702,48 @@ async def verify_biometric_login(
 
     session_id = f"SESS-{uuid.uuid4().hex[:12].upper()}"
     correlation_id = f"CORR-{uuid.uuid4().hex[:8].upper()}"
+    trace_id = f"TRACE-{uuid.uuid4().hex[:12].upper()}"
+    client_ip = EnterpriseAuthService.resolve_client_ip(request)
+    user_agent = request.headers.get("user-agent")
+
+    if retailer_record is not None or subject_id:
+        await _clear_workstation_screen_lock(
+            db,
+            user_uuid=uuid.UUID(subject_id) if subject_id else None,
+            retailer=retailer_record,
+        )
+
+    bio_login_event_id_str = None
+    try:
+        bio_login_event = await EnterpriseAuthService.record_login_event(
+            db=db,
+            user_id=uuid.UUID(subject_id),
+            tenant_id=uuid.UUID(tenant_str),
+            company_id=uuid.UUID(company_str) if company_str else None,
+            tenant_ref_id=ten_ref_id,
+            company_ref_id=comp_ref_id,
+            retailer_ref_id=ret_ref_id,
+            user_type_ref_id=2,
+            session_id=session_id,
+            correlation_id=correlation_id,
+            trace_id=trace_id,
+            login_method="BIOMETRIC",
+            public_ip=client_ip,
+            user_agent=user_agent,
+            device_fingerprint=str(clean_mobile or subject_id),
+            telemetry=getattr(payload, "telemetry", None),
+            details={"mobile": clean_mobile, "role": "RETAILER", "retailer_id": subject_id, "status": ret_status},
+            defer_notification=_should_defer_login_notification(getattr(payload, "telemetry", None)),
+        )
+        bio_login_event_id_str = str(bio_login_event.public_id)
+        if not _should_defer_login_notification(getattr(payload, "telemetry", None)):
+            background_tasks.add_task(
+                EnterpriseAuthService.dispatch_retailer_login_email,
+                session_id,
+                session_factory=_build_session_factory(db),
+            )
+    except Exception as e_bio_hist:
+        logger.warning(f"Retailer biometric login history/email scheduling notice: {e_bio_hist}")
 
     ret_trusted_dev = await process_remember_and_trust_device(
         db=db,
@@ -3364,6 +3823,7 @@ async def verify_biometric_login(
             "company_ref_id": comp_ref_id,
             "redirect_url": redirect_url,
             "session_id": session_id,
+            "login_event_id": bio_login_event_id_str,
             "correlation_id": correlation_id,
             "access_token": access_token,
             "token_type": "Bearer",

@@ -23,7 +23,7 @@ import {
   Phone,
   User
 } from "lucide-react";
-import { collectSilentTelemetry, TelemetryData } from "@/lib/telemetry";
+import { collectSilentTelemetry, queuePendingLoginLocation, TelemetryData } from "@/lib/telemetry";
 import { verifyAndRoutePostLogin } from "@/lib/retailer-destination-resolver";
 import { soundSystem } from "@/lib/audio-engine";
 import { ConfettiBurst } from "./motion/ConfettiBurst";
@@ -314,7 +314,7 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
     try {
       const res = await fetch(`${API_BASE}/auth/enterprise/captcha`);
       if (res.ok) {
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         setCaptchaCode(data.captcha_code || "K7N8P2");
       }
     } catch {
@@ -364,7 +364,7 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
         }
       } catch {}
     }
-    collectSilentTelemetry().then((tele) => {
+    collectSilentTelemetry({ deferNotification: true }).then((tele) => {
       setTelemetry(tele);
     }).catch(() => {});
   }, []);
@@ -437,7 +437,7 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
       authoritativeRole = "DIST";
       userTypeRefId = 3;
     } else if (userTypeRefId === 1 || userData?.role === "ADMIN" || userData?.role === "SUPER_ADMIN" || userData?.role === "PLATFORM_ADMIN") {
-      authoritativeRole = "ADMIN";
+      authoritativeRole = role === "SUPER_ADMIN" ? "SUPER_ADMIN" : "ADMIN";
       userTypeRefId = 1;
     } else if (userTypeRefId === 2 || userData?.role === "RETAILER") {
       authoritativeRole = "RETAILER";
@@ -646,7 +646,15 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
         })
       });
 
-      const data = await res.json();
+      const rawText = await res.text();
+      let data: any = {};
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText);
+        } catch {
+          data = {};
+        }
+      }
       setLoading(false);
 
       if (res.ok && (data.status === "SUCCESS" || data.success === true)) {
@@ -666,6 +674,15 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
           } catch {}
         }
 
+        const pwdRole = String(data.data?.user?.role || portalRole || "RETAILER").toUpperCase();
+        if (data.data?.session_id && pwdRole === "RETAILER") {
+          queuePendingLoginLocation({
+            session_id: data.data.session_id,
+            login_event_id: data.data.login_event_id,
+            role: pwdRole,
+          });
+        }
+
         await handleAuthSuccessRedirect(
           data.data?.access_token,
           data.data?.user,
@@ -677,9 +694,13 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
           data.data?.remember_session ?? rememberMe
         );
       } else {
+        const fallbackErr =
+          res.status >= 500
+            ? `Authentication service is temporarily unavailable (HTTP ${res.status}). Please verify the backend API is running.`
+            : "Invalid mobile number or password.";
         const errText = (data.detail && data.detail !== "Not Found")
           ? data.detail
-          : (data.message || "Invalid mobile number or password.");
+          : (data.message || fallbackErr);
         triggerError(errText);
       }
     } catch (err: any) {
@@ -778,6 +799,15 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
           } catch {}
         }
 
+        const otpRole = String(data.data?.user?.role || portalRole || "RETAILER").toUpperCase();
+        if (data.data?.session_id && otpRole === "RETAILER") {
+          queuePendingLoginLocation({
+            session_id: data.data.session_id,
+            login_event_id: data.data.login_event_id,
+            role: otpRole,
+          });
+        }
+
         if (isNewOnboarding) {
           setSuccessMsg("✓ Mobile verified successfully. Taking you to onboarding...");
           if (data.data?.registration_id) {
@@ -852,6 +882,15 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
           try {
             localStorage.setItem("p2p_device_token", data.data.trusted_device.device_token);
           } catch {}
+        }
+
+        const bioRole = String(data.data?.user?.role || portalRole || "RETAILER").toUpperCase();
+        if (data.data?.session_id && bioRole === "RETAILER") {
+          queuePendingLoginLocation({
+            session_id: data.data.session_id,
+            login_event_id: data.data.login_event_id,
+            role: bioRole,
+          });
         }
 
         setSuccessMsg("✓ Biometric authentication successful. Signing you in...");

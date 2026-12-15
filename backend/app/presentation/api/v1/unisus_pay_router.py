@@ -174,9 +174,23 @@ async def get_unisus_qrs(
     """
     Returns available collection QR codes for Sathus Company members.
     Strictly isolated to Sathus Company Super Distributors, Distributors, and Retailers.
+    Non-admin callers receive only usable (non-DOWN) terminals.
+    Admins receive all terminals with explicit status & diagnostics.
     """
     qr_mode = await ServiceTestModeGuard.resolve(db, SATHUS_COMPANY_REF_ID, "QR_CODE")
-    qrs = await unisus_pay_service.get_active_qrs_for_sathus(db=db, amount=amount, qr_type=qr_type)
+    all_qrs = await unisus_pay_service.get_active_qrs_for_sathus(db=db, amount=amount, qr_type=qr_type)
+    usable_qrs = [q for q in all_qrs if q.get("is_available", True)]
+    down_qrs = [q for q in all_qrs if not q.get("is_available", True)]
+    partner_qr_down = (not qr_mode.is_test_mode) and len(usable_qrs) == 0 and len(down_qrs) > 0
+    qrs = all_qrs if (caller.get("is_admin") or qr_mode.is_test_mode) else usable_qrs
+
+    msg = "Active QR codes retrieved successfully."
+    if qr_mode.is_test_mode:
+        msg = "[TEST MODE] Simulated QR collection codes retrieved."
+    elif partner_qr_down:
+        msg = "Partner gateway currently reported all QR terminals as DOWN / unavailable."
+    elif len(down_qrs) > 0 and caller.get("is_admin"):
+        msg = f"{len(usable_qrs)} active QR terminal(s); {len(down_qrs)} terminal(s) reported DOWN."
     return {
         "code": 200,
         "success": True,
@@ -185,10 +199,16 @@ async def get_unisus_qrs(
         "execution_mode": qr_mode.current_mode,
         "is_mock": qr_mode.is_test_mode,
         "count": len(qrs),
+        "active_count": len(usable_qrs),
+        "down_count": len(down_qrs),
+        "partner_qr_down": partner_qr_down,
         "data": {
-            "qrs": qrs
+            "qrs": qrs,
+            "active_count": len(usable_qrs),
+            "down_count": len(down_qrs),
+            "partner_qr_down": partner_qr_down,
         },
-        "msg": "Active QR codes retrieved successfully."
+        "msg": msg,
     }
 
 
@@ -305,6 +325,32 @@ async def submit_payment_request(
             "msg": f"[TEST MODE] QR Payment Request processed ({final_status}) using isolated Test Wallet.",
         }
 
+    clean_qr_id = req.qr_id.strip()
+
+    # Reject payments targeting a QR terminal explicitly marked DOWN in DB
+    stored_qr = (
+        await db.execute(
+            select(UnisusPayQrCodeModel).where(
+                UnisusPayQrCodeModel.company_id == SATHUS_COMPANY_ID,
+                UnisusPayQrCodeModel.qr_id == clean_qr_id,
+            )
+        )
+    ).scalars().first()
+    if stored_qr is not None:
+        qr_info = unisus_pay_service._serialize_qr_values(
+            qr_id=stored_qr.qr_id,
+            title=stored_qr.title,
+            raw_image=stored_qr.qr_image_base64,
+            is_default_qr=stored_qr.is_default_qr,
+            is_active=stored_qr.is_active,
+        )
+        if not qr_info.get("is_available"):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=qr_info.get("status_reason")
+                or f"Selected QR terminal '{clean_qr_id}' is currently DOWN / unavailable. Please refresh terminals.",
+            )
+
     # 1. Prevent duplicate reference_no in pending/success requests
     dup_stmt = select(TopupRequestModel).where(
         TopupRequestModel.payment_reference == clean_ref,
@@ -394,7 +440,7 @@ async def get_unisus_balance(
     caller: dict = Depends(verify_sathus_network_member),
     db: AsyncSession = Depends(get_db)
 ):
-    """Queries live partner wallet balance from Unisus Pay."""
+    """Queries live partner wallet balance from Unisus Pay (with cached DB fallback)."""
     if not caller.get("is_admin"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin authorization required.")
 
@@ -411,14 +457,22 @@ async def get_unisus_balance(
             "msg": "[TEST MODE] Simulated partner balance retrieved.",
         }
 
-    balance = await unisus_pay_service.get_balance(db=db)
+    bal_info = await unisus_pay_service.get_balance_with_fallback(db=db)
     return {
         "code": 200,
         "success": True,
-        "balance": balance,
+        "balance": bal_info["balance"],
         "currency": "INR",
         "service": "UNISUSPAY",
-        "msg": "Balance retrieved successfully"
+        "is_cached": bal_info["is_cached"],
+        "partner_available": bal_info["partner_available"],
+        "partner_error": bal_info["partner_error"],
+        "last_balance_check_at": bal_info["last_balance_check_at"],
+        "msg": (
+            "Balance retrieved successfully"
+            if bal_info["partner_available"]
+            else f"Live partner balance unavailable ({bal_info['partner_error']}); showing cached balance."
+        ),
     }
 
 
@@ -456,13 +510,29 @@ async def sync_unisus_qrs(
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(re))
 
     sync_status = await unisus_pay_service.get_qr_sync_status(db)
+    active_count = sum(1 for q in qrs if q.get("is_available"))
+    down_count = sum(1 for q in qrs if not q.get("is_available"))
+    partner_qr_down = len(qrs) == 0 or (active_count == 0 and down_count > 0)
+
+    if len(qrs) == 0:
+        msg = "UnisusPay returned no active QR terminals (daily sync quota was not consumed)."
+    elif partner_qr_down:
+        msg = "UnisusPay returned QR terminal(s) marked DOWN / unavailable (daily sync quota was not consumed)."
+    elif down_count > 0:
+        msg = f"Synced {active_count} active QR terminal(s); {down_count} terminal(s) reported DOWN."
+    else:
+        msg = "QR codes synchronized and updated successfully."
+
     return {
         "code": 200,
         "success": True,
         "count": len(qrs),
+        "active_count": active_count,
+        "down_count": down_count,
+        "partner_qr_down": partner_qr_down,
         "data": qrs,
         "sync_status": sync_status,
-        "msg": "QR codes synchronized and updated successfully."
+        "msg": msg,
     }
 
 

@@ -61,7 +61,9 @@ export const getAuthToken = (): string | null => {
     const isRetailerHost = host.startsWith("retailer.");
 
     let portTokenKey: string | null = null;
-    if (port === "4001" || isRetailerHost || path.startsWith("/retailer")) {
+    if (path.startsWith("/audit")) {
+      portTokenKey = "p2p_audit_token";
+    } else if (port === "4001" || isRetailerHost || path.startsWith("/retailer")) {
       portTokenKey = "p2p_retailer_token";
     } else if (port === "4002" || isAdminHost || path.startsWith("/admin")) {
       portTokenKey = "p2p_admin_token";

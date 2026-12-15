@@ -36,6 +36,10 @@ class LoginHistoryModel(BaseEntity, EnterpriseBaseMixin):
     __tablename__ = "enterprise_login_history"
     __table_args__ = {"extend_existing": True}
 
+    tenant_ref_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True, index=True)
+    company_ref_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True, index=True)
+    retailer_ref_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True, index=True)
+    user_type_ref_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
     session_id: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
     correlation_id: Mapped[str] = mapped_column(String(100), nullable=False)
@@ -51,9 +55,27 @@ class LoginHistoryModel(BaseEntity, EnterpriseBaseMixin):
     city: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     state: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     country: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    postal_code: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    latitude: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    longitude: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    location_accuracy: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    location_address: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    location_captured_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    location_permission_status: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    capture_source: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     device_fingerprint: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    device_type: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    device_model: Mapped[Optional[str]] = mapped_column(String(150), nullable=True)
     browser: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    browser_version: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     os_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    os_version: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    user_agent: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    login_timezone: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    email_notification_status: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    email_notified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    email_notification_id: Mapped[Optional[str]] = mapped_column(String(150), nullable=True)
+    details: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
     logged_in_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
     logged_out_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -201,6 +223,7 @@ class BrowserRegistryModel(BaseEntity, EnterpriseBaseMixin):
     __tablename__ = "browser_registry"
     __table_args__ = {"extend_existing": True}
 
+    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True, index=True)
     browser_id: Mapped[str] = mapped_column(String(100), nullable=False, unique=True, index=True)
     browser_name: Mapped[str] = mapped_column(String(100), nullable=False)
     browser_version: Mapped[str] = mapped_column(String(50), nullable=False)
@@ -212,12 +235,31 @@ class LocationHistoryModel(BaseEntity, EnterpriseBaseMixin):
     __tablename__ = "location_history"
     __table_args__ = {"extend_existing": True}
 
+    tenant_ref_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True, index=True)
+    company_ref_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True, index=True)
+    retailer_ref_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True, index=True)
     user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
+    login_event_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True, index=True)
+    session_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True, unique=True, index=True)
     country: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     state: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     city: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    postal_code: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    address: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     latitude: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     longitude: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    accuracy_meters: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    captured_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    permission_status: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    capture_source: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    timezone: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    device_type: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    device_model: Mapped[Optional[str]] = mapped_column(String(150), nullable=True)
+    os_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    os_version: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    browser_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    browser_version: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    user_agent: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     ip_address: Mapped[str] = mapped_column(String(45), nullable=False)
 
 

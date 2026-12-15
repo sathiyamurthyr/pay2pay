@@ -13,9 +13,13 @@ Features:
 """
 
 import os
+import html
 import uuid
 import base64
+import asyncio
 import logging
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 from typing import Dict, Any, Optional, Union, List
 
 import httpx
@@ -317,12 +321,23 @@ class GlobalNotificationPlatformClient:
         idempotency_key: Optional[str] = None
     ) -> Dict[str, Any]:
         """Dispatches WhatsApp Authentication OTP using official Meta template (ss_auth_otp_v1)."""
-        if not self.enabled:
-            return {"status": "FALLBACK_REQUIRED", "reason": "Platform disabled"}
-
-        client, cfg = self.get_client(company_context)
         clean_mobile = "".join(filter(str.isdigit, str(mobile_number)))
         formatted_mobile = f"+91{clean_mobile[-10:]}" if len(clean_mobile) >= 10 else f"+91{clean_mobile}"
+        client, cfg = self.get_client(company_context)
+
+        if not getattr(settings, "WHATSAPP_OTP_ENABLED", False):
+            logger.info(f"[NOTIF PLATFORM WA OTP DISABLED] Skipping external WhatsApp OTP API call for {formatted_mobile} ({cfg['project_code']}).")
+            return {
+                "status": "DISABLED",
+                "delivered": False,
+                "disabled": True,
+                "project_code": cfg["project_code"],
+                "recipient": formatted_mobile,
+                "reason": "External WhatsApp OTP API calling is disabled.",
+            }
+
+        if not self.enabled:
+            return {"status": "FALLBACK_REQUIRED", "reason": "Platform disabled"}
 
         logger.info(f"[NOTIF PLATFORM] Sending WhatsApp OTP to {formatted_mobile} as {cfg['project_code']}...")
 
@@ -774,6 +789,314 @@ class GlobalNotificationPlatformClient:
             company_context=company_context,
             failure_reason=failure_reason
         )
+
+    @staticmethod
+    def _format_login_timestamp(login_timestamp: Optional[datetime], tz_name: Optional[str]) -> str:
+        dt = login_timestamp or datetime.now(timezone.utc)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        chosen_tz = (tz_name or "Asia/Kolkata").strip() or "Asia/Kolkata"
+        try:
+            zone = ZoneInfo(chosen_tz)
+            local_dt = dt.astimezone(zone)
+            tz_abbr = local_dt.tzname() or chosen_tz
+            return f"{local_dt.strftime('%d %b %Y, %I:%M:%S %p')} {tz_abbr} ({chosen_tz})"
+        except Exception:
+            ist = dt.astimezone(timezone.utc)
+            return f"{ist.strftime('%d %b %Y, %H:%M:%S')} UTC"
+
+    def build_retailer_login_notification_email_content(
+        self,
+        *,
+        retailer_name: str,
+        retailer_id: str,
+        login_timestamp: Optional[datetime] = None,
+        timezone_name: Optional[str] = "Asia/Kolkata",
+        device_type: Optional[str] = None,
+        os_name: Optional[str] = None,
+        os_version: Optional[str] = None,
+        browser_name: Optional[str] = None,
+        browser_version: Optional[str] = None,
+        ip_address: Optional[str] = None,
+        permission_status: Optional[str] = None,
+        capture_source: Optional[str] = None,
+        latitude: Optional[float] = None,
+        longitude: Optional[float] = None,
+        accuracy_meters: Optional[float] = None,
+        location_address: Optional[str] = None,
+        city: Optional[str] = None,
+        state: Optional[str] = None,
+        country: Optional[str] = None,
+        postal_code: Optional[str] = None,
+        company_context: Any = None,
+    ) -> Dict[str, str]:
+        code = self.resolve_company_code(company_context)
+        cfg = COMPANY_CONFIGS.get(code, COMPANY_CONFIGS["PAY2PAY"])
+        brand_name = "SMSPAY" if cfg["project_code"] == "SMSPAY" else ("Pay2Pay" if cfg["project_code"] == "PAY2PAY" else "Near4You")
+        company_display = (
+            "INSPEL TECHNOLOGIES SOLUTIONS PVT"
+            if cfg["project_code"] == "SMSPAY"
+            else ("SUPER REX PRODUCTS PRIVATE LIMITED" if cfg["project_code"] == "PAY2PAY" else "SATHUS TECHNOLOGY PRIVATE LIMITED")
+        )
+        primary_color = cfg.get("primary_color", "#2563EB")
+        support_email = f"support@{cfg['domain']}"
+
+        subject = "New Login Detected – Retailer Account"
+        formatted_time = self._format_login_timestamp(login_timestamp, timezone_name)
+
+        perm_upper = (permission_status or "UNAVAILABLE").strip().upper()
+        src_upper = (capture_source or "NONE").strip().upper()
+        has_coords = (
+            latitude is not None
+            and longitude is not None
+            and perm_upper == "GRANTED"
+        )
+
+        if perm_upper == "GRANTED" and has_coords:
+            perm_display = "Granted (Browser GPS)" if src_upper == "BROWSER_GPS" else "Granted"
+        elif perm_upper == "DENIED":
+            perm_display = "Denied by User"
+        elif perm_upper == "TIMEOUT":
+            perm_display = "Timed Out"
+        elif perm_upper == "UNAVAILABLE":
+            perm_display = "Unavailable"
+        else:
+            perm_display = perm_upper.replace("_", " ").title()
+
+        os_display = f"{os_name or 'Unknown'} {os_version or ''}".strip()
+        browser_display = f"{browser_name or 'Unknown'} {browser_version or ''}".strip()
+        dev_type_display = (device_type or "Unknown").replace("_", " ").title()
+        ip_display = ip_address or "Unknown"
+
+        if has_coords:
+            coords_display = f"{float(latitude):.6f}, {float(longitude):.6f}"
+            accuracy_display = f"±{float(accuracy_meters):.1f} m" if accuracy_meters is not None else "Not reported"
+            parts = [p for p in [location_address, city, state, postal_code, country] if p]
+            # Avoid duplicating components already inside full display_name
+            if location_address:
+                extra = [p for p in [city, state, postal_code, country] if p and p.lower() not in location_address.lower()]
+                address_display = ", ".join([location_address] + extra) if extra else location_address
+            else:
+                address_display = ", ".join(parts) if parts else f"Coordinates: {coords_display}"
+        else:
+            coords_display = "Unavailable"
+            accuracy_display = "Unavailable"
+            address_display = "Current device location was not shared or could not be determined."
+
+        e_ret_name = html.escape(retailer_name or "Retailer Partner")
+        e_ret_id = html.escape(retailer_id or "--")
+        e_time = html.escape(formatted_time)
+        e_dev_type = html.escape(dev_type_display)
+        e_os = html.escape(os_display)
+        e_browser = html.escape(browser_display)
+        e_ip = html.escape(ip_display)
+        e_perm = html.escape(perm_display)
+        e_addr = html.escape(address_display)
+        e_coords = html.escape(coords_display)
+        e_acc = html.escape(accuracy_display)
+        e_company = html.escape(company_display)
+        e_brand = html.escape(brand_name)
+        e_support = html.escape(support_email)
+
+        location_banner = (
+            f"<div style='background:#f0fdf4;border:1px solid #bbf7d0;border-radius:10px;padding:12px 14px;margin:16px 0;color:#166534;font-size:13px;'>"
+            f"<strong>Verified Device Location:</strong><br>{e_addr}</div>"
+            if has_coords
+            else f"<div style='background:#fffbeb;border:1px solid #fde68a;border-radius:10px;padding:12px 14px;margin:16px 0;color:#92400e;font-size:13px;'>"
+            f"<strong>Location Notice:</strong> Current device location was not shared or could not be determined.</div>"
+        )
+
+        html_body = f"""
+        <!DOCTYPE html>
+        <html>
+        <head>
+          <meta charset="utf-8">
+          <style>
+            body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f8fafc; margin: 0; padding: 20px; color: #1e293b; }}
+            .container {{ max-width: 580px; margin: 0 auto; background: #ffffff; border-radius: 16px; border: 1px solid #e2e8f0; overflow: hidden; box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08); }}
+            .header {{ background: {primary_color}; padding: 24px; text-align: center; color: #ffffff; }}
+            .content {{ padding: 28px; }}
+            .table-details {{ width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 13px; }}
+            .table-details td {{ padding: 9px 4px; border-bottom: 1px solid #f1f5f9; vertical-align: top; }}
+            .table-details td:first-child {{ color: #64748b; width: 42%; }}
+            .table-details td:last-child {{ text-align: right; font-weight: 600; color: #0f172a; }}
+            .security-box {{ background: #fef2f2; border: 1px solid #fecaca; border-left: 4px solid #dc2626; border-radius: 10px; padding: 14px; margin-top: 20px; font-size: 13px; color: #7f1d1d; line-height: 1.5; }}
+            .footer {{ background: #f8fafc; padding: 16px; text-align: center; font-size: 11px; color: #64748b; border-top: 1px solid #e2e8f0; }}
+          </style>
+        </head>
+        <body>
+          <div class="container">
+            <div class="header">
+              <h2 style="margin: 0; font-size: 20px; font-weight: 700;">{e_company}</h2>
+              <p style="margin: 4px 0 0 0; font-size: 12px; opacity: 0.9;">Security Alert &bull; {e_brand} Retailer Portal</p>
+            </div>
+            <div class="content">
+              <p style="font-size: 15px; margin-top: 0;">Hello <strong>{e_ret_name}</strong>,</p>
+              <p style="font-size: 14px; color: #475569; line-height: 1.6;">
+                A new sign-in was detected on your {e_brand} Retailer account. Please review the session and device details below:
+              </p>
+
+              {location_banner}
+
+              <table class="table-details">
+                <tr><td>Retailer Name</td><td>{e_ret_name}</td></tr>
+                <tr><td>Retailer ID</td><td style="font-family: monospace;">{e_ret_id}</td></tr>
+                <tr><td>Login Date &amp; Time</td><td>{e_time}</td></tr>
+                <tr><td>Device Type</td><td>{e_dev_type}</td></tr>
+                <tr><td>Operating System</td><td>{e_os}</td></tr>
+                <tr><td>Browser</td><td>{e_browser}</td></tr>
+                <tr><td>IP Address</td><td style="font-family: monospace;">{e_ip}</td></tr>
+                <tr><td>Location Permission</td><td>{e_perm}</td></tr>
+                <tr><td>Current Location / Address</td><td>{e_addr}</td></tr>
+                <tr><td>Latitude &amp; Longitude</td><td style="font-family: monospace;">{e_coords}</td></tr>
+                <tr><td>Location Accuracy</td><td>{e_acc}</td></tr>
+              </table>
+
+              <div class="security-box">
+                <strong>Security Reminder:</strong> If you do not recognize this login activity, please contact {e_brand} Support immediately at <a href="mailto:{e_support}" style="color:#991b1b;font-weight:700;">{e_support}</a> and change your account password and MPIN.
+              </div>
+            </div>
+            <div class="footer">
+              <p style="margin: 0;">&copy; {datetime.now(timezone.utc).year} {e_company}. All rights reserved.</p>
+              <p style="margin: 4px 0 0 0;">This is an automated security notification. Never share your password, MPIN, or OTP with anyone.</p>
+            </div>
+          </div>
+        </body>
+        </html>
+        """
+
+        plain_text = (
+            f"New Login Detected - Retailer Account ({brand_name})\n\n"
+            f"Retailer Name: {retailer_name or 'Retailer Partner'}\n"
+            f"Retailer ID: {retailer_id or '--'}\n"
+            f"Login Date & Time: {formatted_time}\n"
+            f"Device Type: {dev_type_display}\n"
+            f"Operating System: {os_display}\n"
+            f"Browser: {browser_display}\n"
+            f"IP Address: {ip_display}\n"
+            f"Location Permission: {perm_display}\n"
+            f"Current Location / Address: {address_display}\n"
+            f"Latitude & Longitude: {coords_display}\n"
+            f"Location Accuracy: {accuracy_display}\n\n"
+            f"Security Reminder: If this login was not recognized, please contact support immediately at {support_email}.\n"
+        )
+
+        return {
+            "subject": subject,
+            "html_body": html_body,
+            "plain_text": plain_text,
+            "project_code": cfg["project_code"],
+            "brand_name": brand_name,
+        }
+
+    async def send_retailer_login_notification_email(
+        self,
+        *,
+        recipient_email: str,
+        retailer_name: str,
+        retailer_id: str,
+        login_timestamp: Optional[datetime] = None,
+        timezone_name: Optional[str] = "Asia/Kolkata",
+        device_type: Optional[str] = None,
+        os_name: Optional[str] = None,
+        os_version: Optional[str] = None,
+        browser_name: Optional[str] = None,
+        browser_version: Optional[str] = None,
+        ip_address: Optional[str] = None,
+        permission_status: Optional[str] = None,
+        capture_source: Optional[str] = None,
+        latitude: Optional[float] = None,
+        longitude: Optional[float] = None,
+        accuracy_meters: Optional[float] = None,
+        location_address: Optional[str] = None,
+        city: Optional[str] = None,
+        state: Optional[str] = None,
+        country: Optional[str] = None,
+        postal_code: Optional[str] = None,
+        company_context: Any = None,
+        idempotency_key: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Dispatches retailer login security email via Sathus Notification Platform with retry, falling back to SMTP."""
+        if not recipient_email or "@" not in recipient_email:
+            return {"status": "SKIPPED", "delivered": False, "reason": "No valid email address"}
+
+        content = self.build_retailer_login_notification_email_content(
+            retailer_name=retailer_name,
+            retailer_id=retailer_id,
+            login_timestamp=login_timestamp,
+            timezone_name=timezone_name,
+            device_type=device_type,
+            os_name=os_name,
+            os_version=os_version,
+            browser_name=browser_name,
+            browser_version=browser_version,
+            ip_address=ip_address,
+            permission_status=permission_status,
+            capture_source=capture_source,
+            latitude=latitude,
+            longitude=longitude,
+            accuracy_meters=accuracy_meters,
+            location_address=location_address,
+            city=city,
+            state=state,
+            country=country,
+            postal_code=postal_code,
+            company_context=company_context,
+        )
+
+        idem = idempotency_key or f"retailer_login_{retailer_id}_{uuid.uuid4().hex[:10]}"
+        if self.enabled:
+            urls = [self.base_url]
+            if self.fallback_url and self.fallback_url not in urls:
+                urls.append(self.fallback_url)
+
+            last_err: Optional[Exception] = None
+            for attempt, target_url in enumerate(urls, start=1):
+                try:
+                    client, cfg = self.get_client(company_context, base_url=target_url)
+                    res = await client.send_async(
+                        channel="email",
+                        recipient_email=recipient_email,
+                        recipient_name=retailer_name or "Retailer Partner",
+                        custom_subject=content["subject"],
+                        custom_body=content["html_body"],
+                        idempotency_key=idem,
+                        timeout=8.0,
+                    )
+                    if res.get("status") not in ("MOCK", "ERROR", "FAILED"):
+                        return {
+                            "status": "SUCCESS",
+                            "delivered": True,
+                            "provider": "SATHUS_NOTIFICATION_PLATFORM",
+                            "notification_id": res.get("notification_id"),
+                            "project_code": cfg["project_code"],
+                            "recipient": recipient_email,
+                            "subject": content["subject"],
+                            "data": res,
+                        }
+                except Exception as exc:
+                    last_err = exc
+                    logger.warning(
+                        f"[NOTIF PLATFORM LOGIN EMAIL] Attempt {attempt} failed for {recipient_email}: {exc}"
+                    )
+                    if attempt < len(urls):
+                        await asyncio.sleep(0.25)
+
+            if last_err:
+                logger.warning(
+                    f"[NOTIF PLATFORM LOGIN EMAIL] Falling back to local SMTP for {recipient_email}: {last_err}"
+                )
+
+        from app.infrastructure.adapters.email_service import email_service
+
+        return await email_service.send_login_notification_email(
+            recipient_email=recipient_email,
+            subject=content["subject"],
+            html_body=content["html_body"],
+            plain_text=content["plain_text"],
+            company_context=company_context,
+        )
+
 
 # Global Singleton Instance
 global_notification_platform_client = GlobalNotificationPlatformClient()

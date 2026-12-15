@@ -482,3 +482,98 @@ async def test_receipt_ocr_upload_confirm_duplicate_isolation_and_admin_verify(n
         )
         assert ver_res.status_code == 200
         assert ver_res.json()["submission"]["verification_status"] == "VERIFIED"
+
+
+@pytest.mark.asyncio
+async def test_qr_down_handling_non_png_formats_quota_and_balance_fallback(near4you_qr_db, monkeypatch):
+    _, ids = near4you_qr_db
+    c1 = "c1111111-1111-1111-1111-111111111111"
+    adm_headers = _auth_header(ids["adm1"], "ADMIN", 1, c1)
+    r1_headers = _auth_header(ids["r1"], "RETAILER", 1, c1, 101, "N4Y-101")
+
+    # 1. Partner returns QR DOWN (exact production case: 6abd00ba95dc2b4e7e01b04c)
+    mock_down = AsyncMock(return_value={
+        "code": 200,
+        "data": {
+            "is_default_qr": False,
+            "qrs": [
+                {"qr_id": "6abd00ba95dc2b4e7e01b04c", "title": "QR DOWN", "qr_image_base64": ""}
+            ],
+        },
+        "msg": "QR fetched",
+    })
+    monkeypatch.setattr(UnisusPayService, "_make_api_request", mock_down)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        sync_res = await client.post("/api/v1/unisus/sync-qrs", headers=adm_headers)
+        assert sync_res.status_code == 200
+        body = sync_res.json()
+        assert body["partner_qr_down"] is True
+        assert body["active_count"] == 0
+        assert body["down_count"] == 1
+        # Quota must NOT be burned when partner returns QR DOWN
+        assert body["sync_status"]["used_today"] == 0
+        assert body["sync_status"]["remaining_today"] == 3
+
+        # Admin sees terminal marked DOWN with diagnostic info and empty qr_data_url
+        adm_qrs = await client.get("/api/v1/unisus/qrs", headers=adm_headers)
+        assert adm_qrs.status_code == 200
+        adm_body = adm_qrs.json()
+        assert adm_body["partner_qr_down"] is True
+        assert adm_body["data"]["qrs"][0]["qr_id"] == "6abd00ba95dc2b4e7e01b04c"
+        assert adm_body["data"]["qrs"][0]["status"] == "DOWN"
+        assert adm_body["data"]["qrs"][0]["is_available"] is False
+        assert adm_body["data"]["qrs"][0]["qr_data_url"] == ""
+
+        # Retailer gets 0 active QRs + partner_qr_down=True (no broken image)
+        ret_qrs = await client.get("/api/v1/unisus/qrs", headers=r1_headers)
+        assert ret_qrs.status_code == 200
+        assert ret_qrs.json()["data"]["qrs"] == []
+        assert ret_qrs.json()["partner_qr_down"] is True
+
+        # Submitting payment against a DOWN terminal is blocked cleanly
+        bad_sub = await client.post(
+            "/api/v1/unisus/submit-payment-request",
+            headers=r1_headers,
+            json={
+                "amount": 500,
+                "reference_no": "UTR6ABD00001",
+                "qr_id": "6abd00ba95dc2b4e7e01b04c",
+                "receipt_image": "data:image/png;base64,AAAA",
+            },
+        )
+        assert bad_sub.status_code == 422
+
+        # 2. Balance failure (e.g. 403 User Not Whitelisted) falls back gracefully without 500
+        monkeypatch.setattr(
+            UnisusPayService,
+            "_make_api_request",
+            AsyncMock(return_value={"code": 403, "data": None, "msg": "User Not Whitelisted."}),
+        )
+        bal_res = await client.get("/api/v1/unisus/balance", headers=adm_headers)
+        assert bal_res.status_code == 200
+        bal_json = bal_res.json()
+        assert bal_json["partner_available"] is False
+        assert "User Not Whitelisted" in (bal_json["partner_error"] or "")
+
+        # 3. Non-PNG formats (SVG, JPEG, HTTPS URL) preserve proper MIME / URL
+        svg_payload = "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'></svg>"
+        wh_res = await client.post(
+            "/api/v1/unisus/webhook",
+            json={
+                "event": "QR_CALLBACK",
+                "is_default_qr": True,
+                "qrs": [
+                    {"qr_id": "QR_SVG", "title": "SVG QR", "qr_image_base64": svg_payload},
+                    {"qr_id": "QR_URL", "title": "CDN QR", "qr_image_base64": "https://cdn.example.com/qr.png"},
+                ],
+            },
+        )
+        assert wh_res.status_code == 200
+        qrs_ok = (await client.get("/api/v1/unisus/qrs", headers=r1_headers)).json()["data"]["qrs"]
+        by_id = {q["qr_id"]: q for q in qrs_ok}
+        assert by_id["QR_SVG"]["qr_data_url"].startswith("data:image/svg+xml;base64,")
+        assert by_id["QR_SVG"]["is_available"] is True
+        assert by_id["QR_URL"]["qr_data_url"] == "https://cdn.example.com/qr.png"
+        assert by_id["QR_URL"]["is_available"] is True
+
