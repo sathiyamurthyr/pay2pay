@@ -196,7 +196,7 @@ RETAILER_MENU_SEED: List[Dict[str, Any]] = [
     {"menu_code": "RET_CARD_MANAGEMENT", "menu_label": "Credit Card Management", "menu_href": "/retailer/cards", "menu_category": "PAYMENTS", "icon_name": "CreditCard", "is_financial": False, "display_order": 12},
     {"menu_code": "RET_AEPS", "menu_label": "AEPS", "menu_href": "/retailer/aeps", "menu_category": "PAYMENTS", "service_code": "AEPS", "icon_name": "Fingerprint", "is_financial": True, "display_order": 12},
     {"menu_code": "RET_UPI", "menu_label": "UPI", "menu_href": "/retailer/upi", "menu_category": "PAYMENTS", "service_code": "UPI", "icon_name": "QrCode", "is_financial": True, "display_order": 13},
-    {"menu_code": "RET_BBPS", "menu_label": "BBPS", "menu_href": "/retailer/bbps", "menu_category": "PAYMENTS", "service_code": "BBPS", "icon_name": "Receipt", "is_financial": True, "display_order": 14},
+    {"menu_code": "RET_BBPS", "menu_label": "BBPS & Utility", "menu_href": "/retailer/bbps", "menu_category": "PAYMENTS", "service_code": "BBPS", "icon_name": "Receipt", "is_financial": True, "display_order": 14},
     {"menu_code": "RET_PAYIN", "menu_label": "PayIn (Add Money)", "menu_href": "/retailer/payin", "menu_category": "PAYMENTS", "service_code": "PAYIN", "icon_name": "AddCard", "is_financial": True, "display_order": 15},
     {"menu_code": "RET_RECHARGE", "menu_label": "Recharge", "menu_href": "/retailer/recharge", "menu_category": "PAYMENTS", "service_code": "RECHARGE", "icon_name": "PhoneAndroid", "is_financial": True, "display_order": 16},
     # WALLET
@@ -424,6 +424,9 @@ class MenuFavoriteService:
                 existing_m = by_code[entry["menu_code"]]
                 if existing_m.service_ref_id is None and svc_ref is not None:
                     existing_m.service_ref_id = svc_ref
+                    changed = True
+                if entry["menu_code"] == "RET_BBPS" and existing_m.menu_label == "BBPS":
+                    existing_m.menu_label = entry["menu_label"]
                     changed = True
 
         if changed:

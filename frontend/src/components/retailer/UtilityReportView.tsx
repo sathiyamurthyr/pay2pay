@@ -35,7 +35,7 @@ function statusBadge(txn: UtilityTransactionRecord) {
   const st = txn.reversal_status === "REVERSED" ? "REVERSED" : (txn.bbps_status || "PENDING").toUpperCase();
   if (st === "SUCCESS") return { label: "SUCCESS", cls: "bg-emerald-50 text-emerald-700 border-emerald-200" };
   if (st === "PENDING" || st === "INITIATED") return { label: "PENDING", cls: "bg-amber-50 text-amber-800 border-amber-200" };
-  if (st === "REVERSED") return { label: "REVERSED", cls: "bg-violet-50 text-violet-700 border-violet-200" };
+  if (st === "REVERSED") return { label: "REVERSED", cls: "bg-[#FFF4E8] text-[#B85C00] border-[#FF9933]/40" };
   return { label: st || "FAILED", cls: "bg-rose-50 text-rose-700 border-rose-200" };
 }
 
@@ -175,10 +175,10 @@ export function UtilityReportView({
           { label: "Successful", value: summary.successful, cls: "bg-emerald-50/70 border-emerald-200 text-emerald-800" },
           { label: "Pending", value: summary.pending, cls: "bg-amber-50/70 border-amber-200 text-amber-800" },
           { label: "Failed", value: summary.failed, cls: "bg-rose-50/70 border-rose-200 text-rose-800" },
-          { label: "Reversed", value: summary.reversed, cls: "bg-violet-50/70 border-violet-200 text-violet-800" },
-          { label: "Total Bill Amt", value: inr(summary.total_bill_amount), cls: "bg-white border-slate-200 text-slate-900" },
-          { label: "Total Charges", value: inr(summary.total_charges), cls: "bg-white border-slate-200 text-slate-900" },
-          { label: "Total Wallet Debit", value: inr(summary.total_wallet_debit), cls: "bg-blue-50/70 border-blue-200 text-blue-900" },
+          { label: "Reversed", value: summary.reversed, cls: "bg-[#FFF4E8] border-[#FF9933]/40 text-[#9A4D00]" },
+          { label: "Total Bill Amt", value: inr(summary.total_bill_amount), cls: "bg-white border-[#E6E1E4] text-[#1E1B1C]" },
+          { label: "Total Charges", value: inr(summary.total_charges), cls: "bg-white border-[#E6E1E4] text-[#1E1B1C]" },
+          { label: "Total Wallet Debit", value: inr(summary.total_wallet_debit), cls: "bg-[#FAF8F9] border-[#A20A3A]/30 text-[#A20A3A]" },
         ].map((k) => (
           <div key={k.label} className={`rounded-xl border px-3.5 py-2.5 ${k.cls}`}>
             <p className="text-[11px] font-semibold opacity-75">{k.label}</p>
@@ -216,7 +216,7 @@ export function UtilityReportView({
               type="button"
               disabled={exportingFmt !== null}
               onClick={() => handleExport("xlsx")}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#A20A3A] text-white text-xs font-semibold hover:bg-[#880830] disabled:opacity-50"
             >
               <FileSpreadsheet className="w-3.5 h-3.5" />
               {exportingFmt === "xlsx" ? "Exporting..." : "Excel (.xlsx)"}
@@ -465,10 +465,10 @@ export function UtilityReportView({
               <div><span className="text-slate-500">Provider Ref:</span> <strong className="font-mono">{detailTxn.bbps_operator_id || detailTxn.bbps_txn_id || "-"}</strong></div>
               <div><span className="text-slate-500">Bill Amount:</span> <strong>{inr(detailTxn.bill_amount)}</strong></div>
               <div><span className="text-slate-500">Convenience + GST:</span> <strong>{inr(detailTxn.service_charge + detailTxn.gst_amount)}</strong></div>
-              <div><span className="text-slate-500">Total Debit:</span> <strong className="text-blue-700">{inr(detailTxn.total_debit)}</strong></div>
+              <div><span className="text-slate-500">Total Debit:</span> <strong className="text-[#A20A3A]">{inr(detailTxn.total_debit)}</strong></div>
               <div><span className="text-slate-500">Status:</span> <strong>{statusBadge(detailTxn).label}</strong></div>
               {detailTxn.reversal_txn_id && (
-                <div className="col-span-2 text-violet-800 bg-violet-50 border border-violet-200 rounded-lg p-2">
+                <div className="col-span-2 text-[#7C3A00] bg-[#FFF4E8] border border-[#FF9933]/40 rounded-lg p-2">
                   Wallet Reversal Credited: <strong className="font-mono">{detailTxn.reversal_txn_id}</strong> ({inr(detailTxn.reversal_amount)})
                 </div>
               )}
@@ -495,7 +495,7 @@ export function UtilityReportView({
                   onPrintReceipt(detailTxn);
                   setDetailTxn(null);
                 }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#A20A3A] text-white text-xs font-semibold hover:bg-[#880830]"
               >
                 <Printer className="w-3.5 h-3.5" /> Open Receipt
               </button>

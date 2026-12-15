@@ -343,8 +343,8 @@ const QUICK_SERVICES = [
   },
   {
     id: "bbps",
-    title: "BBPS",
-    subtitle: "Electricity, Water, Gas",
+    title: "BBPS & Utility",
+    subtitle: "Electricity, Gas, FASTag, DTH",
     route: "/retailer/bbps",
     requiresApproval: false,
     icon: <ReceiptIcon sx={{ fontSize: 20 }} />,

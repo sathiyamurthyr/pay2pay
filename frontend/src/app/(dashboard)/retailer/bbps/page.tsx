@@ -13,7 +13,6 @@ import {
   type UtilityDthPlan,
   type UtilityMpinConfig,
   type UtilityTransactionRecord,
-  type UnsupportedCategoryInfo,
 } from "@/services/utility-bbps-api";
 import {
   AlertCircle,
@@ -42,6 +41,36 @@ const inr = (v?: number | null) =>
     maximumFractionDigits: 2,
   })}`;
 
+const INPUT_CLS =
+  "ent-input !rounded-lg !border-[#D7D0D4] !bg-white !text-[#1E1B1C] focus:!border-[#A20A3A] focus:!shadow-[0_0_0_3px_rgba(162,10,58,0.12)]";
+
+const SENSITIVE_INFO_KEY_RE = /(token|secret|password|key|hash|otp|auth|signature|raw|pin)/i;
+
+function getFieldDescription(field: DynamicInputField): string | null {
+  const hints: string[] = [];
+  if (field.type === "numeric" && (field.min_value !== undefined || field.max_value !== undefined)) {
+    const minTxt = field.min_value !== undefined ? `Min ${inr(field.min_value)}` : "";
+    const maxTxt = field.max_value !== undefined ? `Max ${inr(field.max_value)}` : "";
+    hints.push([minTxt, maxTxt].filter(Boolean).join(" • "));
+  } else if (field.min_length && field.max_length && field.min_length === field.max_length) {
+    hints.push(`Exactly ${field.min_length} characters`);
+  } else if (field.min_length || field.max_length) {
+    const minL = field.min_length ? `Min ${field.min_length}` : "";
+    const maxL = field.max_length ? `Max ${field.max_length}` : "";
+    hints.push(`${[minL, maxL].filter(Boolean).join("–")} characters`);
+  }
+  if (field.placeholder && !hints.includes(field.placeholder)) {
+    hints.unshift(field.placeholder);
+  }
+  return hints.length > 0 ? hints.join(" · ") : null;
+}
+
+function isBillExpired(validTill?: string | null): boolean {
+  if (!validTill) return false;
+  const ts = Date.parse(validTill);
+  return !Number.isNaN(ts) && ts < Date.now();
+}
+
 function CategoryIcon({ iconKey, className = "w-4 h-4" }: { iconKey?: string; className?: string }) {
   switch (iconKey) {
     case "zap":
@@ -65,11 +94,10 @@ export default function UtilityBillPaymentsPage() {
   const branding = useCompanyBranding();
   const { setWalletBalance, syncBalance } = useRetailerStore();
 
-  const [activeTab, setActiveTab] = useState<"PAY" | "REPORT" | "COVERAGE">("PAY");
+  const [activeTab, setActiveTab] = useState<"PAY" | "REPORT">("PAY");
   const [loadingCatalog, setLoadingCatalog] = useState(true);
   const [categories, setCategories] = useState<UtilityCategory[]>([]);
   const [billers, setBillers] = useState<UtilityBiller[]>([]);
-  const [unsupportedCategories, setUnsupportedCategories] = useState<UnsupportedCategoryInfo[]>([]);
   const [walletBalance, setLocalWalletBalance] = useState<number>(0);
   const [mpinConfig, setMpinConfig] = useState<UtilityMpinConfig | null>(null);
   const [credentialsConfigured, setCredentialsConfigured] = useState<boolean>(true);
@@ -114,7 +142,6 @@ export default function UtilityBillPaymentsPage() {
       const cat = await utilityBbpsApi.getCatalog();
       setCategories(cat.categories || []);
       setBillers(cat.billers || []);
-      setUnsupportedCategories(cat.unsupported_categories || []);
       setLocalWalletBalance(cat.wallet_balance || 0);
       setMpinConfig(cat.mpin_config || null);
       setCredentialsConfigured(cat.credentials_configured);
@@ -252,7 +279,7 @@ export default function UtilityBillPaymentsPage() {
 
   const handleFetchOrPrepare = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!validateDynamicForm() || !activeBiller) return;
+    if (fetchingBill || !validateDynamicForm() || !activeBiller) return;
     setFetchingBill(true);
     setErrorBanner(null);
     setFetchedBill(null);
@@ -365,705 +392,912 @@ export default function UtilityBillPaymentsPage() {
     !activeBiller?.input_schema?.supports_bill_fetch ||
     (formValues.paymentFlowMode || "").toUpperCase() === "DIRECT_PAY";
 
+  const billExpired = useMemo(() => isBillExpired(fetchedBill?.valid_till), [fetchedBill?.valid_till]);
+  const billStatusUpper = (fetchedBill?.bbps_status || "").toUpperCase();
+  const billStatusMeta = useMemo(() => {
+    if (!fetchedBill) return null;
+    if (billExpired) {
+      return {
+        primaryLabel: "Expired",
+        primaryCls: "bg-rose-50 text-rose-800 border border-rose-200",
+        secondaryLabel: "Re-fetch Required",
+      };
+    }
+    if (billStatusUpper === "PENDING") {
+      return {
+        primaryLabel: "Payment Pending",
+        primaryCls: "bg-[#FFF4E8] text-[#B85C00] border border-[#FF9933]/40",
+        secondaryLabel: "Review Required",
+      };
+    }
+    return {
+      primaryLabel: fetchedBill.bill_fetched_from_provider ? "Bill Fetched" : "Quote Ready",
+      primaryCls: "bg-emerald-50 text-emerald-800 border border-emerald-200",
+      secondaryLabel: "Review Required",
+    };
+  }, [fetchedBill, billExpired, billStatusUpper]);
+
+  const effectiveWalletBalance = fetchedBill?.available_wallet_balance ?? walletBalance;
+  const parsedConfirmedAmt = Number(confirmedAmountInput);
+  const confirmBillAmt =
+    fetchedBill?.is_variable_amount && !Number.isNaN(parsedConfirmedAmt) && parsedConfirmedAmt > 0
+      ? parsedConfirmedAmt
+      : fetchedBill?.bill_amount || 0;
+  const confirmTotalDebit = fetchedBill
+    ? fetchedBill.is_variable_amount
+      ? confirmBillAmt + (fetchedBill.late_charges || 0) + (fetchedBill.service_charge || 0) + (fetchedBill.gst_amount || 0)
+      : fetchedBill.total_debit
+    : 0;
+  const confirmEstimatedAfter = Math.max(0, effectiveWalletBalance - confirmTotalDebit);
+  const insufficientBalance = Boolean(fetchedBill && effectiveWalletBalance < confirmTotalDebit);
+
+  const safeAdditionalInfo = useMemo(() => {
+    if (!fetchedBill?.additional_info) return [];
+    return Object.entries(fetchedBill.additional_info).filter(
+      ([k, v]) => !SENSITIVE_INFO_KEY_RE.test(k) && v !== null && v !== undefined && String(v).trim() !== ""
+    );
+  }, [fetchedBill?.additional_info]);
+
   return (
-    <div className="max-w-7xl mx-auto p-4 sm:p-6 space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div
-            className="w-11 h-11 rounded-2xl flex items-center justify-center shadow-xs"
-            style={{
-              backgroundColor: branding.primary_colour ? `${branding.primary_colour}18` : "#EFF6FF",
-              color: branding.primary_colour || "#2563EB",
-            }}
-          >
-            <Receipt className="w-5 h-5" />
+    <div className="min-h-screen bg-[#FFFFFF] text-[#1E1B1C]">
+      <div className="max-w-7xl mx-auto p-4 sm:p-6 space-y-5">
+        {/* Enterprise Header */}
+        <div className="bg-white rounded-2xl border border-[#E6E1E4] p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 shadow-2xs">
+          <div className="flex items-center gap-3.5">
+            <div className="w-11 h-11 rounded-xl flex items-center justify-center bg-[#A20A3A]/10 text-[#A20A3A] border border-[#A20A3A]/20 shrink-0">
+              <Receipt className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h1 className="ent-page-title !text-[#1E1B1C]">Utility Bill Payments</h1>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-[#FFF4E8] text-[#B85C00] border border-[#FF9933]/40">
+                  BBPS Verified
+                </span>
+              </div>
+              <p className="text-xs text-[#5C5559] mt-0.5">
+                Unified BBPS & Utility Desk • {branding.display_name || branding.company_name || "Sathus Technology"}
+              </p>
+            </div>
           </div>
-          <div>
-            <h1 className="ent-page-title">Utility Bill Payments</h1>
-            <p className="ent-caption mt-0.5">
-              Unified BBPS & Utility Desk • {branding.display_name || branding.company_name}
-            </p>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="px-3.5 py-2 rounded-xl border border-[#E6E1E4] bg-[#FAF8F9] flex items-center gap-2 text-xs">
+              <Wallet className="w-4 h-4 text-[#A20A3A]" />
+              <span className="text-[#5C5559] font-medium">Available Wallet:</span>
+              <strong className="text-[#1E1B1C] tabular-nums font-bold">{inr(walletBalance)}</strong>
+            </div>
+            <div className="inline-flex rounded-xl border border-[#E6E1E4] bg-[#FAF8F9] p-1 text-xs font-semibold">
+              {(
+                [
+                  { id: "PAY", label: "Pay Utility Bill" },
+                  { id: "REPORT", label: "Utility Transaction Report" },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`px-3.5 py-1.5 rounded-lg transition-colors ${
+                    activeTab === tab.id
+                      ? "bg-[#A20A3A] text-white shadow-2xs"
+                      : "text-[#5C5559] hover:text-[#1E1B1C] hover:bg-white/70"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white flex items-center gap-2 text-xs">
-            <Wallet className="w-4 h-4 text-blue-600" />
-            <span className="text-slate-500">Wallet:</span>
-            <strong className="text-slate-900 tabular-nums">{inr(walletBalance)}</strong>
+        {!credentialsConfigured && (
+          <div className="p-3.5 rounded-xl border border-[#FF9933]/40 bg-[#FFF4E8] text-[#7C3A00] text-xs flex items-center gap-2.5">
+            <AlertCircle className="w-4 h-4 text-[#FF9933] shrink-0" />
+            <span>
+              Provider API credentials are not yet configured for your company. Ask your Company Admin to configure credentials before fetching live bills.
+            </span>
           </div>
-          <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-1 text-xs font-semibold">
-            {(
-              [
-                { id: "PAY", label: "Pay Utility Bill" },
-                { id: "REPORT", label: "Utility Transaction Report" },
-                { id: "COVERAGE", label: "Service Coverage" },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className={`px-3 py-1.5 rounded-lg transition-colors ${
-                  activeTab === tab.id
-                    ? "bg-white text-slate-900 shadow-xs"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
+        )}
+
+        {errorBanner && (
+          <div className="p-3.5 rounded-xl border border-rose-200 bg-rose-50 text-rose-800 text-xs flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+              <span>{errorBanner}</span>
+            </div>
+            <button
+              type="button"
+              aria-label="Dismiss error"
+              onClick={() => setErrorBanner(null)}
+              className="text-rose-700 hover:text-rose-950 p-0.5 rounded"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
-        </div>
-      </div>
+        )}
 
-      {!credentialsConfigured && (
-        <div className="p-3.5 rounded-xl border border-amber-200 bg-amber-50 text-amber-900 text-xs flex items-center gap-2">
-          <AlertCircle className="w-4 h-4 shrink-0" />
-          <span>
-            EarthlyPath API credentials (`AuthorisedKey` & `tokenKey`) are not yet configured for your company. Ask your Company Admin to configure provider credentials before fetching live bills.
-          </span>
-        </div>
-      )}
+        {activeTab === "PAY" && (
+          <div className="space-y-5">
+            {/* Step 1: Compact Utility Category Selection */}
+            <div className="bg-white rounded-2xl border border-[#E6E1E4] p-4 sm:p-5 space-y-3 shadow-2xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="w-5 h-5 rounded-full bg-[#A20A3A] text-white text-[11px] font-bold flex items-center justify-center">
+                    1
+                  </span>
+                  <h2 className="text-sm font-bold text-[#1E1B1C]">Select Utility Service Category</h2>
+                </div>
+                <span className="text-[11px] font-medium text-[#5C5559] bg-[#FAF8F9] border border-[#E6E1E4] px-2.5 py-0.5 rounded-full">
+                  Verified provider categories
+                </span>
+              </div>
 
-      {errorBanner && (
-        <div className="p-3.5 rounded-xl border border-rose-200 bg-rose-50 text-rose-800 text-xs flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>{errorBanner}</span>
-          </div>
-          <button type="button" onClick={() => setErrorBanner(null)} className="text-rose-700 hover:text-rose-950">
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
-
-      {activeTab === "PAY" && (
-        <div className="space-y-6">
-          {/* Step 1: Select Service Category */}
-          <div className="ent-card p-5 space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-bold text-slate-900">1. Select Utility Service Category</h2>
-              <span className="text-[11px] text-slate-500">
-                Only verified & provider-supported categories are active
-              </span>
+              {loadingCatalog ? (
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-7 gap-2.5">
+                  {Array.from({ length: 7 }).map((_, idx) => (
+                    <div
+                      key={idx}
+                      className="p-3 rounded-xl border border-[#E6E1E4] bg-[#FAF8F9] animate-pulse space-y-2"
+                    >
+                      <div className="w-8 h-8 rounded-lg bg-[#E6E1E4]" />
+                      <div className="h-3.5 w-3/4 rounded bg-[#E6E1E4]" />
+                      <div className="h-2.5 w-full rounded bg-[#E6E1E4]" />
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-7 gap-2.5">
+                  {categories.map((cat) => {
+                    const active = cat.category_code === selectedCategory;
+                    return (
+                      <button
+                        key={cat.category_code}
+                        type="button"
+                        disabled={!cat.is_enabled}
+                        onClick={() => handleSelectCategory(cat.category_code)}
+                        className={`relative p-3 rounded-xl border text-left transition-all flex flex-col justify-between min-h-[104px] ${
+                          active
+                            ? "border-[#A20A3A] bg-[#FAF8F9] ring-2 ring-[#A20A3A]/15 shadow-2xs"
+                            : "border-[#E6E1E4] bg-white hover:border-[#A20A3A]/45 hover:bg-[#FAF8F9]"
+                        } disabled:opacity-40 disabled:cursor-not-allowed`}
+                      >
+                        <div className="flex items-start justify-between gap-2 w-full">
+                          <div
+                            className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border ${
+                              active
+                                ? "bg-[#A20A3A] text-white border-[#A20A3A]"
+                                : "bg-[#FAF8F9] text-[#A20A3A] border-[#E6E1E4]"
+                            }`}
+                          >
+                            <CategoryIcon iconKey={cat.icon_key} />
+                          </div>
+                          {active && (
+                            <span
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-[#FFF4E8] text-[#B85C00] border border-[#FF9933]/50"
+                            >
+                              <span className="w-1.5 h-1.5 rounded-full bg-[#FF9933]" />
+                              Active
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-2.5">
+                          <p className="text-xs font-bold text-[#1E1B1C] truncate">{cat.category_name}</p>
+                          <p className="text-[10px] text-[#5C5559] line-clamp-1 mt-0.5" title={cat.description}>
+                            {cat.supports_bill_fetch ? "Bill Fetch + Pay" : "Plans + Direct"}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
-            {loadingCatalog ? (
-              <div className="text-xs text-slate-500 py-4">Loading dynamic utility categories & billers...</div>
-            ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
-                {categories.map((cat) => {
-                  const active = cat.category_code === selectedCategory;
-                  return (
-                    <button
-                      key={cat.category_code}
-                      type="button"
-                      disabled={!cat.is_enabled}
-                      onClick={() => handleSelectCategory(cat.category_code)}
-                      className={`p-3 rounded-xl border text-left transition-all ${
-                        active
-                          ? "border-blue-600 bg-blue-50/70 ring-2 ring-blue-500/20"
-                          : "border-slate-200 bg-white hover:border-slate-300"
-                      } disabled:opacity-40`}
-                    >
-                      <div className={`w-8 h-8 rounded-lg flex items-center justify-center mb-2 ${
-                        active ? "bg-blue-600 text-white" : "bg-slate-100 text-slate-700"
-                      }`}>
-                        <CategoryIcon iconKey={cat.icon_key} />
-                      </div>
-                      <p className="text-xs font-bold text-slate-900 truncate">{cat.category_name}</p>
-                      <p className="text-[10px] text-slate-500 truncate mt-0.5">
-                        {cat.supports_bill_fetch ? "Bill Fetch + Pay" : "Plans + Direct"}
-                      </p>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+            {/* Steps 2 - 9 Workspace: Left Input + Right Sticky Bill Summary */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              {/* Left Section: Biller Search, Dropdown & Dynamic API-Driven Customer Fields */}
+              <div className="lg:col-span-6 bg-white rounded-2xl border border-[#E6E1E4] p-5 space-y-4 shadow-2xs">
+                <div className="flex items-center justify-between gap-2 border-b border-[#E6E1E4] pb-3">
+                  <div className="flex items-center gap-2">
+                    <span className="w-5 h-5 rounded-full bg-[#A20A3A] text-white text-[11px] font-bold flex items-center justify-center">
+                      2
+                    </span>
+                    <h2 className="text-sm font-bold text-[#1E1B1C]">
+                      Select Biller & Customer Details
+                    </h2>
+                  </div>
+                  {activeCategoryObj && (
+                    <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-[#FFF4E8] text-[#B85C00] border border-[#FF9933]/40">
+                      {activeCategoryObj.category_name}
+                    </span>
+                  )}
+                </div>
 
-          {/* Steps 2 - 9 Workspace */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            {/* Left: Biller Selection + Dynamic Parameters */}
-            <div className="lg:col-span-6 ent-card p-5 space-y-4">
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-bold text-slate-900">
-                  2. Select Biller & Customer Details
-                </h2>
-                {activeCategoryObj && (
-                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-700">
-                    {activeCategoryObj.category_name}
-                  </span>
+                {/* Search & Biller Select */}
+                <div className="space-y-2.5">
+                  <label className="ent-label !text-[#1E1B1C]" htmlFor="biller-search-input">
+                    Search & Select Biller / Provider ({categoryBillers.length})
+                  </label>
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-[#5C5559] absolute left-3 top-3" />
+                    <input
+                      id="biller-search-input"
+                      type="text"
+                      placeholder={`Search ${activeCategoryObj?.category_name || "utility"} provider...`}
+                      value={billerSearch}
+                      onChange={(e) => setBillerSearch(e.target.value)}
+                      className={`${INPUT_CLS} text-xs !pl-8`}
+                    />
+                  </div>
+                  <select
+                    aria-label="Select Utility Biller"
+                    value={selectedBillerId}
+                    onChange={(e) => handleSelectBiller(e.target.value)}
+                    className={`${INPUT_CLS} text-sm`}
+                  >
+                    <option value="">-- Choose Biller / Operator --</option>
+                    {categoryBillers.map((b) => (
+                      <option key={b.biller_id} value={b.biller_id}>
+                        {b.biller_name} (Code: {b.biller_id})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Dynamic Input Form rendered strictly from API metadata */}
+                {activeBiller && (
+                  <form onSubmit={handleFetchOrPrepare} className="space-y-3.5 pt-3 border-t border-[#E6E1E4]">
+                    <div className="flex items-center justify-between text-xs bg-[#FAF8F9] px-3 py-2 rounded-lg border border-[#E6E1E4]">
+                      <span className="text-[#5C5559]">
+                        Workflow:{" "}
+                        <strong className="text-[#1E1B1C]">
+                          {isDirectMode ? "Direct Payment / Recharge" : "Bill Fetch & Confirmation"}
+                        </strong>
+                      </span>
+                      {activeBiller.input_schema.supports_plan_fetch && (
+                        <button
+                          type="button"
+                          onClick={handleOpenDthPlans}
+                          className="text-[#A20A3A] font-bold hover:underline"
+                        >
+                          Browse DTH Plans
+                        </button>
+                      )}
+                    </div>
+
+                    {!activeBiller.input_schema.supports_bill_fetch && (
+                      <div className="p-2.5 rounded-lg bg-[#FFF4E8] border border-[#FF9933]/40 text-[11px] text-[#7C3A00] flex items-center gap-2">
+                        <Info className="w-4 h-4 text-[#FF9933] shrink-0" />
+                        <span>
+                          {activeBiller.biller_name} uses documented Direct Recharge / Fixed-Amount workflow (bill fetch is not supported by provider for this category).
+                        </span>
+                      </div>
+                    )}
+
+                    {validationError && (
+                      <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-center gap-2">
+                        <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                        <span>{validationError}</span>
+                      </div>
+                    )}
+
+                    <div className="space-y-3">
+                      {visibleFields.map((field) => {
+                        const fieldDesc = getFieldDescription(field);
+                        return (
+                          <div key={field.name} className="space-y-1">
+                            <label className="ent-label !text-[#1E1B1C] !mb-1 flex items-center justify-between" htmlFor={`dyn-${field.name}`}>
+                              <span>
+                                {field.label}
+                                {field.required ? (
+                                  <span className="text-[#A20A3A] ml-0.5 font-bold" aria-hidden="true">*</span>
+                                ) : (
+                                  <span className="text-[11px] font-normal text-[#5C5559] ml-1">(Optional)</span>
+                                )}
+                              </span>
+                            </label>
+
+                            {field.type === "select" ? (
+                              <select
+                                id={`dyn-${field.name}`}
+                                className={`${INPUT_CLS} text-sm`}
+                                value={formValues[field.name] ?? field.default ?? ""}
+                                onChange={(e) => {
+                                  setFormValues((prev) => ({ ...prev, [field.name]: e.target.value }));
+                                  setFetchedBill(null);
+                                }}
+                              >
+                                <option value="">{field.placeholder || `Select ${field.label}`}</option>
+                                {(field.options || []).map((opt) => (
+                                  <option key={`${field.name}-${opt.value}-${opt.label}`} value={opt.value}>
+                                    {opt.label}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              <input
+                                id={`dyn-${field.name}`}
+                                className={`${INPUT_CLS} text-sm`}
+                                type={
+                                  field.type === "date"
+                                    ? "date"
+                                    : field.type === "email"
+                                    ? "email"
+                                    : field.type === "numeric"
+                                    ? "number"
+                                    : "text"
+                                }
+                                step={field.type === "numeric" ? "0.01" : undefined}
+                                placeholder={field.placeholder || ""}
+                                value={formValues[field.name] ?? ""}
+                                onChange={(e) => {
+                                  const v =
+                                    field.type === "uppercase_text"
+                                      ? e.target.value.toUpperCase()
+                                      : e.target.value;
+                                  setFormValues((prev) => ({ ...prev, [field.name]: v }));
+                                  setFetchedBill(null);
+                                }}
+                              />
+                            )}
+                            {fieldDesc && (
+                              <p className="text-[11px] text-[#5C5559]">{fieldDesc}</p>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={fetchingBill}
+                      className="w-full py-2.5 px-4 rounded-xl bg-[#A20A3A] hover:bg-[#880830] text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors disabled:opacity-60 disabled:cursor-not-allowed shadow-2xs"
+                    >
+                      {fetchingBill ? (
+                        <>
+                          <RefreshCw className="w-4 h-4 animate-spin" />
+                          {isDirectMode ? "Preparing Quote..." : "Fetching Bill Details..."}
+                        </>
+                      ) : (
+                        <span>{isDirectMode ? "Review & Proceed" : "Fetch Bill"}</span>
+                      )}
+                    </button>
+                  </form>
                 )}
               </div>
 
-              {/* Search & Biller Select */}
-              <div className="space-y-2">
-                <label className="ent-label">Search & Select Biller / Provider ({categoryBillers.length})</label>
-                <div className="relative">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-3" />
-                  <input
-                    type="text"
-                    placeholder={`Search ${activeCategoryObj?.category_name || "utility"} provider...`}
-                    value={billerSearch}
-                    onChange={(e) => setBillerSearch(e.target.value)}
-                    className="ent-input text-xs pl-8"
-                  />
-                </div>
-                <select
-                  aria-label="Select Utility Biller"
-                  value={selectedBillerId}
-                  onChange={(e) => handleSelectBiller(e.target.value)}
-                  className="ent-input text-sm"
-                >
-                  <option value="">-- Choose Biller / Operator --</option>
-                  {categoryBillers.map((b) => (
-                    <option key={b.biller_id} value={b.biller_id}>
-                      {b.biller_name} (Code: {b.biller_id})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {/* Dynamic Input Form rendered from API metadata */}
-              {activeBiller && (
-                <form onSubmit={handleFetchOrPrepare} className="space-y-3.5 pt-2 border-t border-slate-100">
-                  <div className="flex items-center justify-between text-xs bg-slate-50 px-3 py-2 rounded-lg border border-slate-200">
-                    <span className="text-slate-600">
-                      Flow:{" "}
-                      <strong className="text-slate-900">
-                        {isDirectMode ? "Direct Payment / Recharge" : "Bill Fetch & Confirmation"}
-                      </strong>
-                    </span>
-                    {activeBiller.input_schema.supports_plan_fetch && (
-                      <button
-                        type="button"
-                        onClick={handleOpenDthPlans}
-                        className="text-blue-600 font-semibold hover:underline"
-                      >
-                        Browse DTH Plans
-                      </button>
-                    )}
+              {/* Right Section: Sticky Bill Summary, Loading Skeleton & Result */}
+              <div className="lg:col-span-6 lg:sticky lg:top-20 space-y-4">
+                {fetchingBill && !txnResult && (
+                  <div className="bg-white rounded-2xl border border-[#E6E1E4] p-5 space-y-4 animate-pulse shadow-2xs">
+                    <div className="flex items-center justify-between border-b border-[#E6E1E4] pb-3">
+                      <div className="space-y-1.5">
+                        <div className="h-3 w-28 rounded bg-[#FAF8F9]" />
+                        <div className="h-5 w-52 rounded bg-[#E6E1E4]" />
+                      </div>
+                      <div className="h-6 w-24 rounded-full bg-[#FFF4E8]" />
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      {Array.from({ length: 6 }).map((_, idx) => (
+                        <div key={idx} className="space-y-1">
+                          <div className="h-2.5 w-20 rounded bg-[#FAF8F9]" />
+                          <div className="h-4 w-32 rounded bg-[#E6E1E4]" />
+                        </div>
+                      ))}
+                    </div>
+                    <div className="h-20 rounded-xl bg-[#FAF8F9] border border-[#E6E1E4]" />
+                    <div className="h-10 rounded-xl bg-[#E6E1E4]" />
                   </div>
+                )}
 
-                  {!activeBiller.input_schema.supports_bill_fetch && (
-                    <div className="p-2.5 rounded-lg bg-blue-50 border border-blue-200 text-[11px] text-blue-800 flex items-center gap-2">
-                      <Info className="w-4 h-4 shrink-0" />
-                      <span>
-                        {activeBiller.biller_name} uses documented Direct Recharge / Fixed-Amount workflow (bill fetch is not supported by provider for this category).
-                      </span>
+                {!fetchingBill && !fetchedBill && !txnResult && (
+                  <div className="bg-white rounded-2xl border border-[#E6E1E4] p-6 text-center space-y-3 shadow-2xs">
+                    <div className="w-12 h-12 rounded-2xl bg-[#FAF8F9] border border-[#E6E1E4] flex items-center justify-center mx-auto text-[#A20A3A]">
+                      <Receipt className="w-6 h-6" />
                     </div>
-                  )}
-
-                  {validationError && (
-                    <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
-                      {validationError}
+                    <div className="space-y-1">
+                      <p className="text-sm font-bold text-[#1E1B1C]">Bill Summary & Payment Review</p>
+                      <p className="text-xs text-[#5C5559] max-w-md mx-auto leading-relaxed">
+                        Select a utility category and biller, fill in customer details, and click{" "}
+                        <strong className="text-[#1E1B1C]">Fetch Bill</strong> to inspect charges and wallet impact. Your wallet is never debited on bill fetch.
+                      </p>
                     </div>
-                  )}
+                    <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#FAF8F9] border border-[#E6E1E4] text-xs text-[#5C5559]">
+                      <Wallet className="w-3.5 h-3.5 text-[#A20A3A]" />
+                      <span>Wallet Ready:</span>
+                      <strong className="text-[#1E1B1C] tabular-nums">{inr(walletBalance)}</strong>
+                    </div>
+                  </div>
+                )}
 
-                  {visibleFields.map((field) => (
-                    <div key={field.name} className="space-y-1">
-                      <label className="ent-label flex items-center justify-between" htmlFor={`dyn-${field.name}`}>
-                        <span>
-                          {field.label}
-                          {field.required ? <span className="text-rose-500 ml-0.5">*</span> : " (Optional)"}
+                {/* Step 6: Fetched Bill Details */}
+                {!fetchingBill && fetchedBill && !txnResult && (
+                  <div className="bg-white rounded-2xl border border-[#A20A3A]/30 shadow-2xs overflow-hidden">
+                    <div className="bg-[#FAF8F9] px-5 py-3.5 border-b border-[#E6E1E4] flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-[#A20A3A]">
+                          {fetchedBill.bill_fetched_from_provider ? "Live Bill Summary" : "Direct Payment Summary"}
                         </span>
-                      </label>
-
-                      {field.type === "select" ? (
-                        <select
-                          id={`dyn-${field.name}`}
-                          className="ent-input text-sm"
-                          value={formValues[field.name] ?? field.default ?? ""}
-                          onChange={(e) => {
-                            setFormValues((prev) => ({ ...prev, [field.name]: e.target.value }));
-                            setFetchedBill(null);
-                          }}
-                        >
-                          <option value="">{field.placeholder || `Select ${field.label}`}</option>
-                          {(field.options || []).map((opt) => (
-                            <option key={`${field.name}-${opt.value}-${opt.label}`} value={opt.value}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
-                      ) : (
-                        <input
-                          id={`dyn-${field.name}`}
-                          className="ent-input text-sm"
-                          type={
-                            field.type === "date"
-                              ? "date"
-                              : field.type === "email"
-                              ? "email"
-                              : field.type === "numeric"
-                              ? "number"
-                              : "text"
-                          }
-                          step={field.type === "numeric" ? "0.01" : undefined}
-                          placeholder={field.placeholder || ""}
-                          value={formValues[field.name] ?? ""}
-                          onChange={(e) => {
-                            const v =
-                              field.type === "uppercase_text"
-                                ? e.target.value.toUpperCase()
-                                : e.target.value;
-                            setFormValues((prev) => ({ ...prev, [field.name]: v }));
-                            setFetchedBill(null);
-                          }}
-                        />
+                        <h3 className="text-base font-bold text-[#1E1B1C]">{fetchedBill.biller_name}</h3>
+                      </div>
+                      {billStatusMeta && (
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${billStatusMeta.primaryCls}`}>
+                            {billStatusMeta.primaryLabel}
+                          </span>
+                          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#FFF4E8] text-[#B85C00] border border-[#FF9933]/40">
+                            {billStatusMeta.secondaryLabel}
+                          </span>
+                        </div>
                       )}
                     </div>
-                  ))}
 
-                  <button
-                    type="submit"
-                    disabled={fetchingBill}
-                    className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-60"
-                  >
-                    {fetchingBill ? (
-                      <>
-                        <RefreshCw className="w-4 h-4 animate-spin" />
-                        {isDirectMode ? "Preparing Quote..." : "Fetching Bill Details..."}
-                      </>
-                    ) : (
-                      <span>{isDirectMode ? "Review & Proceed" : "Fetch Bill"}</span>
-                    )}
-                  </button>
-                </form>
-              )}
-            </div>
+                    <div className="p-5 space-y-4">
+                      {/* Group 1: Customer & Bill Reference */}
+                      <div className="space-y-2">
+                        <p className="text-[11px] font-bold uppercase tracking-wider text-[#5C5559]">
+                          Customer & Bill Reference
+                        </p>
+                        <div className="grid grid-cols-2 gap-3 text-xs bg-[#FAF8F9] p-3.5 rounded-xl border border-[#E6E1E4]">
+                          <div>
+                            <span className="text-[#5C5559] block">Customer Name</span>
+                            <strong className="text-[#1E1B1C]">{fetchedBill.customer_name || "-"}</strong>
+                          </div>
+                          <div>
+                            <span className="text-[#5C5559] block">Customer Reference</span>
+                            <strong className="font-mono text-[#1E1B1C]">{fetchedBill.masked_identifier}</strong>
+                          </div>
+                          <div>
+                            <span className="text-[#5C5559] block">Bill Reference</span>
+                            <strong className="font-mono text-[#1E1B1C]">
+                              {fetchedBill.bill_number || fetchedBill.fetch_ref_id || fetchedBill.order_id}
+                            </strong>
+                          </div>
+                          <div>
+                            <span className="text-[#5C5559] block">Bill Date</span>
+                            <strong className="text-[#1E1B1C]">{fetchedBill.bill_date || "-"}</strong>
+                          </div>
+                          <div>
+                            <span className="text-[#5C5559] block">Due Date</span>
+                            <strong className="text-[#1E1B1C]">{fetchedBill.due_date || "-"}</strong>
+                          </div>
+                          {safeAdditionalInfo.map(([k, v]) => (
+                            <div key={k}>
+                              <span className="text-[#5C5559] block">{k}</span>
+                              <strong className="text-[#1E1B1C]">{String(v)}</strong>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
 
-            {/* Right: Bill Details Panel OR Result / Receipt */}
-            <div className="lg:col-span-6 space-y-4">
-              {!fetchedBill && !txnResult && (
-                <div className="ent-card p-6 text-center text-slate-500 space-y-2">
-                  <Receipt className="w-9 h-9 mx-auto text-slate-300" />
-                  <p className="text-sm font-semibold text-slate-700">Bill Details & Confirmation Panel</p>
-                  <p className="text-xs">
-                    Select a utility service category and biller, enter customer parameters, and fetch the bill to view live charges and confirmation details. Your wallet is never debited on fetch.
-                  </p>
-                </div>
-              )}
+                      {/* Group 2: Charges Breakdown */}
+                      <div className="space-y-2">
+                        <p className="text-[11px] font-bold uppercase tracking-wider text-[#5C5559]">
+                          Charges Breakdown
+                        </p>
+                        <div className="rounded-xl border border-[#E6E1E4] divide-y divide-[#E6E1E4] text-xs">
+                          <div className="flex justify-between px-3.5 py-2">
+                            <span className="text-[#5C5559]">Bill Amount</span>
+                            <strong className="text-[#1E1B1C] tabular-nums">{inr(fetchedBill.bill_amount)}</strong>
+                          </div>
+                          {fetchedBill.late_charges > 0 && (
+                            <div className="flex justify-between px-3.5 py-2">
+                              <span className="text-[#5C5559]">Late Payment Charges</span>
+                              <strong className="text-[#1E1B1C] tabular-nums">{inr(fetchedBill.late_charges)}</strong>
+                            </div>
+                          )}
+                          <div className="flex justify-between px-3.5 py-2">
+                            <span className="text-[#5C5559]">Convenience Fee</span>
+                            <strong className="text-[#1E1B1C] tabular-nums">{inr(fetchedBill.service_charge)}</strong>
+                          </div>
+                          <div className="flex justify-between px-3.5 py-2">
+                            <span className="text-[#5C5559]">Applicable GST</span>
+                            <strong className="text-[#1E1B1C] tabular-nums">{inr(fetchedBill.gst_amount)}</strong>
+                          </div>
+                        </div>
+                      </div>
 
-              {/* Step 6: Fetched Bill Details */}
-              {fetchedBill && !txnResult && (
-                <div className="ent-card p-5 space-y-4 border-blue-200">
-                  <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                    <div>
-                      <span className="text-[11px] font-semibold uppercase tracking-wide text-blue-600">
-                        {fetchedBill.bill_fetched_from_provider ? "Live Bill Fetched" : "Direct Payment Quote"}
-                      </span>
-                      <h3 className="text-base font-bold text-slate-900">{fetchedBill.biller_name}</h3>
+                      {/* Group 3: Prominent Payable & Wallet Impact */}
+                      <div className="rounded-xl bg-[#FAF8F9] border border-[#A20A3A]/25 border-l-4 border-l-[#A20A3A] p-4 space-y-2.5">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="text-xs font-bold uppercase tracking-wide text-[#5C5559]">
+                            Total Wallet Debit
+                          </span>
+                          <span className="text-xl font-extrabold text-[#A20A3A] tabular-nums">
+                            {inr(fetchedBill.total_debit)}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-3 pt-2 border-t border-[#E6E1E4] text-xs">
+                          <div>
+                            <span className="text-[#5C5559] block">Wallet Balance</span>
+                            <strong className="text-[#1E1B1C] tabular-nums">
+                              {inr(fetchedBill.available_wallet_balance ?? walletBalance)}
+                            </strong>
+                          </div>
+                          <div className="text-right">
+                            <span className="text-[#5C5559] block">Est. Balance After Payment</span>
+                            <strong
+                              className={`tabular-nums ${
+                                insufficientBalance ? "text-rose-700" : "text-[#1E1B1C]"
+                              }`}
+                            >
+                              {inr(fetchedBill.balance_after_debit)}
+                            </strong>
+                          </div>
+                        </div>
+                      </div>
+
+                      {billExpired && (
+                        <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800">
+                          This bill quote has expired. Please re-fetch the bill before confirming payment.
+                        </div>
+                      )}
+
+                      {insufficientBalance && (
+                        <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800">
+                          Insufficient wallet balance to cover this payment. Please top up your wallet first.
+                        </div>
+                      )}
+
+                      <div className="flex items-center gap-2.5 pt-1">
+                        <button
+                          type="button"
+                          disabled={billExpired || insufficientBalance}
+                          onClick={openConfirmationModal}
+                          className="flex-1 py-2.5 px-4 rounded-xl bg-[#A20A3A] hover:bg-[#880830] text-white text-sm font-bold transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                          Proceed to Confirm & Pay
+                        </button>
+                        <button
+                          type="button"
+                          onClick={resetWorkflowState}
+                          className="px-4 py-2.5 rounded-xl bg-white border border-[#D7D0D4] text-sm font-semibold text-[#1E1B1C] hover:bg-[#FAF8F9] transition-colors"
+                        >
+                          Cancel
+                        </button>
+                      </div>
                     </div>
-                    <span className="px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 text-xs font-semibold">
-                      Review Required
-                    </span>
+                  </div>
+                )}
+
+                {/* Step 9: Live Transaction Result */}
+                {txnResult && (
+                  <div className="bg-white rounded-2xl border border-[#E6E1E4] p-5 space-y-4 shadow-2xs">
+                    <div className="flex items-start justify-between border-b border-[#E6E1E4] pb-3.5">
+                      <div className="flex items-center gap-2.5">
+                        {txnResult.bbps_status === "SUCCESS" ? (
+                          <CheckCircle2 className="w-7 h-7 text-emerald-600 shrink-0" />
+                        ) : txnResult.bbps_status === "PENDING" ? (
+                          <Clock className="w-7 h-7 text-[#FF9933] shrink-0" />
+                        ) : (
+                          <AlertCircle className="w-7 h-7 text-rose-600 shrink-0" />
+                        )}
+                        <div>
+                          <h3 className="text-base font-bold text-[#1E1B1C]">
+                            {txnResult.bbps_status === "SUCCESS"
+                              ? "Utility Payment Successful"
+                              : txnResult.bbps_status === "PENDING"
+                              ? "Payment Pending Operator Confirmation"
+                              : txnResult.reversal_status === "REVERSED"
+                              ? "Payment Failed — Wallet Reversed"
+                              : "Payment Failed"}
+                          </h3>
+                          <p className="text-xs font-mono text-[#5C5559]">Order: {txnResult.order_id}</p>
+                        </div>
+                      </div>
+                      <span className="text-lg font-extrabold text-[#A20A3A] tabular-nums">
+                        {inr(txnResult.total_debit)}
+                      </span>
+                    </div>
+
+                    {txnResult.status_message && (
+                      <p className="text-xs text-[#1E1B1C] bg-[#FAF8F9] p-2.5 rounded-lg border border-[#E6E1E4]">
+                        {txnResult.status_message}
+                      </p>
+                    )}
+
+                    {txnResult.reversal_status === "REVERSED" && txnResult.reversal_txn_id && (
+                      <div className="p-3 rounded-xl bg-[#FFF4E8] border border-[#FF9933]/40 text-xs text-[#7C3A00]">
+                        Exact Wallet Reversal Credited: <strong className="font-mono">{txnResult.reversal_txn_id}</strong> ({inr(txnResult.reversal_amount)})
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-2.5 text-xs bg-[#FAF8F9] p-3.5 rounded-xl border border-[#E6E1E4]">
+                      <div><span className="text-[#5C5559] block">Biller</span> <strong className="text-[#1E1B1C]">{txnResult.biller_name}</strong></div>
+                      <div><span className="text-[#5C5559] block">Consumer Ref</span> <strong className="font-mono text-[#1E1B1C]">{txnResult.masked_identifier}</strong></div>
+                      <div><span className="text-[#5C5559] block">Operator Ref</span> <strong className="font-mono text-[#1E1B1C]">{txnResult.bbps_operator_id || "-"}</strong></div>
+                      <div><span className="text-[#5C5559] block">Wallet Debit</span> <strong className="text-[#1E1B1C]">{txnResult.wallet_debit_status}</strong></div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {txnResult.bbps_status === "PENDING" && (
+                        <button
+                          type="button"
+                          disabled={syncingStatus}
+                          onClick={handleSyncTxnStatus}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#FF9933] text-[#1E1B1C] text-xs font-bold hover:bg-[#E68523] disabled:opacity-50"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${syncingStatus ? "animate-spin" : ""}`} />
+                          Check Final Status
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setReceiptTxn(txnResult)}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#A20A3A] text-white text-xs font-bold hover:bg-[#880830]"
+                      >
+                        <Printer className="w-3.5 h-3.5" /> View Receipt
+                      </button>
+                      <button
+                        type="button"
+                        onClick={resetWorkflowState}
+                        className="px-4 py-2 rounded-xl bg-white border border-[#D7D0D4] text-xs font-semibold text-[#1E1B1C] hover:bg-[#FAF8F9]"
+                      >
+                        New Utility Payment
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {activeTab === "REPORT" && (
+          <UtilityReportView
+            categories={categories}
+            billers={billers}
+            refreshTrigger={reportRefreshTick}
+            onWalletUpdated={() => {
+              syncBalance?.();
+              loadCatalog();
+            }}
+            onPrintReceipt={(txn) => setReceiptTxn(txn)}
+          />
+        )}
+
+        {/* Mandatory Payment Confirmation Modal */}
+        {confirmOpen && fetchedBill && (
+          <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl border border-[#E6E1E4] max-w-md w-full shadow-2xl overflow-hidden">
+              <div className="bg-[#FAF8F9] px-6 py-4 border-b border-[#E6E1E4] flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-[#A20A3A]/10 text-[#A20A3A] flex items-center justify-center shrink-0">
+                    <ShieldCheck className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-bold text-[#1E1B1C]">Confirm Utility Payment</h3>
+                    <p className="text-xs text-[#5C5559]">{fetchedBill.category_name} • {fetchedBill.biller_name}</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Close confirmation"
+                  disabled={paying}
+                  onClick={() => setConfirmOpen(false)}
+                  className="p-1 rounded-lg text-[#5C5559] hover:bg-white"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-6 space-y-4">
+                <div className="bg-[#FAF8F9] rounded-xl border border-[#E6E1E4] p-3.5 space-y-2 text-xs">
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[#5C5559]">Service & Biller</span>
+                    <strong className="text-[#1E1B1C] text-right">{fetchedBill.category_name} · {fetchedBill.biller_name}</strong>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[#5C5559]">Customer Reference</span>
+                    <strong className="font-mono text-[#1E1B1C]">{fetchedBill.masked_identifier}</strong>
+                  </div>
+                  {fetchedBill.customer_name && (
+                    <div className="flex justify-between gap-2">
+                      <span className="text-[#5C5559]">Customer Name</span>
+                      <strong className="text-[#1E1B1C]">{fetchedBill.customer_name}</strong>
+                    </div>
+                  )}
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[#5C5559]">Bill Reference</span>
+                    <strong className="font-mono text-[#1E1B1C]">{fetchedBill.bill_number || fetchedBill.order_id}</strong>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3 text-xs">
-                    {fetchedBill.customer_name && (
-                      <div>
-                        <span className="text-slate-500 block">Customer Name</span>
-                        <strong className="text-slate-900">{fetchedBill.customer_name}</strong>
-                      </div>
-                    )}
-                    <div>
-                      <span className="text-slate-500 block">Consumer / Account Ref</span>
-                      <strong className="font-mono text-slate-900">{fetchedBill.masked_identifier}</strong>
-                    </div>
-                    {fetchedBill.bill_number && (
-                      <div>
-                        <span className="text-slate-500 block">Bill / Validation Ref</span>
-                        <strong className="font-mono text-slate-900">{fetchedBill.bill_number}</strong>
-                      </div>
-                    )}
-                    {fetchedBill.bill_date && (
-                      <div>
-                        <span className="text-slate-500 block">Bill Date</span>
-                        <strong>{fetchedBill.bill_date}</strong>
-                      </div>
-                    )}
-                    {fetchedBill.due_date && (
-                      <div>
-                        <span className="text-slate-500 block">Due Date</span>
-                        <strong>{fetchedBill.due_date}</strong>
-                      </div>
-                    )}
-                    <div>
-                      <span className="text-slate-500 block">Bill Amount</span>
-                      <strong className="tabular-nums">{inr(fetchedBill.bill_amount)}</strong>
+                  <div className="border-t border-[#E6E1E4] pt-2 space-y-1.5">
+                    <div className="flex justify-between">
+                      <span className="text-[#5C5559]">Bill Amount</span>
+                      <strong className="text-[#1E1B1C] tabular-nums">{inr(confirmBillAmt)}</strong>
                     </div>
                     {fetchedBill.late_charges > 0 && (
-                      <div>
-                        <span className="text-slate-500 block">Late Payment Charges</span>
-                        <strong className="tabular-nums">{inr(fetchedBill.late_charges)}</strong>
+                      <div className="flex justify-between">
+                        <span className="text-[#5C5559]">Late Charges</span>
+                        <strong className="text-[#1E1B1C] tabular-nums">{inr(fetchedBill.late_charges)}</strong>
                       </div>
                     )}
-                    <div>
-                      <span className="text-slate-500 block">Convenience Fee + GST</span>
-                      <strong className="tabular-nums">{inr(fetchedBill.service_charge + fetchedBill.gst_amount)}</strong>
+                    <div className="flex justify-between">
+                      <span className="text-[#5C5559]">Convenience Fee</span>
+                      <strong className="text-[#1E1B1C] tabular-nums">{inr(fetchedBill.service_charge)}</strong>
                     </div>
-                    {Object.entries(fetchedBill.additional_info || {}).map(([k, v]) => (
-                      <div key={k}>
-                        <span className="text-slate-500 block">{k}</span>
-                        <strong>{String(v)}</strong>
-                      </div>
-                    ))}
-                  </div>
-
-                  <div className="p-3.5 rounded-xl bg-slate-900 text-white flex items-center justify-between">
-                    <div>
-                      <span className="text-[11px] text-slate-300 block">Total Wallet Debit</span>
-                      <span className="text-lg font-bold tabular-nums">{inr(fetchedBill.total_debit)}</span>
-                    </div>
-                    <div className="text-right text-[11px] text-slate-300">
-                      <div>Wallet Balance: {inr(fetchedBill.available_wallet_balance ?? walletBalance)}</div>
-                      <div>Est. After Debit: {inr(fetchedBill.balance_after_debit)}</div>
+                    <div className="flex justify-between">
+                      <span className="text-[#5C5559]">Applicable GST</span>
+                      <strong className="text-[#1E1B1C] tabular-nums">{inr(fetchedBill.gst_amount)}</strong>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2.5">
-                    <button
-                      type="button"
-                      onClick={openConfirmationModal}
-                      className="flex-1 py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold"
-                    >
-                      Proceed to Confirm & Pay
-                    </button>
-                    <button
-                      type="button"
-                      onClick={resetWorkflowState}
-                      className="px-4 py-2.5 rounded-xl border border-slate-200 text-sm font-semibold text-slate-700 hover:bg-slate-50"
-                    >
-                      Cancel
-                    </button>
+                  <div className="flex justify-between border-t border-[#E6E1E4] pt-2 text-sm font-extrabold">
+                    <span className="text-[#1E1B1C]">Total Debit</span>
+                    <span className="text-[#A20A3A] tabular-nums">{inr(confirmTotalDebit)}</span>
+                  </div>
+
+                  <div className="border-t border-[#E6E1E4] pt-2 space-y-1 text-[11px]">
+                    <div className="flex justify-between">
+                      <span className="text-[#5C5559]">Available Wallet Balance</span>
+                      <strong className="text-[#1E1B1C] tabular-nums">{inr(effectiveWalletBalance)}</strong>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#5C5559]">Est. Wallet Balance After Debit</span>
+                      <strong className={`tabular-nums ${effectiveWalletBalance < confirmTotalDebit ? "text-rose-700" : "text-[#1E1B1C]"}`}>
+                        {inr(confirmEstimatedAfter)}
+                      </strong>
+                    </div>
                   </div>
                 </div>
-              )}
 
-              {/* Step 9: Live Transaction Result */}
-              {txnResult && (
-                <div className="ent-card p-5 space-y-4">
-                  <div className="flex items-start justify-between border-b border-slate-100 pb-3">
-                    <div className="flex items-center gap-2.5">
-                      {txnResult.bbps_status === "SUCCESS" ? (
-                        <CheckCircle2 className="w-7 h-7 text-emerald-600" />
-                      ) : txnResult.bbps_status === "PENDING" ? (
-                        <Clock className="w-7 h-7 text-amber-600" />
-                      ) : (
-                        <AlertCircle className="w-7 h-7 text-rose-600" />
-                      )}
-                      <div>
-                        <h3 className="text-base font-bold text-slate-900">
-                          {txnResult.bbps_status === "SUCCESS"
-                            ? "Utility Payment Successful"
-                            : txnResult.bbps_status === "PENDING"
-                            ? "Payment Pending Operator Confirmation"
-                            : txnResult.reversal_status === "REVERSED"
-                            ? "Payment Failed — Wallet Reversed"
-                            : "Payment Failed"}
-                        </h3>
-                        <p className="text-xs font-mono text-slate-500">Order: {txnResult.order_id}</p>
-                      </div>
-                    </div>
-                    <span className="text-lg font-bold text-slate-900 tabular-nums">{inr(txnResult.total_debit)}</span>
+                {fetchedBill.is_variable_amount && (
+                  <div>
+                    <label className="ent-label !text-[#1E1B1C]">
+                      Payable Amount (Range: ₹{fetchedBill.min_permissible_amount} – ₹{fetchedBill.max_permissible_amount})
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={confirmedAmountInput}
+                      onChange={(e) => setConfirmedAmountInput(e.target.value)}
+                      className={`${INPUT_CLS} text-sm font-semibold`}
+                    />
                   </div>
+                )}
 
-                  {txnResult.status_message && (
-                    <p className="text-xs text-slate-700 bg-slate-50 p-2.5 rounded-lg border border-slate-200">
-                      {txnResult.status_message}
-                    </p>
-                  )}
-
-                  {txnResult.reversal_status === "REVERSED" && txnResult.reversal_txn_id && (
-                    <div className="p-3 rounded-xl bg-violet-50 border border-violet-200 text-xs text-violet-900">
-                      Exact Wallet Reversal Credited: <strong className="font-mono">{txnResult.reversal_txn_id}</strong> ({inr(txnResult.reversal_amount)})
-                    </div>
-                  )}
-
-                  <div className="grid grid-cols-2 gap-2.5 text-xs">
-                    <div><span className="text-slate-500">Biller:</span> <strong>{txnResult.biller_name}</strong></div>
-                    <div><span className="text-slate-500">Consumer Ref:</span> <strong className="font-mono">{txnResult.masked_identifier}</strong></div>
-                    <div><span className="text-slate-500">Operator Ref:</span> <strong className="font-mono">{txnResult.bbps_operator_id || "-"}</strong></div>
-                    <div><span className="text-slate-500">Wallet Debit:</span> <strong>{txnResult.wallet_debit_status}</strong></div>
+                {mpinConfig?.mpin_enabled && (
+                  <div>
+                    <label className="ent-label !text-[#1E1B1C] flex items-center gap-1.5">
+                      <Lock className="w-3.5 h-3.5 text-[#A20A3A]" /> Enter {mpinConfig.mpin_length}-Digit Retailer MPIN
+                    </label>
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={mpinConfig.mpin_length}
+                      value={mpinInput}
+                      onChange={(e) => setMpinInput(e.target.value.replace(/\D/g, ""))}
+                      placeholder={`Enter ${mpinConfig.mpin_length}-digit MPIN`}
+                      className={`${INPUT_CLS} text-sm tracking-widest font-mono`}
+                    />
                   </div>
+                )}
 
-                  <div className="flex flex-wrap gap-2 pt-2">
-                    {txnResult.bbps_status === "PENDING" && (
+                <div className="flex items-center gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    disabled={paying}
+                    onClick={() => setConfirmOpen(false)}
+                    className="flex-1 py-2.5 px-4 rounded-xl bg-white border border-[#D7D0D4] text-sm font-bold text-[#1E1B1C] hover:bg-[#FAF8F9] disabled:opacity-50"
+                  >
+                    CANCEL
+                  </button>
+                  <button
+                    type="button"
+                    disabled={paying || effectiveWalletBalance < confirmTotalDebit}
+                    onClick={handleConfirmAndPay}
+                    className="flex-1 py-2.5 px-4 rounded-xl bg-[#A20A3A] hover:bg-[#880830] text-white text-sm font-bold disabled:opacity-60 disabled:cursor-not-allowed"
+                  >
+                    {paying ? "Processing..." : "CONFIRM & PAY"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* DTH Plans Browse Modal */}
+        {plansOpen && (
+          <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl border border-[#E6E1E4] max-w-2xl w-full max-h-[80vh] flex flex-col shadow-xl overflow-hidden">
+              <div className="p-4 bg-[#FAF8F9] border-b border-[#E6E1E4] flex items-center justify-between">
+                <h3 className="text-sm font-bold text-[#1E1B1C]">Select DTH Recharge Plan</h3>
+                <button type="button" onClick={() => setPlansOpen(false)} className="p-1 rounded text-[#5C5559] hover:bg-white">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="p-3 border-b border-[#E6E1E4]">
+                <input
+                  type="text"
+                  placeholder="Search plan by amount or description..."
+                  value={planSearch}
+                  onChange={(e) => setPlanSearch(e.target.value)}
+                  className={`${INPUT_CLS} text-xs`}
+                />
+              </div>
+              <div className="overflow-y-auto p-4 space-y-2 flex-1">
+                {loadingPlans ? (
+                  <p className="text-xs text-[#5C5559] text-center py-6">Fetching DTH plans...</p>
+                ) : (
+                  dthPlans
+                    .filter(
+                      (p) =>
+                        !planSearch.trim() ||
+                        p.description.toLowerCase().includes(planSearch.toLowerCase()) ||
+                        String(p.amount).includes(planSearch.trim())
+                    )
+                    .map((p, idx) => (
                       <button
+                        key={`${p.category}-${p.amount}-${idx}`}
                         type="button"
-                        disabled={syncingStatus}
-                        onClick={handleSyncTxnStatus}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700 disabled:opacity-50"
+                        onClick={() => {
+                          setFormValues((prev) => ({ ...prev, directAmount: String(p.amount) }));
+                          setPlansOpen(false);
+                        }}
+                        className="w-full text-left p-3 rounded-xl border border-[#E6E1E4] hover:border-[#A20A3A] hover:bg-[#FAF8F9] flex items-center justify-between gap-3 transition-colors"
                       >
-                        <RefreshCw className={`w-3.5 h-3.5 ${syncingStatus ? "animate-spin" : ""}`} />
-                        Check Final Status
+                        <div>
+                          <span className="text-[11px] font-bold text-[#A20A3A]">{p.category} {p.validity ? `• ${p.validity}` : ""}</span>
+                          <p className="text-xs text-[#5C5559] mt-0.5">{p.description}</p>
+                        </div>
+                        <span className="text-sm font-extrabold text-[#A20A3A] shrink-0 tabular-nums">{inr(p.amount)}</span>
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setReceiptTxn(txnResult)}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800"
-                    >
-                      <Printer className="w-3.5 h-3.5" /> View Receipt
-                    </button>
-                    <button
-                      type="button"
-                      onClick={resetWorkflowState}
-                      className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                    >
-                      New Utility Payment
-                    </button>
-                  </div>
-                </div>
-              )}
+                    ))
+                )}
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        )}
 
-      {activeTab === "REPORT" && (
-        <UtilityReportView
-          categories={categories}
-          billers={billers}
-          refreshTrigger={reportRefreshTick}
-          onWalletUpdated={() => {
-            syncBalance?.();
-            loadCatalog();
-          }}
-          onPrintReceipt={(txn) => setReceiptTxn(txn)}
-        />
-      )}
-
-      {activeTab === "COVERAGE" && (
-        <div className="ent-card p-5 space-y-4">
-          <div>
-            <h2 className="text-sm font-bold text-slate-900">Provider API Documentation Coverage Matrix</h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Grounded strictly in EarthlyPath API v1.0 documentation. Categories without documented endpoints or operator codes are disabled rather than mocked.
-            </p>
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="space-y-2">
-              <h3 className="text-xs font-bold uppercase text-emerald-700">Supported Categories ({categories.length})</h3>
-              {categories.map((c) => (
-                <div key={c.category_code} className="p-3 rounded-xl border border-emerald-200 bg-emerald-50/40 text-xs">
-                  <div className="flex justify-between font-bold text-slate-900">
-                    <span>{c.category_name}</span>
-                    <span className="font-mono text-[11px] text-emerald-700">{c.fetch_endpoint} → {c.pay_endpoint}</span>
-                  </div>
-                  <p className="text-slate-600 mt-0.5">{c.description}</p>
-                </div>
-              ))}
-            </div>
-            <div className="space-y-2">
-              <h3 className="text-xs font-bold uppercase text-slate-600">Not Documented in Provider API ({unsupportedCategories.length})</h3>
-              {unsupportedCategories.map((u) => (
-                <div key={u.category_code} className="p-3 rounded-xl border border-slate-200 bg-slate-50 text-xs">
-                  <div className="font-bold text-slate-800">{u.category_name}</div>
-                  <p className="text-slate-500 mt-0.5">{u.reason}</p>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Mandatory Payment Confirmation Modal */}
-      {confirmOpen && fetchedBill && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 max-w-md w-full shadow-2xl p-6 space-y-4">
-            <div className="flex items-start justify-between">
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="w-5 h-5 text-emerald-600" />
+        {/* Printable Receipt Modal */}
+        {receiptTxn && (
+          <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl border border-[#E6E1E4] max-w-md w-full shadow-2xl p-6 space-y-4 print:shadow-none">
+              <div className="flex items-start justify-between border-b border-[#E6E1E4] pb-3">
                 <div>
-                  <h3 className="text-base font-bold text-slate-900">Confirm Utility Payment</h3>
-                  <p className="text-xs text-slate-500">{fetchedBill.category_name} • {fetchedBill.biller_name}</p>
+                  <p className="text-xs font-bold uppercase text-[#A20A3A]">{branding.display_name || "Utility"} Payment Receipt</p>
+                  <h3 className="text-base font-bold text-[#1E1B1C]">{receiptTxn.biller_name}</h3>
+                </div>
+                <button type="button" onClick={() => setReceiptTxn(null)} className="p-1 rounded text-[#5C5559] hover:bg-[#FAF8F9] print:hidden">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="text-xs space-y-1.5 bg-[#FAF8F9] p-3.5 rounded-xl border border-[#E6E1E4]">
+                <div className="flex justify-between"><span className="text-[#5C5559]">Order ID:</span> <strong className="font-mono text-[#1E1B1C]">{receiptTxn.order_id}</strong></div>
+                <div className="flex justify-between"><span className="text-[#5C5559]">Date:</span> <strong className="text-[#1E1B1C]">{receiptTxn.created_at ? new Date(receiptTxn.created_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) : "-"}</strong></div>
+                <div className="flex justify-between"><span className="text-[#5C5559]">Category:</span> <strong className="text-[#1E1B1C]">{receiptTxn.category_name}</strong></div>
+                <div className="flex justify-between"><span className="text-[#5C5559]">Customer Ref:</span> <strong className="font-mono text-[#1E1B1C]">{receiptTxn.masked_identifier}</strong></div>
+                <div className="flex justify-between"><span className="text-[#5C5559]">Bill Number:</span> <strong className="font-mono text-[#1E1B1C]">{receiptTxn.bill_number || "-"}</strong></div>
+                <div className="flex justify-between"><span className="text-[#5C5559]">Operator Ref:</span> <strong className="font-mono text-[#1E1B1C]">{receiptTxn.bbps_operator_id || receiptTxn.bbps_txn_id || "-"}</strong></div>
+                <div className="flex justify-between"><span className="text-[#5C5559]">Status:</span> <strong className="text-[#1E1B1C]">{receiptTxn.reversal_status === "REVERSED" ? "REVERSED" : receiptTxn.bbps_status}</strong></div>
+                <div className="flex justify-between"><span className="text-[#5C5559]">Bill Amount:</span> <strong className="text-[#1E1B1C] tabular-nums">{inr(receiptTxn.bill_amount)}</strong></div>
+                <div className="flex justify-between"><span className="text-[#5C5559]">Charges + GST:</span> <strong className="text-[#1E1B1C] tabular-nums">{inr(receiptTxn.service_charge + receiptTxn.gst_amount)}</strong></div>
+                <div className="flex justify-between border-t border-[#E6E1E4] pt-2 text-sm font-extrabold">
+                  <span className="text-[#1E1B1C]">Total Paid:</span>
+                  <span className="text-[#A20A3A] tabular-nums">{inr(receiptTxn.total_debit)}</span>
                 </div>
               </div>
-              <button
-                type="button"
-                disabled={paying}
-                onClick={() => setConfirmOpen(false)}
-                className="p-1 rounded-lg hover:bg-slate-100"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="bg-slate-50 rounded-xl border border-slate-200 p-3.5 space-y-1.5 text-xs">
-              <div className="flex justify-between"><span className="text-slate-500">Customer Ref:</span> <strong className="font-mono">{fetchedBill.masked_identifier}</strong></div>
-              {fetchedBill.customer_name && (
-                <div className="flex justify-between"><span className="text-slate-500">Customer Name:</span> <strong>{fetchedBill.customer_name}</strong></div>
-              )}
-              <div className="flex justify-between"><span className="text-slate-500">Bill Reference:</span> <strong className="font-mono">{fetchedBill.bill_number || fetchedBill.order_id}</strong></div>
-              <div className="flex justify-between"><span className="text-slate-500">Original Bill Amount:</span> <strong>{inr(fetchedBill.bill_amount)}</strong></div>
-              {fetchedBill.late_charges > 0 && (
-                <div className="flex justify-between"><span className="text-slate-500">Late Charges:</span> <strong>{inr(fetchedBill.late_charges)}</strong></div>
-              )}
-              <div className="flex justify-between"><span className="text-slate-500">Convenience Fee:</span> <strong>{inr(fetchedBill.service_charge)}</strong></div>
-              <div className="flex justify-between"><span className="text-slate-500">Applicable Tax (GST):</span> <strong>{inr(fetchedBill.gst_amount)}</strong></div>
-              <div className="flex justify-between border-t border-slate-200 pt-1.5 text-sm font-bold text-slate-900">
-                <span>Wallet Debit Total:</span>
-                <span>{inr(fetchedBill.total_debit)}</span>
+              <div className="flex justify-end gap-2 print:hidden">
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#A20A3A] text-white text-xs font-bold hover:bg-[#880830]"
+                >
+                  <Printer className="w-3.5 h-3.5" /> Print Receipt
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReceiptTxn(null)}
+                  className="px-4 py-2 rounded-xl bg-white border border-[#D7D0D4] text-xs font-semibold text-[#1E1B1C] hover:bg-[#FAF8F9]"
+                >
+                  Close
+                </button>
               </div>
-            </div>
-
-            {fetchedBill.is_variable_amount && (
-              <div>
-                <label className="ent-label">Payable Amount (Range: ₹{fetchedBill.min_permissible_amount} – ₹{fetchedBill.max_permissible_amount})</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  value={confirmedAmountInput}
-                  onChange={(e) => setConfirmedAmountInput(e.target.value)}
-                  className="ent-input text-sm font-semibold"
-                />
-              </div>
-            )}
-
-            {mpinConfig?.mpin_enabled && (
-              <div>
-                <label className="ent-label flex items-center gap-1.5">
-                  <Lock className="w-3.5 h-3.5" /> Enter {mpinConfig.mpin_length}-Digit Retailer MPIN
-                </label>
-                <input
-                  type="password"
-                  inputMode="numeric"
-                  maxLength={mpinConfig.mpin_length}
-                  value={mpinInput}
-                  onChange={(e) => setMpinInput(e.target.value.replace(/\D/g, ""))}
-                  placeholder={`Enter ${mpinConfig.mpin_length}-digit MPIN`}
-                  className="ent-input text-sm tracking-widest font-mono"
-                />
-              </div>
-            )}
-
-            <div className="flex items-center gap-2 pt-1">
-              <button
-                type="button"
-                disabled={paying}
-                onClick={() => setConfirmOpen(false)}
-                className="flex-1 py-2.5 px-4 rounded-xl border border-slate-200 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-              >
-                CANCEL
-              </button>
-              <button
-                type="button"
-                disabled={paying}
-                onClick={handleConfirmAndPay}
-                className="flex-1 py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold disabled:opacity-60"
-              >
-                {paying ? "Processing..." : "CONFIRM & PAY"}
-              </button>
             </div>
           </div>
-        </div>
-      )}
-
-      {/* DTH Plans Browse Modal */}
-      {plansOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 max-w-2xl w-full max-h-[80vh] flex flex-col shadow-xl">
-            <div className="p-4 border-b border-slate-200 flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-900">Select DTH Recharge Plan</h3>
-              <button type="button" onClick={() => setPlansOpen(false)} className="p-1 rounded hover:bg-slate-100">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-3 border-b border-slate-100">
-              <input
-                type="text"
-                placeholder="Search plan by amount or description..."
-                value={planSearch}
-                onChange={(e) => setPlanSearch(e.target.value)}
-                className="ent-input text-xs"
-              />
-            </div>
-            <div className="overflow-y-auto p-4 space-y-2 flex-1">
-              {loadingPlans ? (
-                <p className="text-xs text-slate-500 text-center py-6">Fetching DTH plans from EarthlyPath...</p>
-              ) : (
-                dthPlans
-                  .filter(
-                    (p) =>
-                      !planSearch.trim() ||
-                      p.description.toLowerCase().includes(planSearch.toLowerCase()) ||
-                      String(p.amount).includes(planSearch.trim())
-                  )
-                  .map((p, idx) => (
-                    <button
-                      key={`${p.category}-${p.amount}-${idx}`}
-                      type="button"
-                      onClick={() => {
-                        setFormValues((prev) => ({ ...prev, directAmount: String(p.amount) }));
-                        setPlansOpen(false);
-                      }}
-                      className="w-full text-left p-3 rounded-xl border border-slate-200 hover:border-blue-400 hover:bg-blue-50/40 flex items-center justify-between gap-3"
-                    >
-                      <div>
-                        <span className="text-[11px] font-semibold text-blue-600">{p.category} {p.validity ? `• ${p.validity}` : ""}</span>
-                        <p className="text-xs text-slate-700 mt-0.5">{p.description}</p>
-                      </div>
-                      <span className="text-sm font-bold text-slate-900 shrink-0">{inr(p.amount)}</span>
-                    </button>
-                  ))
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Printable Receipt Modal */}
-      {receiptTxn && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 max-w-md w-full shadow-2xl p-6 space-y-4 print:shadow-none">
-            <div className="flex items-start justify-between border-b border-slate-200 pb-3">
-              <div>
-                <p className="text-xs font-bold uppercase text-blue-600">{branding.display_name || "Utility"} Payment Receipt</p>
-                <h3 className="text-base font-bold text-slate-900">{receiptTxn.biller_name}</h3>
-              </div>
-              <button type="button" onClick={() => setReceiptTxn(null)} className="p-1 rounded hover:bg-slate-100 print:hidden">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="text-xs space-y-1.5">
-              <div className="flex justify-between"><span className="text-slate-500">Order ID:</span> <strong className="font-mono">{receiptTxn.order_id}</strong></div>
-              <div className="flex justify-between"><span className="text-slate-500">Date:</span> <strong>{receiptTxn.created_at ? new Date(receiptTxn.created_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) : "-"}</strong></div>
-              <div className="flex justify-between"><span className="text-slate-500">Category:</span> <strong>{receiptTxn.category_name}</strong></div>
-              <div className="flex justify-between"><span className="text-slate-500">Customer Ref:</span> <strong className="font-mono">{receiptTxn.masked_identifier}</strong></div>
-              <div className="flex justify-between"><span className="text-slate-500">Bill Number:</span> <strong className="font-mono">{receiptTxn.bill_number || "-"}</strong></div>
-              <div className="flex justify-between"><span className="text-slate-500">Operator Ref:</span> <strong className="font-mono">{receiptTxn.bbps_operator_id || receiptTxn.bbps_txn_id || "-"}</strong></div>
-              <div className="flex justify-between"><span className="text-slate-500">Status:</span> <strong>{receiptTxn.reversal_status === "REVERSED" ? "REVERSED" : receiptTxn.bbps_status}</strong></div>
-              <div className="flex justify-between"><span className="text-slate-500">Bill Amount:</span> <strong>{inr(receiptTxn.bill_amount)}</strong></div>
-              <div className="flex justify-between"><span className="text-slate-500">Charges + GST:</span> <strong>{inr(receiptTxn.service_charge + receiptTxn.gst_amount)}</strong></div>
-              <div className="flex justify-between border-t border-slate-200 pt-2 text-sm font-bold text-slate-900">
-                <span>Total Paid:</span>
-                <span>{inr(receiptTxn.total_debit)}</span>
-              </div>
-            </div>
-            <div className="flex justify-end gap-2 print:hidden">
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800"
-              >
-                <Printer className="w-3.5 h-3.5" /> Print Receipt
-              </button>
-              <button
-                type="button"
-                onClick={() => setReceiptTxn(null)}
-                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }

@@ -342,7 +342,7 @@ async def get_session_lock_status(
     lock_reason = None
 
     if target_retailer:
-        if str(target_retailer.status or "").upper() == "LOCKED" or bool(target_retailer.mpin_locked):
+        if str(target_retailer.status or "").upper() == "LOCKED":
             is_locked = True
             lock_reason = "Retailer terminal is marked as LOCKED."
 
@@ -364,7 +364,7 @@ async def get_session_lock_status(
         "success": True,
         "is_locked": is_locked,
         "status": "LOCKED" if is_locked else (target_retailer.status if target_retailer else "ACTIVE"),
-        "mpin_locked": bool(target_retailer.mpin_locked) if target_retailer else False,
+        "mpin_locked": is_locked,
         "mpin_length": pin_length,
         "reason": lock_reason
     }
@@ -457,16 +457,6 @@ async def unlock_screen_session(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Security PIN must be exactly {expected_pin_length} numeric digits."
             )
-
-        # Check if locked out due to repeated incorrect PIN attempts
-        if target_retailer:
-            failed_attempts = int(target_retailer.mpin_failed_attempts or 0)
-            max_attempts = int(target_retailer.mpin_max_attempts or 5)
-            if bool(target_retailer.mpin_locked) and failed_attempts >= max_attempts:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Transaction PIN is locked due to repeated incorrect attempts. Please reset your PIN via WhatsApp authorization."
-                )
 
         # 3. Resolve PIN Hash from available security models
         sec_obj = None
@@ -577,14 +567,6 @@ async def unlock_screen_session(
 
         # 7. Failed PIN Attempt Branch
         else:
-            if target_retailer and hasattr(target_retailer, "mpin_failed_attempts"):
-                target_retailer.mpin_failed_attempts = (target_retailer.mpin_failed_attempts or 0) + 1
-                max_att = target_retailer.mpin_max_attempts or 5
-                if target_retailer.mpin_failed_attempts >= max_att:
-                    target_retailer.mpin_locked = True
-                    target_retailer.mpin_locked_at = now_utc
-                target_retailer.updated_date = now_utc
-
             if sec_obj and hasattr(sec_obj, "failed_attempt_count"):
                 sec_obj.failed_attempt_count = (sec_obj.failed_attempt_count or 0) + 1
                 sec_obj.updated_date = now_utc

@@ -28,6 +28,8 @@ import CloudUploadIcon from "@mui/icons-material/CloudUpload";
 import FingerprintIcon from "@mui/icons-material/Fingerprint";
 import QrCodeIcon from "@mui/icons-material/QrCode";
 import ReceiptLongIcon from "@mui/icons-material/ReceiptLong";
+import ReceiptIcon from "@mui/icons-material/Receipt";
+import CreditCardIcon from "@mui/icons-material/CreditCard";
 import { useCompanyBranding } from "@/hooks/useCompanyBranding";
 
 const SEARCH_ITEMS = [
@@ -41,6 +43,8 @@ const SEARCH_ITEMS = [
   { label: "Add New Beneficiary", category: "Action", path: "/retailer/beneficiary/new", icon: ContactsIcon },
   { label: "AEPS Cash Out", category: "Navigation", path: "/retailer/aeps", icon: FingerprintIcon },
   { label: "UPI Services", category: "Navigation", path: "/retailer/upi", icon: QrCodeIcon },
+  { label: "BBPS & Utility Bill Payments", category: "Navigation", path: "/retailer/bbps", icon: ReceiptIcon },
+  { label: "Credit Card Bill Pay (BBPS)", category: "Navigation", path: "/retailer/cc-bill-pay", icon: CreditCardIcon },
   { label: "Transactions Ledger", category: "Navigation", path: "/retailer/transactions", icon: ReceiptLongIcon },
   { label: "Customer Directory", category: "Navigation", path: "/retailer/customers", icon: PersonIcon },
   { label: "Beneficiary Directory", category: "Navigation", path: "/retailer/beneficiary", icon: ContactsIcon },

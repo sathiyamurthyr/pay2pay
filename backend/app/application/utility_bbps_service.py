@@ -96,6 +96,8 @@ def _safe_str(val: Any) -> str:
 class UtilityBbpsService:
     """Single reusable utility transaction engine backed by `bbps_transactions`."""
 
+    _ready_companies: set[Tuple[int, int]] = set()
+
     @classmethod
     async def ensure_company_utility_ready(
         cls, db: AsyncSession, company_ref_id: int
@@ -104,6 +106,24 @@ class UtilityBbpsService:
         Ensures unified BBPS categories/services, active EarthlyPath vendor mirror,
         and documented utility billers exist cleanly for the company.
         """
+        bind_key = id(db.get_bind())
+        cache_key = (bind_key, int(company_ref_id))
+        if cache_key in cls._ready_companies:
+            cached_vendor = (
+                await db.execute(
+                    select(BbpsVendorModel).where(
+                        BbpsVendorModel.company_ref_id == company_ref_id,
+                        or_(
+                            BbpsVendorModel.vendor_code == "EARTHLYPATH",
+                            BbpsVendorModel.base_url.ilike("%earthlypath%"),
+                        ),
+                    )
+                    .order_by(BbpsVendorModel.is_active.desc(), BbpsVendorModel.priority.asc())
+                )
+            ).scalars().first()
+            if cached_vendor and cached_vendor.authorised_key and cached_vendor.token_key:
+                return cached_vendor
+
         await BbpsUnifiedService.ensure_tables_and_seed(db)
 
         cat_map: Dict[str, BbpsCategoryModel] = {}
@@ -261,6 +281,7 @@ class UtilityBbpsService:
                 existing_billers.add(b_key)
 
         await db.commit()
+        cls._ready_companies.add(cache_key)
         return vendor
 
     @classmethod

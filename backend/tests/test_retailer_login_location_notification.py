@@ -933,7 +933,25 @@ async def test_workstation_lock_verify_pin_no_403_and_audit_exempt(isolated_db):
     )
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        # 1. Fresh password login clears stale mpin_locked/mpin_failed_attempts
+        # 0. Verify PIN directly while mpin_locked=True and mpin_failed_attempts=5 must NOT return 403
+        direct_res = await ac.post(
+            "/api/v1/auth/verify-pin",
+            headers={"Authorization": f"Bearer {ret_tok}", "Host": "login.near4you.store"},
+            json={"pin": "1234"},
+        )
+        assert direct_res.status_code == 200, direct_res.text
+        assert direct_res.json()["status"] == "UNLOCKED"
+
+        # 1. Repeated wrong PIN attempts on workstation unlock must return 400 (never 403 or trip mpin_locked)
+        for _ in range(6):
+            bad_res = await ac.post(
+                "/api/v1/auth/verify-pin",
+                headers={"Authorization": f"Bearer {ret_tok}", "Host": "login.near4you.store"},
+                json={"pin": "9999"},
+            )
+            assert bad_res.status_code == 400, bad_res.text
+
+        # 2. Fresh password login clears stale mpin_locked/mpin_failed_attempts
         login_res = await ac.post(
             "/api/v1/auth/enterprise/login-password",
             headers={"Host": "login.near4you.store"},

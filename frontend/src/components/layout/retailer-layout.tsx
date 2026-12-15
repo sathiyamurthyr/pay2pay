@@ -746,7 +746,7 @@ export const RetailerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
         { label: "Credit Card Management", path: "/retailer/cards", icon: CreditCardIcon },
         { label: "AEPS", path: "/retailer/aeps", icon: FingerprintIcon, serviceCode: "AEPS" },
         { label: "UPI", path: "/retailer/upi", icon: QrCodeIcon, serviceCode: "UPI" },
-        { label: "BBPS", path: "/retailer/bbps", icon: ReceiptIcon, serviceCode: "BBPS" },
+        { label: "BBPS & Utility", path: "/retailer/bbps", icon: ReceiptIcon, serviceCode: "BBPS" },
         { label: "PayIn (Add Money)", path: "/retailer/payin", icon: AddCardIcon, serviceCode: "PAYIN" },
         { label: "Recharge", path: "/retailer/recharge", icon: PhoneAndroidIcon, serviceCode: "RECHARGE" },
       ],
@@ -795,7 +795,7 @@ export const RetailerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
         if (!grouped.has(cat)) grouped.set(cat, []);
         grouped.get(cat)!.push({
           menu_ref_id: m.menu_ref_id,
-          label: m.menu_label,
+          label: m.menu_href === "/retailer/bbps" && m.menu_label === "BBPS" ? "BBPS & Utility" : m.menu_label,
           path: m.menu_href,
           icon: (m.icon_name && RETAILER_ICON_MAP[m.icon_name]) || DashboardIcon,
           serviceCode: m.service_code || undefined,

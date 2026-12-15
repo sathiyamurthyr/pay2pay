@@ -92,8 +92,8 @@ const DEFAULT_QUICK_ACTIONS: QuickActionConfig[] = [
   },
   {
     id: "bbps",
-    label: "Bill Payment",
-    sublabel: "BBPS bills",
+    label: "BBPS & Utility",
+    sublabel: "Utility & bill pay",
     href: "/retailer/bbps",
     icon: ElectricBoltRoundedIcon,
     color: "#DC2626",
