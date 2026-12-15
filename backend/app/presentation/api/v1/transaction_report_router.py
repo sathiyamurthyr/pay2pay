@@ -568,6 +568,10 @@ async def get_transaction_report(
                 "(UPPER(t.service_name) IN ('RECHARGE', 'MOBILE_PREPAID_RECHARGE', 'MOBILE_POSTPAID_BILL', 'MOBILE_PREPAID', 'MOBILE_POSTPAID') "
                 "OR (UPPER(t.service_name) = 'REFUND' AND (t.txn_id ILIKE '%MR%' OR t.ref_id ILIKE 'MR%' OR t.narration ILIKE '%Mobile%')))"
             )
+        elif svc_up == "BBPS":
+            where_clauses.append(
+                "(UPPER(t.service_name) IN ('BBPS', 'BBPS_CC_BILL_PAY') OR t.txn_id ILIKE 'N4YUTL%' OR t.txn_id ILIKE 'N4YCC%')"
+            )
         elif svc_up == "PAYOUT_REVERSAL":
             where_clauses.append(
                 "((UPPER(t.service_name) = 'PAYOUT' AND UPPER(t.entry_type) IN ('CREDIT', 'CR')) OR UPPER(t.service_name) = 'PAYOUT_REVERSAL')"
@@ -1301,6 +1305,60 @@ async def get_transaction_dynamic_details(
         except Exception:
             pass
 
+    # Fallback Tier 5: Check bbps_transactions (Unified Utility & CC BBPS)
+    if not rows:
+        try:
+            bp_fb = await db.execute(text("""
+                SELECT bt.order_id, bt.category_name, bt.service_name, bt.biller_id, bt.biller_name,
+                       bt.masked_identifier, bt.customer_name, bt.bill_number, bt.bill_amount,
+                       bt.service_charge, bt.gst_amount, bt.total_debit, bt.wallet_balance_before,
+                       bt.wallet_balance_after, bt.bbps_status, bt.status_message, bt.reversal_txn_id,
+                       bt.reversal_status, bt.created_at, bt.updated_at, bt.user_ref_id, bt.company_ref_id,
+                       r.retailer_code,
+                       COALESCE(r.store_name, r.owner_name, bt.user_name, 'Retailer') AS resolved_retailer_name,
+                       COALESCE(comp.display_name, comp.company_name, comp.legal_name, '') AS resolved_company_name,
+                       COALESCE(comp.legal_name, comp.company_name, '') AS resolved_legal_name,
+                       COALESCE(comp.company_code, '') AS resolved_company_code,
+                       COALESCE(cb.logo_url, '/branding/logo.png') AS resolved_logo_url
+                FROM public.bbps_transactions bt
+                LEFT JOIN public.retailer r ON r.retailer_ref_id = bt.user_ref_id
+                LEFT JOIN public.company comp ON comp.company_ref_id = bt.company_ref_id
+                LEFT JOIN public.company_branding cb ON cb.company_id = comp.public_id AND cb.is_active = TRUE
+                WHERE bt.order_id = :base_txn_id
+                   OR bt.bbps_operator_id = :txn_id
+                   OR bt.bbps_txn_id = :txn_id
+                   OR bt.reversal_txn_id = :txn_id
+                ORDER BY bt.bbps_transactions_ref_id DESC
+                LIMIT 1;
+            """), {"base_txn_id": base_lookup_id, "txn_id": clean_input_id})
+            bp_row = bp_fb.fetchone()
+            if bp_row:
+                bm = dict(bp_row._mapping)
+                rows = [{
+                    "txn_id": bm.get("order_id"),
+                    "ref_id": bm.get("reversal_txn_id") or bm.get("biller_id") or bm.get("order_id"),
+                    "service_name": "BBPS",
+                    "wallet_type": "MAIN",
+                    "entry_type": "CREDIT" if (bm.get("reversal_status") == "REVERSED" and clean_input_id.upper().startswith("REV-")) else "DEBIT",
+                    "amount": Decimal(str(bm.get("total_debit") or bm.get("bill_amount") or 0)),
+                    "balance_before": Decimal(str(bm.get("wallet_balance_before") or 0)),
+                    "balance_after": Decimal(str(bm.get("wallet_balance_after") or 0)),
+                    "status": bm.get("bbps_status") or "SUCCESS",
+                    "narration": f"BBPS {bm.get('category_name')} - {bm.get('biller_name')} ({bm.get('masked_identifier')})",
+                    "created_at": bm.get("created_at"),
+                    "updated_at": bm.get("updated_at"),
+                    "retailer_ref_id": bm.get("user_ref_id"),
+                    "company_ref_id": bm.get("company_ref_id"),
+                    "retailer_code": bm.get("retailer_code"),
+                    "resolved_retailer_name": bm.get("resolved_retailer_name"),
+                    "resolved_company_name": bm.get("resolved_company_name"),
+                    "resolved_legal_name": bm.get("resolved_legal_name"),
+                    "resolved_company_code": bm.get("resolved_company_code"),
+                    "resolved_logo_url": bm.get("resolved_logo_url"),
+                }]
+        except Exception:
+            pass
+
     if not rows:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -1880,6 +1938,62 @@ async def get_transaction_dynamic_details(
                     reversal_ref_found = reversal_ref_found or mr.get("reversal_txn_id")
         except Exception as e:
             logger.warning(f"Error loading mobile recharge details for {txn_id}: {e}")
+
+    # Service Table: BBPS UTILITY & CC
+    elif "BBPS" in service_code or base_lookup_id.upper().startswith(("N4YUTL", "N4YCC")):
+        try:
+            bp_res = await db.execute(text("""
+                SELECT bt.order_id, bt.category_name, bt.service_name, bt.biller_id, bt.biller_name,
+                       bt.masked_identifier, bt.masked_mobile, bt.customer_name, bt.fetch_ref_id,
+                       bt.bill_number, bt.bill_date, bt.due_date, bt.bill_amount, bt.service_charge,
+                       bt.gst_amount, bt.total_debit, bt.bbps_operator_id, bt.bbps_txn_id,
+                       bt.bbps_status, bt.status_message, bt.reversal_txn_id, bt.reversal_status
+                FROM public.bbps_transactions bt
+                WHERE bt.order_id = :base_txn_id
+                   OR bt.bbps_operator_id = :txn_id
+                   OR bt.bbps_txn_id = :txn_id
+                   OR bt.reversal_txn_id = :txn_id
+                ORDER BY bt.bbps_transactions_ref_id DESC
+                LIMIT 1;
+            """), {"base_txn_id": base_lookup_id, "txn_id": clean_input_id})
+            bp_det = bp_res.fetchone()
+            if bp_det:
+                bm = dict(bp_det._mapping)
+                vendor_name_val = "EarthlyPath BBPS"
+                vendor_api_status_val = (bm.get("bbps_status") or primary.get("status") or "SUCCESS").upper()
+                vendor_api_response_val = bm.get("status_message")
+                service_details = {
+                    "service_category": bm.get("category_name"),
+                    "service_name": bm.get("service_name"),
+                    "biller_name": bm.get("biller_name"),
+                    "biller_id": bm.get("biller_id"),
+                    "consumer_reference": bm.get("masked_identifier"),
+                    "bill_number": bm.get("bill_number"),
+                    "bill_date": bm.get("bill_date"),
+                    "due_date": bm.get("due_date"),
+                    "bill_validation_id": bm.get("fetch_ref_id"),
+                    "bill_amount": round_curr(bm.get("bill_amount")),
+                    "convenience_fee": round_curr(bm.get("service_charge")),
+                    "gst_amount": round_curr(bm.get("gst_amount")),
+                    "operator_ref": bm.get("bbps_operator_id"),
+                    "vendor_txn_id": bm.get("bbps_txn_id"),
+                    "reversal_txn_id": bm.get("reversal_txn_id"),
+                    "reversal_status": bm.get("reversal_status"),
+                }
+                if bm.get("customer_name"):
+                    customer_info["customer"] = bm.get("customer_name")
+                if bm.get("masked_mobile") and bm.get("masked_mobile") != "N/A":
+                    customer_info["customer_mobile"] = bm.get("masked_mobile")
+                if bm.get("bbps_operator_id"):
+                    processing_info["utr"] = bm.get("bbps_operator_id")
+                if bm.get("bbps_txn_id"):
+                    processing_info["rrn"] = bm.get("bbps_txn_id")
+                processing_info["gateway"] = "EarthlyPath BBPS"
+                if bm.get("reversal_txn_id"):
+                    has_reversal_entry = True
+                    reversal_ref_found = reversal_ref_found or bm.get("reversal_txn_id")
+        except Exception as e:
+            logger.warning(f"Error loading BBPS details for {txn_id}: {e}")
 
     # Clean empty values from service_details
     service_details = {k: v for k, v in service_details.items() if v is not None and str(v).strip() != ""}

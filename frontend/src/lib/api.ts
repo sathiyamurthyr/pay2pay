@@ -31,7 +31,10 @@ apiClient.interceptors.request.use(
 
       let portTokenKey: string | null = null;
       let portUserKey: string | null = null;
-      if (port === "4001" || isRetailerHost || path.startsWith("/retailer")) {
+      if (path.startsWith("/audit") || (config.url || "").includes("/audit-portal")) {
+        portTokenKey = "p2p_audit_token";
+        portUserKey = "p2p_audit_user";
+      } else if (port === "4001" || isRetailerHost || path.startsWith("/retailer")) {
         portTokenKey = "p2p_retailer_token";
         portUserKey = "p2p_retailer_user";
       } else if (port === "4002" || isAdminHost || path.startsWith("/admin")) {
@@ -73,7 +76,17 @@ apiClient.interceptors.request.use(
 
       // 2. Comprehensive role-safe fallback across all known token keys
       if (!token) {
-        const candidateKeys = (isAdminHost || path.startsWith("/admin") || isSuperAdminHost || path.startsWith("/super-admin"))
+        const candidateKeys = (path.startsWith("/audit") || (config.url || "").includes("/audit-portal"))
+          ? [
+              "p2p_audit_token",
+              "p2p_admin_token",
+              "p2p_super_admin_token",
+              "p2p_access_token",
+              "pay2pay_access_token",
+              "access_token",
+              "token",
+            ]
+          : (isAdminHost || path.startsWith("/admin") || isSuperAdminHost || path.startsWith("/super-admin"))
           ? [
               "p2p_admin_token",
               "p2p_super_admin_token",
