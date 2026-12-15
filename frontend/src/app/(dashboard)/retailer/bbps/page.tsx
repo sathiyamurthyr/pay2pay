@@ -14,6 +14,7 @@ import {
   type UtilityMpinConfig,
   type UtilityTransactionRecord,
 } from "@/services/utility-bbps-api";
+import { UtilityBillerLogo } from "@/components/retailer/UtilityBillerLogo";
 import {
   AlertCircle,
   Car,
@@ -105,6 +106,7 @@ export default function UtilityBillPaymentsPage() {
   // Step 1 & 2: Category + Searchable Biller
   const [selectedCategory, setSelectedCategory] = useState<string>("");
   const [billerSearch, setBillerSearch] = useState<string>("");
+  const [billerDropdownOpen, setBillerDropdownOpen] = useState<boolean>(false);
   const [selectedBillerId, setSelectedBillerId] = useState<string>("");
 
   // Step 3 & 4: Dynamic Input Form
@@ -196,12 +198,14 @@ export default function UtilityBillPaymentsPage() {
   const handleSelectCategory = (catCode: string) => {
     setSelectedCategory(catCode);
     setBillerSearch("");
+    setBillerDropdownOpen(false);
     setSelectedBillerId("");
     resetWorkflowState();
   };
 
   const handleSelectBiller = (bId: string) => {
     setSelectedBillerId(bId);
+    setBillerDropdownOpen(false);
     resetWorkflowState();
     const target = billers.find((b) => b.category_code === selectedCategory && b.biller_id === bId);
     if (target?.input_schema?.fields) {
@@ -613,7 +617,7 @@ export default function UtilityBillPaymentsPage() {
                   )}
                 </div>
 
-                {/* Search & Biller Select */}
+                {/* Search & Biller Select with Official Brand Logos */}
                 <div className="space-y-2.5">
                   <label className="ent-label !text-[#1E1B1C]" htmlFor="biller-search-input">
                     Search & Select Biller / Provider ({categoryBillers.length})
@@ -625,15 +629,35 @@ export default function UtilityBillPaymentsPage() {
                       type="text"
                       placeholder={`Search ${activeCategoryObj?.category_name || "utility"} provider...`}
                       value={billerSearch}
-                      onChange={(e) => setBillerSearch(e.target.value)}
-                      className={`${INPUT_CLS} text-xs !pl-8`}
+                      onFocus={() => setBillerDropdownOpen(true)}
+                      onChange={(e) => {
+                        setBillerSearch(e.target.value);
+                        setBillerDropdownOpen(true);
+                      }}
+                      className={`${INPUT_CLS} text-xs !pl-8 !pr-8`}
                     />
+                    {billerSearch && (
+                      <button
+                        type="button"
+                        aria-label="Clear biller search"
+                        onClick={() => {
+                          setBillerSearch("");
+                          setBillerDropdownOpen(true);
+                        }}
+                        className="absolute right-2.5 top-2.5 text-[#5C5559] hover:text-[#1E1B1C]"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
+
+                  {/* Synchronized Native Select (Accessible / E2E Selectable) */}
                   <select
                     aria-label="Select Utility Biller"
+                    tabIndex={-1}
                     value={selectedBillerId}
                     onChange={(e) => handleSelectBiller(e.target.value)}
-                    className={`${INPUT_CLS} text-sm`}
+                    className="sr-only"
                   >
                     <option value="">-- Choose Biller / Operator --</option>
                     {categoryBillers.map((b) => (
@@ -642,23 +666,141 @@ export default function UtilityBillPaymentsPage() {
                       </option>
                     ))}
                   </select>
+
+                  {/* Rich Visual Logo Biller Dropdown & Search Results */}
+                  <div className="relative">
+                    <button
+                      type="button"
+                      aria-expanded={billerDropdownOpen}
+                      aria-haspopup="listbox"
+                      onClick={() => setBillerDropdownOpen((prev) => !prev)}
+                      className={`w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl border bg-white text-left transition-colors ${
+                        billerDropdownOpen
+                          ? "border-[#A20A3A] ring-2 ring-[#A20A3A]/15"
+                          : "border-[#E6E1E4] hover:border-[#A20A3A]/50"
+                      }`}
+                    >
+                      {activeBiller ? (
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <UtilityBillerLogo
+                            billerId={activeBiller.biller_id}
+                            billerName={activeBiller.biller_name}
+                            size="sm"
+                          />
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold text-[#1E1B1C] truncate">
+                              {activeBiller.biller_name}
+                            </p>
+                            <p className="text-[10px] font-mono text-[#5C5559]">
+                              Code: {activeBiller.biller_id}
+                            </p>
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-sm text-[#5C5559]">-- Choose Biller / Operator --</span>
+                      )}
+                      <span className="text-[11px] font-semibold text-[#A20A3A] shrink-0">
+                        {billerDropdownOpen ? "Hide" : "Browse"}
+                      </span>
+                    </button>
+
+                    {billerDropdownOpen && (
+                      <div
+                        role="listbox"
+                        aria-label="Utility biller search results and dropdown"
+                        className="mt-1.5 rounded-xl border border-[#E6E1E4] bg-white shadow-lg overflow-hidden"
+                      >
+                        <div className="flex items-center justify-between px-3 py-2 bg-[#FAF8F9] border-b border-[#E6E1E4]">
+                          <span className="text-[11px] font-bold uppercase tracking-wider text-[#5C5559]">
+                            {billerSearch.trim()
+                              ? `Search Results (${categoryBillers.length})`
+                              : `Available Providers (${categoryBillers.length})`}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setBillerDropdownOpen(false)}
+                            className="text-[11px] font-semibold text-[#A20A3A] hover:underline"
+                          >
+                            Close
+                          </button>
+                        </div>
+                        {categoryBillers.length === 0 ? (
+                          <p className="px-3 py-4 text-xs text-center text-[#5C5559]">
+                            No billers match &ldquo;{billerSearch}&rdquo; in {activeCategoryObj?.category_name || "this category"}.
+                          </p>
+                        ) : (
+                          <div className="max-h-64 overflow-y-auto divide-y divide-[#E6E1E4]">
+                            {categoryBillers.map((b) => {
+                              const isSelected = b.biller_id === selectedBillerId;
+                              return (
+                                <button
+                                  key={b.biller_id}
+                                  type="button"
+                                  role="option"
+                                  aria-selected={isSelected}
+                                  onClick={() => handleSelectBiller(b.biller_id)}
+                                  className={`w-full flex items-center justify-between gap-2.5 px-3 py-2 text-left transition-colors ${
+                                    isSelected
+                                      ? "bg-[#FAF8F9] border-l-4 border-l-[#A20A3A]"
+                                      : "bg-white hover:bg-[#FAF8F9]"
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    <UtilityBillerLogo
+                                      billerId={b.biller_id}
+                                      billerName={b.biller_name}
+                                      size="sm"
+                                    />
+                                    <div className="min-w-0">
+                                      <p className="text-xs font-semibold text-[#1E1B1C] truncate">
+                                        {b.biller_name}
+                                      </p>
+                                      <p className="text-[10px] font-mono text-[#5C5559]">
+                                        Code: {b.biller_id}
+                                      </p>
+                                    </div>
+                                  </div>
+                                  {isSelected && (
+                                    <CheckCircle2 className="w-4 h-4 text-[#A20A3A] shrink-0" />
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
 
                 {/* Dynamic Input Form rendered strictly from API metadata */}
                 {activeBiller && (
                   <form onSubmit={handleFetchOrPrepare} className="space-y-3.5 pt-3 border-t border-[#E6E1E4]">
-                    <div className="flex items-center justify-between text-xs bg-[#FAF8F9] px-3 py-2 rounded-lg border border-[#E6E1E4]">
-                      <span className="text-[#5C5559]">
-                        Workflow:{" "}
-                        <strong className="text-[#1E1B1C]">
-                          {isDirectMode ? "Direct Payment / Recharge" : "Bill Fetch & Confirmation"}
-                        </strong>
-                      </span>
+                    {/* Selected Biller Card with Official Logo */}
+                    <div className="flex items-center justify-between gap-3 bg-[#FAF8F9] px-3.5 py-2.5 rounded-xl border border-[#E6E1E4]">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <UtilityBillerLogo
+                          billerId={activeBiller.biller_id}
+                          billerName={activeBiller.biller_name}
+                          size="lg"
+                        />
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-[#1E1B1C] truncate">
+                            {activeBiller.biller_name}
+                          </p>
+                          <p className="text-[11px] text-[#5C5559] mt-0.5">
+                            Workflow:{" "}
+                            <strong className="text-[#1E1B1C]">
+                              {isDirectMode ? "Direct Payment / Recharge" : "Bill Fetch & Confirmation"}
+                            </strong>
+                          </p>
+                        </div>
+                      </div>
                       {activeBiller.input_schema.supports_plan_fetch && (
                         <button
                           type="button"
                           onClick={handleOpenDthPlans}
-                          className="text-[#A20A3A] font-bold hover:underline"
+                          className="text-xs text-[#A20A3A] font-bold hover:underline shrink-0"
                         >
                           Browse DTH Plans
                         </button>
@@ -814,11 +956,18 @@ export default function UtilityBillPaymentsPage() {
                 {!fetchingBill && fetchedBill && !txnResult && (
                   <div className="bg-white rounded-2xl border border-[#A20A3A]/30 shadow-2xs overflow-hidden">
                     <div className="bg-[#FAF8F9] px-5 py-3.5 border-b border-[#E6E1E4] flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <span className="text-[11px] font-bold uppercase tracking-wider text-[#A20A3A]">
-                          {fetchedBill.bill_fetched_from_provider ? "Live Bill Summary" : "Direct Payment Summary"}
-                        </span>
-                        <h3 className="text-base font-bold text-[#1E1B1C]">{fetchedBill.biller_name}</h3>
+                      <div className="flex items-center gap-3 min-w-0">
+                        <UtilityBillerLogo
+                          billerId={fetchedBill.biller_id}
+                          billerName={fetchedBill.biller_name}
+                          size="lg"
+                        />
+                        <div className="min-w-0">
+                          <span className="text-[11px] font-bold uppercase tracking-wider text-[#A20A3A]">
+                            {fetchedBill.bill_fetched_from_provider ? "Live Bill Summary" : "Direct Payment Summary"}
+                          </span>
+                          <h3 className="text-base font-bold text-[#1E1B1C] truncate">{fetchedBill.biller_name}</h3>
+                        </div>
                       </div>
                       {billStatusMeta && (
                         <div className="flex items-center gap-1.5 flex-wrap">
@@ -1003,7 +1152,17 @@ export default function UtilityBillPaymentsPage() {
                     )}
 
                     <div className="grid grid-cols-2 gap-2.5 text-xs bg-[#FAF8F9] p-3.5 rounded-xl border border-[#E6E1E4]">
-                      <div><span className="text-[#5C5559] block">Biller</span> <strong className="text-[#1E1B1C]">{txnResult.biller_name}</strong></div>
+                      <div className="col-span-2 flex items-center gap-2.5 pb-2 border-b border-[#E6E1E4]">
+                        <UtilityBillerLogo
+                          billerId={txnResult.biller_id}
+                          billerName={txnResult.biller_name}
+                          size="sm"
+                        />
+                        <div className="min-w-0">
+                          <span className="text-[#5C5559] block">Biller</span>
+                          <strong className="text-[#1E1B1C] truncate block">{txnResult.biller_name}</strong>
+                        </div>
+                      </div>
                       <div><span className="text-[#5C5559] block">Consumer Ref</span> <strong className="font-mono text-[#1E1B1C]">{txnResult.masked_identifier}</strong></div>
                       <div><span className="text-[#5C5559] block">Operator Ref</span> <strong className="font-mono text-[#1E1B1C]">{txnResult.bbps_operator_id || "-"}</strong></div>
                       <div><span className="text-[#5C5559] block">Wallet Debit</span> <strong className="text-[#1E1B1C]">{txnResult.wallet_debit_status}</strong></div>
@@ -1065,9 +1224,16 @@ export default function UtilityBillPaymentsPage() {
                   <div className="w-9 h-9 rounded-xl bg-[#A20A3A]/10 text-[#A20A3A] flex items-center justify-center shrink-0">
                     <ShieldCheck className="w-5 h-5" />
                   </div>
-                  <div>
-                    <h3 className="text-base font-bold text-[#1E1B1C]">Confirm Utility Payment</h3>
-                    <p className="text-xs text-[#5C5559]">{fetchedBill.category_name} • {fetchedBill.biller_name}</p>
+                  <div className="flex items-center gap-3 min-w-0">
+                    <UtilityBillerLogo
+                      billerId={fetchedBill.biller_id}
+                      billerName={fetchedBill.biller_name}
+                      size="lg"
+                    />
+                    <div className="min-w-0">
+                      <h3 className="text-base font-bold text-[#1E1B1C]">Confirm Utility Payment</h3>
+                      <p className="text-xs text-[#5C5559] truncate">{fetchedBill.category_name} • {fetchedBill.biller_name}</p>
+                    </div>
                   </div>
                 </div>
                 <button
@@ -1254,10 +1420,17 @@ export default function UtilityBillPaymentsPage() {
         {receiptTxn && (
           <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
             <div className="bg-white rounded-2xl border border-[#E6E1E4] max-w-md w-full shadow-2xl p-6 space-y-4 print:shadow-none">
-              <div className="flex items-start justify-between border-b border-[#E6E1E4] pb-3">
-                <div>
-                  <p className="text-xs font-bold uppercase text-[#A20A3A]">{branding.display_name || "Utility"} Payment Receipt</p>
-                  <h3 className="text-base font-bold text-[#1E1B1C]">{receiptTxn.biller_name}</h3>
+              <div className="flex items-start justify-between gap-3 border-b border-[#E6E1E4] pb-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <UtilityBillerLogo
+                    billerId={receiptTxn.biller_id}
+                    billerName={receiptTxn.biller_name}
+                    size="lg"
+                  />
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold uppercase text-[#A20A3A]">{branding.display_name || "Utility"} Payment Receipt</p>
+                    <h3 className="text-base font-bold text-[#1E1B1C] truncate">{receiptTxn.biller_name}</h3>
+                  </div>
                 </div>
                 <button type="button" onClick={() => setReceiptTxn(null)} className="p-1 rounded text-[#5C5559] hover:bg-[#FAF8F9] print:hidden">
                   <X className="w-4 h-4" />

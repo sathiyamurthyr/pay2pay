@@ -10,6 +10,7 @@ import {
   type UtilityReportSummary,
   type UtilityTransactionRecord,
 } from "@/services/utility-bbps-api";
+import { UtilityBillerLogo } from "@/components/retailer/UtilityBillerLogo";
 import {
   CheckCircle2,
   Clock,
@@ -375,7 +376,18 @@ export function UtilityReportView({
                       <td className="px-3 py-2 text-slate-700">{r.company_name || `Company #${r.company_ref_id}`}</td>
                       <td className="px-3 py-2 text-slate-700">{r.retailer_name || r.retailer_code || `User #${r.user_ref_id}`}</td>
                       <td className="px-3 py-2 font-medium text-slate-800">{r.category_name}</td>
-                      <td className="px-3 py-2 max-w-[180px] truncate" title={r.biller_name}>{r.biller_name}</td>
+                      <td className="px-3 py-2 max-w-[220px]">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <UtilityBillerLogo
+                            billerId={r.biller_id}
+                            billerName={r.biller_name}
+                            size="xs"
+                          />
+                          <span className="truncate font-medium text-[#1E1B1C]" title={r.biller_name}>
+                            {r.biller_name}
+                          </span>
+                        </div>
+                      </td>
                       <td className="px-3 py-2 font-mono text-slate-700">{r.masked_identifier}</td>
                       <td className="px-3 py-2 font-mono text-slate-600">{r.bill_number || "-"}</td>
                       <td className="px-3 py-2 text-right tabular-nums">{inr(r.bill_amount)}</td>
@@ -457,8 +469,18 @@ export function UtilityReportView({
             )}
 
             <div className="grid grid-cols-2 gap-3 text-xs bg-slate-50 p-4 rounded-xl border border-slate-200">
+              <div className="col-span-2 flex items-center gap-2.5 pb-2 border-b border-[#E6E1E4]">
+                <UtilityBillerLogo
+                  billerId={detailTxn.biller_id}
+                  billerName={detailTxn.biller_name}
+                  size="sm"
+                />
+                <div className="min-w-0">
+                  <span className="text-slate-500 block">Biller</span>
+                  <strong className="text-slate-900 truncate block">{detailTxn.biller_name}</strong>
+                </div>
+              </div>
               <div><span className="text-slate-500">Category:</span> <strong className="text-slate-900">{detailTxn.category_name}</strong></div>
-              <div><span className="text-slate-500">Biller:</span> <strong className="text-slate-900">{detailTxn.biller_name}</strong></div>
               <div><span className="text-slate-500">Customer Ref:</span> <strong className="font-mono">{detailTxn.masked_identifier}</strong></div>
               <div><span className="text-slate-500">Customer Name:</span> <strong>{detailTxn.customer_name || "-"}</strong></div>
               <div><span className="text-slate-500">Bill Number:</span> <strong className="font-mono">{detailTxn.bill_number || "-"}</strong></div>
