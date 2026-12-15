@@ -573,3 +573,151 @@ async def update_bank_verification_config(
         "message": f"Bank verification updated to {cfg['verification_method']} (₹{cfg['verification_charge']:.2f}) for company #{target_comp_ref}.",
         "data": cfg,
     }
+
+
+class ServiceTestModeUpdateReq(BaseModel):
+    mode: str = Field(..., pattern=r"^(TEST|LIVE|MOCK|SANDBOX)$", description="Target mode: TEST or LIVE")
+    confirm_live_switch: bool = Field(
+        False, description="Mandatory explicit confirmation when switching from TEST to LIVE"
+    )
+    company_ref_id: Optional[int] = Field(None, description="Allowed only for SUPER_ADMIN / PLATFORM_ADMIN")
+    reason: Optional[str] = Field(None, max_length=255)
+
+
+@router.get("/services/test-mode/status")
+async def get_retailer_services_test_mode_status(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    token_payload: dict = Depends(get_optional_token_payload),
+    current_user: Optional[Any] = Depends(get_optional_current_user),
+):
+    """
+    Read-only server-controlled Test Mode badges and isolated test wallet balance.
+    Never exposes vendor credentials, keys, or secrets.
+    """
+    from app.application.service_test_mode import (
+        ServiceTestModeGuard,
+        ServiceTestWalletEngine,
+        is_authorized_test_controller,
+    )
+
+    comp_ref = getattr(current_user, "company_ref_id", None) if current_user else None
+    if comp_ref is None and token_payload and token_payload.get("company_ref_id"):
+        try:
+            comp_ref = int(token_payload["company_ref_id"])
+        except (ValueError, TypeError):
+            comp_ref = None
+    if comp_ref is None:
+        comp_ref = resolve_request_company_ref(request) or 1
+
+    services = await ServiceTestModeGuard.list_all_services(db, int(comp_ref))
+    can_select_scenario = is_authorized_test_controller(token_payload, current_user)
+
+    test_wallet_balance = None
+    if token_payload and token_payload.get("sub"):
+        try:
+            uid = uuid.UUID(str(token_payload["sub"]))
+            u_ref = int(
+                token_payload.get("retailer_ref_id")
+                or token_payload.get("user_ref_id")
+                or getattr(current_user, "retailer_ref_id", None)
+                or getattr(current_user, "id", None)
+                or 0
+            )
+            ut_ref = int(token_payload.get("user_type_ref_id") or 2)
+            if u_ref > 0:
+                bal_d = await ServiceTestWalletEngine.get_balance(
+                    db,
+                    cmp_ref_id=int(comp_ref),
+                    user_type_ref_id=ut_ref,
+                    user_ref_id=u_ref,
+                    retailer_uuid=uid,
+                )
+                await db.commit()
+                test_wallet_balance = float(bal_d)
+        except Exception:
+            await db.rollback()
+
+    sanitized = [
+        {
+            "service_code": s["service_code"],
+            "service_name": s["service_name"],
+            "current_mode": s["current_mode"],
+            "test_mode_enabled": s["test_mode_enabled"],
+            "environment": s["environment"],
+            "scenarios": s["scenarios"] if can_select_scenario else [],
+        }
+        for s in services
+    ]
+    return {
+        "success": True,
+        "company_ref_id": int(comp_ref),
+        "can_select_scenario": can_select_scenario,
+        "test_wallet_balance": test_wallet_balance,
+        "services": sanitized,
+    }
+
+
+@router.get("/admin/services/test-mode")
+async def list_admin_service_test_modes(
+    request: Request,
+    company_ref_id: Optional[int] = Query(None),
+    db: AsyncSession = Depends(get_db),
+    token_payload: dict = Depends(get_optional_token_payload),
+    current_user: Optional[Any] = Depends(get_optional_current_user),
+):
+    """Authorized Admin view of independent per-service Test Mode configuration & audit trail."""
+    from app.application.service_test_mode import ServiceTestModeGuard
+
+    target_comp_ref, _, _ = _resolve_authorized_admin_company(
+        request, current_user, token_payload, company_ref_id
+    )
+    items = await ServiceTestModeGuard.list_all_services(db, target_comp_ref)
+    return {
+        "success": True,
+        "company_ref_id": target_comp_ref,
+        "services": items,
+    }
+
+
+@router.patch("/admin/services/test-mode/{service_code}")
+async def update_admin_service_test_mode(
+    service_code: str,
+    req: ServiceTestModeUpdateReq,
+    request: Request,
+    company_ref_id: Optional[int] = Query(None),
+    db: AsyncSession = Depends(get_db),
+    token_payload: dict = Depends(get_optional_token_payload),
+    current_user: Optional[Any] = Depends(get_optional_current_user),
+):
+    """
+    Independently switch a single service between TEST and LIVE mode for a company.
+    Enforces Admin role, explicit confirmation for TEST -> LIVE, environment guardrails,
+    and writes audit log records.
+    """
+    from app.application.service_test_mode import ServiceTestModeGuard
+
+    requested_comp = company_ref_id if company_ref_id is not None else req.company_ref_id
+    target_comp_ref, _, actor_email = _resolve_authorized_admin_company(
+        request, current_user, token_payload, requested_comp
+    )
+    try:
+        updated = await ServiceTestModeGuard.set_service_mode(
+            db,
+            company_ref_id=target_comp_ref,
+            service_code=service_code,
+            target_mode=req.mode,
+            actor_email=actor_email or "ADMIN",
+            confirm_live_switch=req.confirm_live_switch,
+            reason=req.reason,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+    return {
+        "success": True,
+        "message": f"{updated['service_name']} updated to {updated['current_mode']} mode for company #{target_comp_ref}.",
+        "service": updated,
+    }

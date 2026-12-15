@@ -17,7 +17,7 @@ import uuid
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,6 +26,7 @@ from app.application.dependencies import (
     get_optional_current_user,
 )
 from app.application.menu_favorite_service import MenuFavoriteService
+from app.application.mobile_recharge_receipt_service import MobileRechargeReceiptService
 from app.application.mobile_recharge_service import MobileRechargeService
 from app.core.database import get_db
 
@@ -58,6 +59,28 @@ async def resolve_recharge_identity(
         role_upper in ("SUPER_ADMIN", "SUPERADMIN", "PLATFORM_ADMIN", "ROOT_ADMIN")
         or any(r in ("SUPER_ADMIN", "SUPERADMIN", "PLATFORM_ADMIN", "ROOT_ADMIN") for r in roles_upper)
     )
+    authorized_test_roles = {
+        "ADMIN",
+        "SUPER_ADMIN",
+        "SUPERADMIN",
+        "PLATFORM_ADMIN",
+        "ROOT_ADMIN",
+        "OPERATIONS_ADMIN",
+        "DEVELOPER",
+        "TESTER",
+        "QA",
+        "SANDBOX_TESTER",
+    }
+    allow_mock_scenario_control = bool(
+        identity.is_admin
+        or role_upper in authorized_test_roles
+        or any(r in authorized_test_roles for r in roles_upper)
+    )
+
+    raw_ret_name = str(getattr(identity, "retailer_name", None) or "").strip()
+    ret_code_str = str(identity.retailer_code or "").strip()
+    if not raw_ret_name or (ret_code_str and raw_ret_name.upper() == ret_code_str.upper()):
+        raw_ret_name = ""
 
     return {
         "cmp_ref_id": cmp_ref_id,
@@ -65,10 +88,11 @@ async def resolve_recharge_identity(
         "user_ref_id": user_ref_id,
         "retailer_uuid": sub_uuid,
         "retailer_code": identity.retailer_code,
-        "retailer_name": getattr(identity, "retailer_name", None) or identity.actor_email or identity.retailer_code,
+        "retailer_name": raw_ret_name or None,
         "actor_email": identity.actor_email or identity.retailer_code or "user",
         "is_admin": bool(identity.is_admin),
         "is_super_admin": is_super_admin,
+        "allow_mock_scenario_control": allow_mock_scenario_control,
     }
 
 
@@ -103,6 +127,12 @@ def _handle_service_error(exc: Exception) -> HTTPException:
 # ------------------------------------------------------------------
 
 
+class RechargeQuoteIn(BaseModel):
+    service_mode: str = Field(..., pattern=r"^(PREPAID|POSTPAID)$")
+    operator_code: str = Field(..., min_length=2, max_length=50)
+    amount: float = Field(..., gt=0)
+
+
 class PrepaidPlanFetchIn(BaseModel):
     operator_code: str = Field(..., min_length=2, max_length=50)
     circle_id: str = Field(..., min_length=1, max_length=20)
@@ -117,6 +147,7 @@ class PrepaidRechargeIn(BaseModel):
     amount: Optional[float] = Field(None, gt=0)
     idempotency_key: Optional[str] = Field(None, max_length=120)
     mpin: Optional[str] = Field(None, min_length=4, max_length=6)
+    mock_scenario: Optional[str] = Field(None, max_length=50)
 
 
 class PostpaidFetchIn(BaseModel):
@@ -129,6 +160,7 @@ class PostpaidPayIn(BaseModel):
     confirmed_amount: Optional[float] = Field(None, gt=0)
     idempotency_key: Optional[str] = Field(None, max_length=120)
     mpin: Optional[str] = Field(None, min_length=4, max_length=6)
+    mock_scenario: Optional[str] = Field(None, max_length=50)
 
 
 class AdminVendorConfigIn(BaseModel):
@@ -198,6 +230,7 @@ async def get_mobile_recharge_catalog(
         retailer_uuid=caller["retailer_uuid"],
         service_mode=service_mode,
         include_inactive=False,
+        allow_mock_scenario_control=caller["allow_mock_scenario_control"],
     )
     return {"code": 200, "success": True, **data}
 
@@ -220,6 +253,27 @@ async def fetch_prepaid_plans(
             force_refresh=body.force_refresh,
         )
         return {"code": 200, "success": True, **data}
+    except Exception as exc:
+        raise _handle_service_error(exc)
+
+
+@router.post("/quote")
+async def preview_recharge_quote(
+    body: RechargeQuoteIn,
+    caller: Dict[str, Any] = Depends(resolve_recharge_identity),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        quote = await MobileRechargeService.preview_recharge_quote(
+            db,
+            cmp_ref_id=caller["cmp_ref_id"],
+            user_type_ref_id=caller["user_type_ref_id"],
+            user_ref_id=caller["user_ref_id"],
+            service_mode=body.service_mode,
+            operator_code=body.operator_code,
+            amount=body.amount,
+        )
+        return {"code": 200, "success": True, "quote": quote}
     except Exception as exc:
         raise _handle_service_error(exc)
 
@@ -248,6 +302,8 @@ async def submit_prepaid_recharge(
             amount=body.amount,
             idempotency_key=body.idempotency_key,
             mpin=body.mpin,
+            mock_scenario=body.mock_scenario,
+            allow_mock_scenario_control=caller["allow_mock_scenario_control"],
             ip_address=request.client.host if request.client else None,
             user_agent=request.headers.get("user-agent"),
         )
@@ -301,6 +357,8 @@ async def pay_postpaid_bill(
             confirmed_amount=body.confirmed_amount,
             idempotency_key=body.idempotency_key,
             mpin=body.mpin,
+            mock_scenario=body.mock_scenario,
+            allow_mock_scenario_control=caller["allow_mock_scenario_control"],
             ip_address=request.client.host if request.client else None,
             user_agent=request.headers.get("user-agent"),
         )
@@ -314,6 +372,7 @@ async def pay_postpaid_bill(
 @router.post("/status/{order_id}")
 async def sync_recharge_status(
     order_id: str,
+    mock_scenario: Optional[str] = Query(None),
     caller: Dict[str, Any] = Depends(resolve_recharge_identity),
     db: AsyncSession = Depends(get_db),
 ):
@@ -326,6 +385,8 @@ async def sync_recharge_status(
             user_ref_id=caller["user_ref_id"],
             is_admin=caller["is_admin"],
             actor_email=caller["actor_email"],
+            mock_scenario=mock_scenario,
+            allow_mock_scenario_control=caller["allow_mock_scenario_control"],
         )
         return {"code": 200, "success": True, "transaction": txn}
     except Exception as exc:
@@ -336,27 +397,33 @@ async def sync_recharge_status(
 async def list_retailer_recharge_transactions(
     service_mode: Optional[str] = Query(None),
     status_filter: Optional[str] = Query(None, alias="status"),
+    execution_mode: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
     date_from: Optional[str] = Query(None),
     date_to: Optional[str] = Query(None),
-    limit: int = Query(50, ge=1, le=200),
+    cursor: Optional[str] = Query(None),
+    limit: int = Query(5, ge=1, le=50),
     caller: Dict[str, Any] = Depends(resolve_recharge_identity),
     db: AsyncSession = Depends(get_db),
 ):
-    items = await MobileRechargeService.list_transactions(
-        db,
-        cmp_ref_id=caller["cmp_ref_id"],
-        user_type_ref_id=caller["user_type_ref_id"],
-        user_ref_id=caller["user_ref_id"],
-        is_admin=False,
-        service_mode=service_mode,
-        status_filter=status_filter,
-        search=search,
-        date_from=date_from,
-        date_to=date_to,
-        limit=limit,
-    )
-    return {"code": 200, "success": True, "count": len(items), "items": items}
+    try:
+        page = await MobileRechargeService.list_retailer_transactions_page(
+            db,
+            cmp_ref_id=caller["cmp_ref_id"],
+            user_type_ref_id=caller["user_type_ref_id"],
+            user_ref_id=caller["user_ref_id"],
+            service_mode=service_mode,
+            status_filter=status_filter,
+            execution_mode_filter=execution_mode,
+            search=search,
+            date_from=date_from,
+            date_to=date_to,
+            cursor=cursor,
+            limit=limit,
+        )
+        return {"code": 200, "success": True, **page}
+    except Exception as exc:
+        raise _handle_service_error(exc)
 
 
 @router.get("/transactions/{order_id}")
@@ -365,11 +432,12 @@ async def get_retailer_recharge_receipt(
     caller: Dict[str, Any] = Depends(resolve_recharge_identity),
     db: AsyncSession = Depends(get_db),
 ):
+    target_cmp = None if caller.get("is_super_admin") else int(caller["cmp_ref_id"])
     try:
         txn = await MobileRechargeService.get_transaction(
             db,
             order_id=order_id,
-            cmp_ref_id=caller["cmp_ref_id"],
+            cmp_ref_id=target_cmp,
             user_type_ref_id=caller["user_type_ref_id"],
             user_ref_id=caller["user_ref_id"],
             is_admin=caller["is_admin"],
@@ -377,6 +445,268 @@ async def get_retailer_recharge_receipt(
         return {"code": 200, "success": True, "transaction": txn}
     except Exception as exc:
         raise _handle_service_error(exc)
+
+
+@router.get("/transactions/{order_id}/receipt-data")
+async def get_recharge_receipt_data(
+    order_id: str,
+    request: Request,
+    caller: Dict[str, Any] = Depends(resolve_recharge_identity),
+    db: AsyncSession = Depends(get_db),
+):
+    target_cmp = None if caller.get("is_super_admin") else int(caller["cmp_ref_id"])
+    try:
+        payload = await MobileRechargeReceiptService.build_receipt_payload(
+            db,
+            order_id=order_id,
+            cmp_ref_id=target_cmp,
+            user_type_ref_id=caller["user_type_ref_id"],
+            user_ref_id=caller["user_ref_id"],
+            is_admin=caller["is_admin"],
+            request=request,
+        )
+        return {"code": 200, "success": True, **payload}
+    except Exception as exc:
+        raise _handle_service_error(exc)
+
+
+@router.get("/transactions/{order_id}/receipt-pdf")
+async def download_recharge_receipt_pdf(
+    order_id: str,
+    request: Request,
+    caller: Dict[str, Any] = Depends(resolve_recharge_identity),
+    db: AsyncSession = Depends(get_db),
+):
+    target_cmp = None if caller.get("is_super_admin") else int(caller["cmp_ref_id"])
+    try:
+        pdf_bytes, filename = await MobileRechargeReceiptService.build_receipt_pdf_bytes(
+            db,
+            order_id=order_id,
+            cmp_ref_id=target_cmp,
+            user_type_ref_id=caller["user_type_ref_id"],
+            user_ref_id=caller["user_ref_id"],
+            is_admin=caller["is_admin"],
+            request=request,
+        )
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f"attachment; filename={filename}",
+                "Cache-Control": "no-cache, no-store, must-revalidate",
+            },
+        )
+    except Exception as exc:
+        raise _handle_service_error(exc)
+
+
+def _resolve_report_scope(
+    caller: Dict[str, Any],
+    *,
+    portal: Optional[str],
+    cmp_ref_id: Optional[int],
+    company_ref_id: Optional[int],
+    retailer_ref_id: Optional[int],
+    all_companies: bool,
+) -> tuple[bool, Optional[int], Optional[int]]:
+    is_admin_portal = (portal or "").strip().lower() == "admin" and bool(caller.get("is_admin"))
+    if not is_admin_portal:
+        return False, int(caller["cmp_ref_id"]), None
+    requested_cmp = cmp_ref_id if cmp_ref_id is not None else company_ref_id
+    if all_companies:
+        if not caller.get("is_super_admin"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Cross-company report access denied.",
+            )
+        target_cmp = None
+    else:
+        target_cmp = _require_admin(caller, requested_cmp)
+    return True, target_cmp, retailer_ref_id
+
+
+@router.get("/reports/grid")
+async def get_recharge_report_grid(
+    from_date: Optional[str] = Query(None),
+    to_date: Optional[str] = Query(None),
+    service_mode: Optional[str] = Query(None),
+    operator_code: Optional[str] = Query(None),
+    status_filter: Optional[str] = Query(None, alias="status"),
+    execution_mode: Optional[str] = Query(None),
+    order_id: Optional[str] = Query(None),
+    tid: Optional[str] = Query(None),
+    mobile: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+    portal: Optional[str] = Query(None),
+    cmp_ref_id: Optional[int] = Query(None, ge=1),
+    company_ref_id: Optional[int] = Query(None, ge=1),
+    retailer_ref_id: Optional[int] = Query(None, ge=1),
+    all_companies: bool = Query(False),
+    sort_by: str = Query("created_at"),
+    sort_dir: str = Query("desc"),
+    page: int = Query(1, ge=1),
+    limit: int = Query(10, ge=1, le=100),
+    caller: Dict[str, Any] = Depends(resolve_recharge_identity),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Dedicated Mobile Recharge Transaction Report Grid.
+    Strictly Recharge-only dataset with server-side tenant/retailer isolation,
+    KPI summary metrics, dynamic filters, sorting, and offset pagination.
+    """
+    is_admin_portal, target_cmp, target_retailer = _resolve_report_scope(
+        caller,
+        portal=portal,
+        cmp_ref_id=cmp_ref_id,
+        company_ref_id=company_ref_id,
+        retailer_ref_id=retailer_ref_id,
+        all_companies=all_companies,
+    )
+    effective_order_id = order_id if (order_id and order_id.strip()) else tid
+
+    try:
+        grid = await MobileRechargeService.get_transactions_report_grid(
+            db,
+            cmp_ref_id=target_cmp,
+            user_type_ref_id=None if is_admin_portal else caller["user_type_ref_id"],
+            user_ref_id=None if is_admin_portal else caller["user_ref_id"],
+            is_admin=is_admin_portal,
+            is_super_admin=bool(caller.get("is_super_admin")),
+            caller_cmp_ref_id=int(caller["cmp_ref_id"]),
+            retailer_ref_id=target_retailer,
+            service_mode=service_mode,
+            operator_code=operator_code,
+            status_filter=status_filter,
+            execution_mode_filter=execution_mode,
+            order_id=effective_order_id,
+            mobile=mobile,
+            search=search,
+            date_from=from_date,
+            date_to=to_date,
+            sort_by=sort_by,
+            sort_dir=sort_dir,
+            page=page,
+            limit=limit,
+        )
+        return {"code": 200, "success": True, **grid}
+    except Exception as exc:
+        raise _handle_service_error(exc)
+
+
+@router.get("/reports/export")
+async def export_recharge_report_csv(
+    from_date: Optional[str] = Query(None),
+    to_date: Optional[str] = Query(None),
+    service_mode: Optional[str] = Query(None),
+    operator_code: Optional[str] = Query(None),
+    status_filter: Optional[str] = Query(None, alias="status"),
+    execution_mode: Optional[str] = Query(None),
+    order_id: Optional[str] = Query(None),
+    tid: Optional[str] = Query(None),
+    mobile: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+    portal: Optional[str] = Query(None),
+    cmp_ref_id: Optional[int] = Query(None, ge=1),
+    company_ref_id: Optional[int] = Query(None, ge=1),
+    retailer_ref_id: Optional[int] = Query(None, ge=1),
+    all_companies: bool = Query(False),
+    caller: Dict[str, Any] = Depends(resolve_recharge_identity),
+    db: AsyncSession = Depends(get_db),
+):
+    is_admin_portal, target_cmp, target_retailer = _resolve_report_scope(
+        caller,
+        portal=portal,
+        cmp_ref_id=cmp_ref_id,
+        company_ref_id=company_ref_id,
+        retailer_ref_id=retailer_ref_id,
+        all_companies=all_companies,
+    )
+    effective_order_id = order_id if (order_id and order_id.strip()) else tid
+
+    rows = await MobileRechargeService.list_report_export_rows(
+        db,
+        cmp_ref_id=target_cmp,
+        user_type_ref_id=None if is_admin_portal else caller["user_type_ref_id"],
+        user_ref_id=None if is_admin_portal else caller["user_ref_id"],
+        is_admin=is_admin_portal,
+        retailer_ref_id=target_retailer,
+        service_mode=service_mode,
+        operator_code=operator_code,
+        status_filter=status_filter,
+        execution_mode_filter=execution_mode,
+        order_id=effective_order_id,
+        mobile=mobile,
+        search=search,
+        date_from=from_date,
+        date_to=to_date,
+        limit=5000,
+    )
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    headers = (
+        ["Order ID"]
+        + (["Company", "Retailer", "Retailer ID", "Vendor Txn ID"] if is_admin_portal else [])
+        + [
+            "Service",
+            "Operator",
+            "Circle",
+            "Mobile No",
+            "Recharge Amount (INR)",
+            "Service Fee (INR)",
+            "GST (INR)",
+            "Commission (INR)",
+            "Wallet Debit (INR)",
+            "Operator Ref",
+            "Reversal Ref",
+            "Status",
+            "Mode",
+            "Created At",
+        ]
+        + (["Environment", "Description"] if is_admin_portal else [])
+    )
+    writer.writerow(headers)
+    for r in rows:
+        row_vals: list[Any] = [r["order_id"]]
+        if is_admin_portal:
+            row_vals.extend([
+                r.get("company_name") or r.get("company_code") or f"CMP-{r.get('cmp_ref_id')}",
+                r.get("retailer_name") or "Retailer Name Unavailable",
+                r.get("retailer_code") or "--",
+                r.get("vendor_txn_id") or "--",
+            ])
+        row_vals.extend([
+            r.get("service_mode") or "--",
+            r.get("operator_name") or "--",
+            r.get("circle_name") or "--",
+            r.get("mobile_number") or r.get("masked_mobile") or "--",
+            f"{float(r.get('recharge_amount') or 0):.2f}",
+            f"{float(r.get('service_fee') or 0):.2f}",
+            f"{float(r.get('gst_amount') or 0):.2f}",
+            f"{float(r.get('commission_amount') or 0):.2f}",
+            f"{float(r.get('total_debit_amount') or 0):.2f}",
+            r.get("operator_ref") or "--",
+            r.get("reversal_txn_id") or "--",
+            r.get("status") or "--",
+            r.get("execution_mode") or "LIVE",
+            r.get("created_at") or "--",
+        ])
+        if is_admin_portal:
+            row_vals.extend([
+                r.get("execution_environment") or "PROD",
+                r.get("vendor_status_message") or r.get("status_message") or "--",
+            ])
+        writer.writerow(row_vals)
+
+    buf.seek(0)
+    return StreamingResponse(
+        iter([buf.getvalue()]),
+        media_type="text/csv",
+        headers={
+            "Content-Disposition": "attachment; filename=mobile_recharge_transaction_report.csv",
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+        },
+    )
 
 
 # ------------------------------------------------------------------
@@ -569,6 +899,7 @@ async def admin_recharge_transactions(
     cmp_ref_id: Optional[int] = Query(None, ge=1),
     service_mode: Optional[str] = Query(None),
     status_filter: Optional[str] = Query(None, alias="status"),
+    execution_mode: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
     date_from: Optional[str] = Query(None),
     date_to: Optional[str] = Query(None),
@@ -585,6 +916,7 @@ async def admin_recharge_transactions(
         is_admin=True,
         service_mode=service_mode,
         status_filter=status_filter,
+        execution_mode_filter=execution_mode,
         search=search,
         date_from=date_from,
         date_to=date_to,
@@ -597,6 +929,7 @@ async def admin_recharge_transactions(
 async def admin_sync_recharge_status(
     order_id: str,
     cmp_ref_id: Optional[int] = Query(None, ge=1),
+    mock_scenario: Optional[str] = Query(None),
     caller: Dict[str, Any] = Depends(resolve_recharge_identity),
     db: AsyncSession = Depends(get_db),
 ):
@@ -610,6 +943,8 @@ async def admin_sync_recharge_status(
             user_ref_id=caller["user_ref_id"],
             is_admin=True,
             actor_email=caller["actor_email"],
+            mock_scenario=mock_scenario,
+            allow_mock_scenario_control=caller["allow_mock_scenario_control"],
         )
         return {"code": 200, "success": True, "transaction": txn}
     except Exception as exc:
@@ -621,6 +956,7 @@ async def admin_export_recharge_csv(
     cmp_ref_id: Optional[int] = Query(None, ge=1),
     service_mode: Optional[str] = Query(None),
     status_filter: Optional[str] = Query(None, alias="status"),
+    execution_mode: Optional[str] = Query(None),
     caller: Dict[str, Any] = Depends(resolve_recharge_identity),
     db: AsyncSession = Depends(get_db),
 ):
@@ -633,12 +969,17 @@ async def admin_export_recharge_csv(
         is_admin=True,
         service_mode=service_mode,
         status_filter=status_filter,
+        execution_mode_filter=execution_mode,
         limit=1000,
     )
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow([
         "Order ID",
+        "Environment",
+        "Execution Mode",
+        "Is Mock",
+        "Mock Scenario",
         "Company Ref",
         "User Type Ref",
         "User Ref",
@@ -646,7 +987,7 @@ async def admin_export_recharge_csv(
         "Service Mode",
         "Operator",
         "Circle",
-        "Masked Mobile",
+        "Mobile Number",
         "Recharge/Bill Amount",
         "Service Fee",
         "GST",
@@ -662,14 +1003,18 @@ async def admin_export_recharge_csv(
     for r in rows:
         writer.writerow([
             r["order_id"],
+            r.get("execution_environment") or "",
+            r.get("execution_mode") or "",
+            "YES" if r.get("is_mock") else "NO",
+            r.get("mock_scenario") or "",
             r["cmp_ref_id"],
             r["user_type_ref_id"],
             r["user_ref_id"],
-            r.get("retailer_name") or r.get("retailer_code") or "",
+            r.get("retailer_name") or "Retailer Name Unavailable",
             r["service_mode"],
             r["operator_name"],
             r.get("circle_name") or "",
-            r["masked_mobile"],
+            r.get("mobile_number") or r.get("masked_mobile") or "",
             r["recharge_amount"],
             r["service_fee"],
             r["gst_amount"],

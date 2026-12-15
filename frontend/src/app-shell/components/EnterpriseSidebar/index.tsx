@@ -46,6 +46,8 @@ const PATH_SERVICE_MAP: Record<string, string> = {
   "/retailer/bbps": "BBPS",
   "/retailer/payin": "PAYIN",
   "/retailer/recharge": "RECHARGE",
+  "/retailer/reports/recharge-transactions": "RECHARGE",
+  "/retailer/reports/recharge": "RECHARGE",
 };
 
 const FINANCIAL_PATHS = new Set([

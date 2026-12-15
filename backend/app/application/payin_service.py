@@ -39,9 +39,10 @@ from app.application.payin_routing_service import PayInRoutingService, PayInProv
 from app.application.payin_mdr_service import PayInMdrService
 from app.application.payin_config_service import PayInConfigService
 from app.application.payment_method_normalizer import PaymentMethodNormalizer, NormalizedPaymentMethod
-from app.application.bankme_payin_adapter import BankMePayInAdapter, ExistingPayInAdapter
+from app.application.bankme_payin_adapter import BankMePayInAdapter, ExistingPayInAdapter, MockPayInAdapter
 from app.application.gateway_masking_service import GatewayMaskingService
 from app.application.bankme_payin_client import BankMePayInClient, record_payin_api_audit_log
+from app.application.service_test_mode import ServiceTestModeGuard, ServiceTestWalletEngine
 from app.application.transaction_reference_service import TransactionReferenceService
 from app.application.wallet_balance_service import WalletBalanceAdjustmentService, WalletAdjustmentDTO
 from app.application.user_type_service import UserTypeService
@@ -284,12 +285,21 @@ class PayInService:
                 detail=f"Duplicate PayIn request: reference_id '{request_dto.reference_id}' already exists (TID: {existing_dup.tid})."
             )
 
-        # 3. Resolve Vendor for Company
-        vendor = await PayInConfigService.resolve_company_vendor(
-            db=db,
-            company_ref_id=company_ref_id,
-            requested_vendor_code=request_dto.vendor_code
-        )
+        # 3. Resolve Service Test Mode & Vendor for Company
+        payin_mode = await ServiceTestModeGuard.resolve(db, company_ref_id, "PAYIN")
+        is_payin_test_mode = bool(payin_mode.is_test_mode)
+        try:
+            vendor = await PayInConfigService.resolve_company_vendor(
+                db=db,
+                company_ref_id=company_ref_id,
+                requested_vendor_code=request_dto.vendor_code
+            )
+        except Exception:
+            if not is_payin_test_mode:
+                raise
+            vendor = (await db.execute(select(PayinVendorModel).order_by(PayinVendorModel.payin_vendor_ref_id.asc()).limit(1))).scalars().first()
+            if not vendor:
+                raise
 
         # 3b. Enforce Min/Max Amount Limits
         amt = float(request_dto.amount)
@@ -355,8 +365,10 @@ class PayInService:
             db=db,
             tenant_id=tenant_id,
             company_ref_id=company_ref_id,
-            vendor_code=vendor.vendor_code
+            vendor_code="TEST" if is_payin_test_mode else vendor.vendor_code
         )
+        if is_payin_test_mode and not tid.startswith("TEST-"):
+            tid = f"TEST-{tid}"[:60]
 
         # 6. Resolve Dynamic MDR & Calculate Charges
         mdr_cfg = await PayInMdrService.resolve_mdr_rule(
@@ -402,25 +414,29 @@ class PayInService:
             txn_status="INITIATED",
             callback_status="PENDING",
             idempotency_key=idempotency_key,
-            request_ref=request_dto.model_dump(),
+            request_ref={**request_dto.model_dump(), "is_mock": is_payin_test_mode, "execution_mode": payin_mode.current_mode},
             initiated_at=now_utc
         )
         db.add(payin_txn)
         await db.flush()
 
-        # 8. Route strictly via DB-verified company vendor (never allow cross-company API routing)
-        resolved_vcode = (vendor.vendor_code or "").strip().upper()
-        if resolved_vcode == "BANKME" and int(company_ref_id) == SMSPAY_COMPANY_REF_ID:
-            adapter = BankMePayInAdapter()
-            provider_code = "BANKME"
+        # 8. Route strictly via ServiceTestModeGuard (MockPayInAdapter) or DB-verified company vendor
+        if is_payin_test_mode:
+            adapter = MockPayInAdapter()
+            provider_code = "MOCK_PAYIN"
         else:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail={
-                    "code": "SERVICE_DOWN",
-                    "message": "PayIn service is down: No active PayIn API is configured for your company."
-                }
-            )
+            resolved_vcode = (vendor.vendor_code or "").strip().upper()
+            if resolved_vcode == "BANKME" and int(company_ref_id) == SMSPAY_COMPANY_REF_ID:
+                adapter = BankMePayInAdapter()
+                provider_code = "BANKME"
+            else:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail={
+                        "code": "SERVICE_DOWN",
+                        "message": "PayIn service is down: No active PayIn API is configured for your company."
+                    }
+                )
 
         # 9. Resolve Verified Dedicated Receipt Base URL & Bitly-Style Short URL
         req = auth_context.get("request")
@@ -440,6 +456,11 @@ class PayInService:
         payin_txn.receipt_short_code = short_code
         resolved_return_url = f"{receipt_base}/r/{short_code}"
 
+        effective_mock_scenario = (
+            request_dto.mock_scenario
+            if (is_payin_test_mode and auth_context.get("allow_mock_scenario_control") and request_dto.mock_scenario)
+            else "PENDING"
+        )
         provider_resp = await adapter.initiate_payin(
             tid=tid,
             amount=calc["customer_payable"],
@@ -456,12 +477,14 @@ class PayInService:
             retailer_ref_id=effective_retailer_ref,
             user_ref_id=user_ref_id,
             user_type_ref_id=user_type_ref_id,
-            vendor_ref_id=vendor.payin_vendor_ref_id if vendor else 1
+            vendor_ref_id=vendor.payin_vendor_ref_id if vendor else 1,
+            mock_scenario=effective_mock_scenario,
         )
 
         # 10. Update PayIn Transaction with Provider Details
         is_success = provider_resp.get("success", False)
-        new_status = "PENDING" if is_success else "FAILED"
+        resp_status_upper = str(provider_resp.get("status") or "PENDING").strip().upper()
+        new_status = "PENDING" if is_success else ("PENDING" if resp_status_upper == "TIMEOUT" else "FAILED")
         payin_txn.txn_status = new_status
         payin_txn.provider_status = provider_resp.get("status", "PENDING")
         payin_txn.provider_ref_id = provider_resp.get("order_id") or provider_resp.get("bankme_ref") or provider_resp.get("provider_reference")
@@ -469,12 +492,23 @@ class PayInService:
         if not is_success:
             payin_txn.failure_reason = provider_resp.get("message", "Provider initiation failed")
 
-        await db.commit()
+        if is_payin_test_mode and is_success and resp_status_upper == "SUCCESS":
+            recon_res = await cls.reconcile_and_finalize_transaction(
+                db=db,
+                txn=payin_txn,
+                raw_gateway_payload=provider_resp.get("raw_response") or provider_resp,
+                provider_status="SUCCESS",
+                provider_ref_id=payin_txn.provider_ref_id,
+                source="MOCK_PAYIN_INIT",
+            )
+            new_status = recon_res["status"]
+        else:
+            await db.commit()
 
         # Mask provider for customer-facing roles
         caller_roles = auth_context.get("roles") or []
         primary_caller_role = caller_roles[0] if caller_roles else "RETAILER"
-        masked_provider = GatewayMaskingService.get_masked_display_name(provider_code, role=primary_caller_role)
+        masked_provider = "Mock PayIn (Test Mode)" if is_payin_test_mode else GatewayMaskingService.get_masked_display_name(provider_code, role=primary_caller_role)
 
         return CommonPayInResponse(
             success=is_success,
@@ -497,7 +531,9 @@ class PayInService:
             qr_string=provider_resp.get("qr_string"),
             qr_code_url=provider_resp.get("qr_code_url"),
             expires_at=provider_resp.get("expires_at"),
-            message="PayIn initiated successfully" if is_success else provider_resp.get("message", "PayIn initiation failed")
+            is_mock=is_payin_test_mode,
+            execution_mode=payin_mode.current_mode,
+            message=(provider_resp.get("message") or "PayIn initiated successfully") if is_payin_test_mode else ("PayIn initiated successfully" if is_success else provider_resp.get("message", "PayIn initiation failed"))
         )
 
     @classmethod
@@ -593,6 +629,75 @@ class PayInService:
             txn.callback_status = "SUCCESS"
             if not txn.completed_at:
                 txn.completed_at = now_utc
+
+            # 4. Isolated Test Wallet Settlement (before live WalletBalanceAdjustmentService block)
+            is_mock_txn = bool(
+                (txn.tid or "").startswith("TEST-")
+                or (isinstance(txn.response_ref, dict) and txn.response_ref.get("is_mock"))
+                or (isinstance(txn.request_ref, dict) and txn.request_ref.get("is_mock"))
+            )
+            if not txn.ledger_txn_id and is_mock_txn:
+                eff_user_ref = txn.user_ref_id or txn.retailer_ref_id
+                eff_user_type_ref = txn.user_type_ref_id or 2
+                eff_user_type_code = await UserTypeService.get_user_type_code(db, eff_user_type_ref) or "RETAILER"
+                ret_obj = None
+                if eff_user_type_code == "RETAILER":
+                    ret_obj = (
+                        await db.execute(
+                            select(RetailerModel).where(
+                                RetailerModel.retailer_ref_id == eff_user_ref,
+                                RetailerModel.company_ref_id == txn.company_ref_id,
+                            )
+                        )
+                    ).scalars().first()
+                ret_uuid = getattr(ret_obj, "public_id", None) or uuid.uuid5(
+                    uuid.NAMESPACE_OID, f"retailer-{txn.company_ref_id}-{eff_user_ref}"
+                )
+                full_txn_amt = round(float(txn.txn_amount), 2)
+                mdr_amt = round(float(txn.mdr_amount or 0.0), 2)
+                tax_amt = round(float(txn.tax_amount or 0.0), 2)
+                expected_net_credit = round(float(txn.retailer_credit), 2)
+                charges_to_debit = round(full_txn_amt - expected_net_credit, 2) if expected_net_credit < full_txn_amt else 0.0
+                dr_charge_amt = min(mdr_amt, charges_to_debit)
+                dr_gst_amt = round(charges_to_debit - dr_charge_amt, 2)
+                await ServiceTestWalletEngine.adjust_balance(
+                    db,
+                    cmp_ref_id=int(txn.company_ref_id),
+                    user_type_ref_id=int(eff_user_type_ref),
+                    user_ref_id=int(eff_user_ref or 0),
+                    retailer_uuid=ret_uuid,
+                    retailer_code=getattr(ret_obj, "retailer_code", None),
+                    order_id=txn.tid,
+                    ledger_txn_id=f"TPICR-{txn.tid}",
+                    entry_type="CREDIT",
+                    amount=full_txn_amt,
+                    service_name="PAYIN_TOPUP_TEST",
+                    narration=f"[TEST MODE] PayIn Wallet Top-Up CR (TID: {txn.tid})",
+                    mock_scenario="SUCCESS",
+                    principal_amount=full_txn_amt,
+                    service_fee_amount=0.0,
+                    gst_amount=0.0,
+                )
+                if charges_to_debit > 0:
+                    await ServiceTestWalletEngine.adjust_balance(
+                        db,
+                        cmp_ref_id=int(txn.company_ref_id),
+                        user_type_ref_id=int(eff_user_type_ref),
+                        user_ref_id=int(eff_user_ref or 0),
+                        retailer_uuid=ret_uuid,
+                        retailer_code=getattr(ret_obj, "retailer_code", None),
+                        order_id=txn.tid,
+                        ledger_txn_id=f"TPIDR-{txn.tid}",
+                        entry_type="DEBIT",
+                        amount=charges_to_debit,
+                        service_name="PAYIN_MDR_TEST",
+                        narration=f"[TEST MODE] PayIn Top-Up Fee DR - Charges: ₹{dr_charge_amt:.2f}, GST: ₹{dr_gst_amt:.2f} (TID: {txn.tid})",
+                        mock_scenario="SUCCESS",
+                        principal_amount=0.0,
+                        service_fee_amount=dr_charge_amt,
+                        gst_amount=dr_gst_amt,
+                    )
+                txn.ledger_txn_id = f"TPICR-{txn.tid}"
 
             # 4. Atomic Two-Step Wallet Processing (CR full amount, then DR charges) if not already completed
             if not txn.ledger_txn_id:
@@ -809,8 +914,9 @@ class PayInService:
             logger.warning("BankMe webhook received with no TID or reference_id: %s", payload)
             return {"status": "REJECTED", "message": "Missing TID"}
 
-        # 1. Verify Adapter Webhook Signature
-        adapter = BankMePayInAdapter()
+        # 1. Verify Adapter Webhook Signature (MockPayInAdapter for TEST- TIDs, else BankMe)
+        is_mock_candidate = str(tid).startswith("TEST-")
+        adapter = MockPayInAdapter() if is_mock_candidate else BankMePayInAdapter()
         if not adapter.verify_webhook(payload.model_dump(), payload.signature, headers, raw_body=raw_body):
             logger.error("BankMe webhook signature verification failed for TID: %s", tid)
             return {"status": "REJECTED", "message": "Invalid signature"}
@@ -826,8 +932,18 @@ class PayInService:
             logger.error("BankMe webhook TID '%s' not found in payin_transactions.", tid)
             return {"status": "NOT_FOUND", "message": f"TID {tid} not found"}
 
-        # 3. Verify SMSPay Company Ownership (Strict isolation)
-        if txn.company_ref_id != SMSPAY_COMPANY_REF_ID:
+        is_mock_txn = bool(
+            (txn.tid or "").startswith("TEST-")
+            or (isinstance(txn.response_ref, dict) and txn.response_ref.get("is_mock"))
+            or (isinstance(txn.request_ref, dict) and txn.request_ref.get("is_mock"))
+        )
+        if is_mock_txn:
+            payin_mode = await ServiceTestModeGuard.resolve(db, txn.company_ref_id, "PAYIN")
+            if not payin_mode.is_test_mode:
+                return {"status": "REJECTED", "tid": tid, "txn_status": txn.txn_status, "message": "Mock PayIn callback blocked while PayIn is in LIVE mode"}
+
+        # 3. Verify SMSPay Company Ownership (Strict isolation in LIVE mode)
+        if not is_mock_txn and txn.company_ref_id != SMSPAY_COMPANY_REF_ID:
             logger.critical("SECURITY VIOLATION: BankMe webhook received for non-SMSPay company_ref_id=%s (TID=%s)", txn.company_ref_id, tid)
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -896,7 +1012,7 @@ class PayInService:
                 vendor_order_id=payload.orderId or payload.bankme_ref or txn.provider_ref_id,
                 vendor_reference_id=tid,
                 vendor_status=str(payload.status or "SUCCESS").upper(),
-                environment="sandbox",
+                environment="mock" if is_mock_txn else "sandbox",
                 user_type_ref_id=txn.user_type_ref_id,
                 user_ref_id=txn.user_ref_id or txn.retailer_ref_id
             )
@@ -920,20 +1036,23 @@ class PayInService:
 
         await db.commit()
 
-        # 8. Automated Multi-Channel Retailer Notifications (WhatsApp & Email)
-        try:
-            await cls.dispatch_payin_notifications(
-                db=db,
-                txn=txn,
-                status_override=txn.txn_status
-            )
-        except Exception as notif_err:
-            logger.error("Failed to dispatch PayIn notifications for TID %s (status=%s): %s", tid, txn.txn_status, notif_err)
+        # 8. Automated Multi-Channel Retailer Notifications (WhatsApp & Email) - skip external sends in Test Mode
+        if not is_mock_txn:
+            try:
+                await cls.dispatch_payin_notifications(
+                    db=db,
+                    txn=txn,
+                    status_override=txn.txn_status
+                )
+            except Exception as notif_err:
+                logger.error("Failed to dispatch PayIn notifications for TID %s (status=%s): %s", tid, txn.txn_status, notif_err)
 
         return {
             "status": "PROCESSED",
             "tid": tid,
             "txn_status": txn.txn_status,
+            "is_mock": is_mock_txn,
+            "execution_mode": "TEST" if is_mock_txn else "LIVE",
             "message": "Webhook processed successfully"
         }
 
@@ -1176,8 +1295,25 @@ class PayInService:
         final_created_at = txn.created_at.isoformat() if txn.created_at else None
         final_updated_at = txn.updated_at.isoformat() if txn.updated_at else None
 
-        # If transaction is PENDING and belongs to BankMe, perform live status sync
-        if txn.txn_status == "PENDING" and txn.company_ref_id == SMSPAY_COMPANY_REF_ID:
+        is_mock_txn = bool(
+            (txn.tid or "").startswith("TEST-")
+            or (isinstance(txn.response_ref, dict) and txn.response_ref.get("is_mock"))
+            or (isinstance(txn.request_ref, dict) and txn.request_ref.get("is_mock"))
+        )
+        # If transaction is PENDING and belongs to BankMe, perform live status sync (skip live vendor API in Test Mode)
+        if is_mock_txn and txn.txn_status == "PENDING":
+            live_check = await MockPayInAdapter().check_status(tid=txn.tid, provider_ref=txn.provider_ref_id)
+            if live_check.get("status") in ("SUCCESS", "FAILED"):
+                recon_res = await cls.reconcile_and_finalize_transaction(
+                    db=db,
+                    txn=txn,
+                    raw_gateway_payload=live_check,
+                    provider_status=live_check.get("status"),
+                    provider_ref_id=live_check.get("utr"),
+                    source="MOCK_STATUS_SYNC",
+                )
+                final_status = recon_res["status"]
+        elif txn.txn_status == "PENDING" and txn.company_ref_id == SMSPAY_COMPANY_REF_ID:
             try:
                 live_check = await BankMePayInClient.check_order_status(
                     tid=txn.tid,
@@ -1221,7 +1357,7 @@ class PayInService:
         # Mask provider for customer-facing roles
         caller_roles = auth_context.get("roles") or []
         primary_caller_role = caller_roles[0] if caller_roles else "RETAILER"
-        masked_provider = GatewayMaskingService.get_masked_display_name(provider_name, role=primary_caller_role)
+        masked_provider = "Mock PayIn (Test Mode)" if is_mock_txn else GatewayMaskingService.get_masked_display_name(provider_name, role=primary_caller_role)
 
         return PayInStatusResponse(
             success=True,
@@ -1241,6 +1377,8 @@ class PayInService:
             customer_payable_policy=final_customer_payable_policy or ("WITH_MDR" if final_mdr_treatment == "COLLECT_ADDITIONALLY" else "WITHOUT_MDR"),
             policy_display_name="Customer Pays MDR Charges" if (final_customer_payable_policy == "WITH_MDR" or final_mdr_treatment == "COLLECT_ADDITIONALLY") else "Retailer Bears MDR Charges",
             ledger_txn_id=final_ledger_txn_id,
+            is_mock=is_mock_txn,
+            execution_mode="TEST" if is_mock_txn else "LIVE",
             created_at=final_created_at,
             updated_at=final_updated_at
         )

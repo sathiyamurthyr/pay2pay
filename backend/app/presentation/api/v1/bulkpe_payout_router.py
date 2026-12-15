@@ -43,6 +43,7 @@ class InitiateBulkPePayoutRequest(BaseModel):
     pin: Optional[str] = Field(None, description="Alternative field for Security MPIN")
     mode: str = Field("IMPS", description="Transfer Mode (IMPS, NEFT, RTGS, UPI)")
     idempotency_key: Optional[str] = Field(None, description="Unique Idempotency Key")
+    mock_scenario: Optional[str] = Field(None, description="Test Mode scenario (SUCCESS, FAILED, PENDING, TIMEOUT, INSUFFICIENT_BALANCE, REVERSED)")
 
 
 @router.post("/initiate", response_model=Dict[str, Any], status_code=status.HTTP_200_OK)
@@ -357,6 +358,9 @@ async def initiate_bulkpe_payout(
             detail="Security MPIN is required."
         )
 
+    from app.application.service_test_mode import is_authorized_test_controller
+    allow_mock_control = is_authorized_test_controller(token_payload, None)
+
     return await BulkPePayoutEngine.process_payout(
         db=db,
         customer_id=req.customer_id,
@@ -370,7 +374,9 @@ async def initiate_bulkpe_payout(
         account_number=req.account_number,
         ifsc_code=req.ifsc_code,
         account_holder_name=req.account_holder_name,
-        bank_name=req.bank_name
+        bank_name=req.bank_name,
+        mock_scenario=req.mock_scenario,
+        allow_mock_scenario_control=allow_mock_control,
     )
 
 

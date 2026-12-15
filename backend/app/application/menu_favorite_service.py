@@ -160,24 +160,25 @@ ADMIN_MENU_SEED: List[Dict[str, Any]] = [
     {"menu_code": "ADMIN_RPT_TXNS", "menu_label": "Master Transaction Report", "menu_href": "/admin/reports/transactions", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "FileText", "badge_text": "Master", "display_order": 120},
     {"menu_code": "ADMIN_RPT_LEDGER", "menu_label": "Transaction Ledger", "menu_href": "/admin/reports/transaction-ledger", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "ScrollText", "display_order": 121},
     {"menu_code": "ADMIN_RPT_PAYIN", "menu_label": "PayIn Report", "menu_href": "/admin/reports/payin-transactions", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "TrendingUp", "badge_text": "Live", "display_order": 122},
-    {"menu_code": "ADMIN_RPT_PAYOUT", "menu_label": "Payout Report", "menu_href": "/admin/reports/payout-transactions", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "FileText", "display_order": 123},
-    {"menu_code": "ADMIN_RPT_GST", "menu_label": "GST Report", "menu_href": "/admin/reports/gst", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "Receipt", "badge_text": "P0", "display_order": 124},
-    {"menu_code": "ADMIN_RPT_DAILY_OC", "menu_label": "Daily Open/Close Report", "menu_href": "/admin/reports/daily-open-close", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "BarChart3", "display_order": 125},
-    {"menu_code": "ADMIN_RPT_SETTLEMENT", "menu_label": "Settlement Processing Batches", "menu_href": "/settlement-processing/batches", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "FileText", "display_order": 126},
-    {"menu_code": "ADMIN_RPT_WALLET", "menu_label": "Settlement Journals", "menu_href": "/settlement-processing/journals", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "FileText", "display_order": 127},
-    {"menu_code": "ADMIN_AML", "menu_label": "Compliance & AML Reports", "menu_href": "/compliance/reports", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "ShieldCheck", "display_order": 128},
-    {"menu_code": "ADMIN_RPT_AUDIT", "menu_label": "Audit Explorer", "menu_href": "/compliance/audit-explorer", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "ScrollText", "display_order": 129},
-    {"menu_code": "ADMIN_RPT_RECON", "menu_label": "MIS Reconciliation", "menu_href": "/mis-dashboard", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "Scale", "display_order": 130},
-    {"menu_code": "ADMIN_ERR_API_LOGS", "menu_label": "Vendor API Error Logs", "menu_href": "/admin/error-management/api-logs", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "ShieldAlert", "display_order": 131},
-    {"menu_code": "ADMIN_ERR_RULES", "menu_label": "Error Code Rules", "menu_href": "/admin/error-management/rules", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "Sliders", "display_order": 132},
-    {"menu_code": "ADMIN_ERR_REVERSALS", "menu_label": "Error Reversal Audit", "menu_href": "/admin/error-management/reversals", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "ArrowLeftRight", "display_order": 133},
-    {"menu_code": "ADMIN_MON_API_LOGS", "menu_label": "Operations Alerts", "menu_href": "/operations/alerts", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "Bell", "display_order": 134},
-    {"menu_code": "ADMIN_MON_QUEUES", "menu_label": "BPM Queues", "menu_href": "/bpm/queues", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "GitMerge", "display_order": 135},
-    {"menu_code": "ADMIN_MON_API", "menu_label": "Developer API Monitor", "menu_href": "/developer-dashboard", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "Code", "display_order": 136},
-    {"menu_code": "ADMIN_MON_SETTLEMENT", "menu_label": "Settlement Monitor", "menu_href": "/settlement-dashboard", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "TrendingUp", "display_order": 137},
-    {"menu_code": "ADMIN_MON_DATABASE", "menu_label": "Compliance Monitor", "menu_href": "/compliance-dashboard", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "Landmark", "display_order": 138},
-    {"menu_code": "ADMIN_RPT_RETAILERS", "menu_label": "Retailer Analytics", "menu_href": "/retailer-dashboard", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "BarChart3", "display_order": 139},
-    {"menu_code": "ADMIN_RPT_MACHINES", "menu_label": "POS Machine Analytics", "menu_href": "/machine-dashboard", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "CreditCard", "display_order": 140},
+    {"menu_code": "ADMIN_RPT_RECHARGE", "menu_label": "Recharge Report", "menu_href": "/admin/reports/recharge-transactions", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "Smartphone", "badge_text": "Live", "display_order": 123},
+    {"menu_code": "ADMIN_RPT_PAYOUT", "menu_label": "Payout Report", "menu_href": "/admin/reports/payout-transactions", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "FileText", "display_order": 124},
+    {"menu_code": "ADMIN_RPT_GST", "menu_label": "GST Report", "menu_href": "/admin/reports/gst", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "Receipt", "badge_text": "P0", "display_order": 125},
+    {"menu_code": "ADMIN_RPT_DAILY_OC", "menu_label": "Daily Open/Close Report", "menu_href": "/admin/reports/daily-open-close", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "BarChart3", "display_order": 126},
+    {"menu_code": "ADMIN_RPT_SETTLEMENT", "menu_label": "Settlement Processing Batches", "menu_href": "/settlement-processing/batches", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "FileText", "display_order": 127},
+    {"menu_code": "ADMIN_RPT_WALLET", "menu_label": "Settlement Journals", "menu_href": "/settlement-processing/journals", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "FileText", "display_order": 128},
+    {"menu_code": "ADMIN_AML", "menu_label": "Compliance & AML Reports", "menu_href": "/compliance/reports", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "ShieldCheck", "display_order": 129},
+    {"menu_code": "ADMIN_RPT_AUDIT", "menu_label": "Audit Explorer", "menu_href": "/compliance/audit-explorer", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "ScrollText", "display_order": 130},
+    {"menu_code": "ADMIN_RPT_RECON", "menu_label": "MIS Reconciliation", "menu_href": "/mis-dashboard", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "Scale", "display_order": 131},
+    {"menu_code": "ADMIN_ERR_API_LOGS", "menu_label": "Vendor API Error Logs", "menu_href": "/admin/error-management/api-logs", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "ShieldAlert", "display_order": 132},
+    {"menu_code": "ADMIN_ERR_RULES", "menu_label": "Error Code Rules", "menu_href": "/admin/error-management/rules", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "Sliders", "display_order": 133},
+    {"menu_code": "ADMIN_ERR_REVERSALS", "menu_label": "Error Reversal Audit", "menu_href": "/admin/error-management/reversals", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "ArrowLeftRight", "display_order": 134},
+    {"menu_code": "ADMIN_MON_API_LOGS", "menu_label": "Operations Alerts", "menu_href": "/operations/alerts", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "Bell", "display_order": 135},
+    {"menu_code": "ADMIN_MON_QUEUES", "menu_label": "BPM Queues", "menu_href": "/bpm/queues", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "GitMerge", "display_order": 136},
+    {"menu_code": "ADMIN_MON_API", "menu_label": "Developer API Monitor", "menu_href": "/developer-dashboard", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "Code", "display_order": 137},
+    {"menu_code": "ADMIN_MON_SETTLEMENT", "menu_label": "Settlement Monitor", "menu_href": "/settlement-dashboard", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "TrendingUp", "display_order": 138},
+    {"menu_code": "ADMIN_MON_DATABASE", "menu_label": "Compliance Monitor", "menu_href": "/compliance-dashboard", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "Landmark", "display_order": 139},
+    {"menu_code": "ADMIN_RPT_RETAILERS", "menu_label": "Retailer Analytics", "menu_href": "/retailer-dashboard", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "BarChart3", "display_order": 140},
+    {"menu_code": "ADMIN_RPT_MACHINES", "menu_label": "POS Machine Analytics", "menu_href": "/machine-dashboard", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "CreditCard", "display_order": 141},
 ]
 
 RETIRED_ADMIN_MENU_CODES: Set[str] = {
@@ -210,9 +211,10 @@ RETAILER_MENU_SEED: List[Dict[str, Any]] = [
     {"menu_code": "RET_BENEFICIARIES", "menu_label": "Beneficiaries", "menu_href": "/retailer/beneficiary", "menu_category": "CUSTOMERS & REPORTS", "parent_service_code": "DMT", "icon_name": "Contacts", "display_order": 31},
     {"menu_code": "RET_RPT_PAYIN", "menu_label": "PayIn Report", "menu_href": "/retailer/reports/payin-transactions", "menu_category": "CUSTOMERS & REPORTS", "parent_service_code": "PAYIN", "icon_name": "Assessment", "display_order": 32},
     {"menu_code": "RET_RPT_PAYOUT", "menu_label": "Payout Report", "menu_href": "/retailer/reports/payout-transactions", "menu_category": "CUSTOMERS & REPORTS", "parent_service_code": "DMT", "icon_name": "ReceiptLong", "display_order": 33},
-    {"menu_code": "RET_RPT_TRANSACTIONS", "menu_label": "Transactions", "menu_href": "/retailer/reports/transactions", "menu_category": "CUSTOMERS & REPORTS", "icon_name": "Assessment", "display_order": 34},
-    {"menu_code": "RET_RPT_GST", "menu_label": "GST Report", "menu_href": "/retailer/reports/gst", "menu_category": "CUSTOMERS & REPORTS", "icon_name": "Receipt", "display_order": 35},
-    {"menu_code": "RET_RPT_SETTLEMENT", "menu_label": "Settlement", "menu_href": "/retailer/reports/settlement", "menu_category": "CUSTOMERS & REPORTS", "parent_service_code": "POS_TOPUP", "icon_name": "PointOfSale", "display_order": 36},
+    {"menu_code": "RET_RPT_RECHARGE", "menu_label": "Recharge Report", "menu_href": "/retailer/reports/recharge-transactions", "menu_category": "CUSTOMERS & REPORTS", "parent_service_code": "RECHARGE", "icon_name": "PhoneAndroid", "display_order": 34},
+    {"menu_code": "RET_RPT_TRANSACTIONS", "menu_label": "Transactions", "menu_href": "/retailer/reports/transactions", "menu_category": "CUSTOMERS & REPORTS", "icon_name": "Assessment", "display_order": 35},
+    {"menu_code": "RET_RPT_GST", "menu_label": "GST Report", "menu_href": "/retailer/reports/gst", "menu_category": "CUSTOMERS & REPORTS", "icon_name": "Receipt", "display_order": 36},
+    {"menu_code": "RET_RPT_SETTLEMENT", "menu_label": "Settlement", "menu_href": "/retailer/reports/settlement", "menu_category": "CUSTOMERS & REPORTS", "parent_service_code": "POS_TOPUP", "icon_name": "PointOfSale", "display_order": 37},
     # ACCOUNT
     {"menu_code": "RET_PROFILE", "menu_label": "Profile", "menu_href": "/retailer/profile", "menu_category": "ACCOUNT", "icon_name": "Person", "display_order": 40},
     {"menu_code": "RET_SECURITY", "menu_label": "Settings", "menu_href": "/retailer/security", "menu_category": "ACCOUNT", "icon_name": "Shield", "display_order": 41},
@@ -224,7 +226,7 @@ ROLE_RESTRICTED_ADMIN_CODES: Dict[str, Set[str]] = {
         "ADMIN_DASHBOARD", "ADMIN_ORGANIZATION", "ADMIN_RMS", "ADMIN_RM", "ADMIN_SUPER_DISTRIBUTOR",
         "ADMIN_DISTRIBUTOR", "ADMIN_RETAILER", "ADMIN_POS_MACHINE",
         "ADMIN_KYC_ONBOARDING", "ADMIN_KYC_DISTRIBUTOR", "ADMIN_KYC_SD",
-        "ADMIN_RPT_TXNS", "ADMIN_RPT_LEDGER", "ADMIN_RPT_PAYIN", "ADMIN_RPT_PAYOUT",
+        "ADMIN_RPT_TXNS", "ADMIN_RPT_LEDGER", "ADMIN_RPT_PAYIN", "ADMIN_RPT_RECHARGE", "ADMIN_RPT_PAYOUT",
         "ADMIN_RPT_GST", "ADMIN_RPT_RETAILERS", "ADMIN_RPT_MACHINES",
     },
     "FINANCE": {
@@ -232,7 +234,7 @@ ROLE_RESTRICTED_ADMIN_CODES: Dict[str, Set[str]] = {
         "ADMIN_PAYOUT_SWITCH", "ADMIN_CFG_WALLET", "ADMIN_COA", "ADMIN_CFG_TRANSACTIONS",
         "ADMIN_COMMISSION", "ADMIN_FIN_GST", "ADMIN_FIN_TDS", "ADMIN_FIN_COMMISSION", "ADMIN_FIN_SETTLEMENT",
         "ADMIN_CHARGES", "ADMIN_APP_SETTLEMENT", "ADMIN_WALLET_ADJUSTMENTS",
-        "ADMIN_RPT_TXNS", "ADMIN_RPT_LEDGER", "ADMIN_RPT_PAYIN",
+        "ADMIN_RPT_TXNS", "ADMIN_RPT_LEDGER", "ADMIN_RPT_PAYIN", "ADMIN_RPT_RECHARGE",
         "ADMIN_RPT_PAYOUT", "ADMIN_RPT_GST", "ADMIN_RPT_DAILY_OC",
         "ADMIN_RPT_SETTLEMENT", "ADMIN_RPT_WALLET", "ADMIN_RPT_RECON",
     },
@@ -248,7 +250,7 @@ ROLE_RESTRICTED_ADMIN_CODES: Dict[str, Set[str]] = {
         "ADMIN_HIGH_VALUE", "ADMIN_RPT_TXNS", "ADMIN_RPT_AUDIT", "ADMIN_RPT_GST", "ADMIN_MON_DATABASE",
     },
     "AUDIT_VIEWER": {
-        "ADMIN_DASHBOARD", "ADMIN_RPT_TXNS", "ADMIN_RPT_LEDGER", "ADMIN_RPT_PAYIN",
+        "ADMIN_DASHBOARD", "ADMIN_RPT_TXNS", "ADMIN_RPT_LEDGER", "ADMIN_RPT_PAYIN", "ADMIN_RPT_RECHARGE",
         "ADMIN_RPT_PAYOUT", "ADMIN_RPT_GST", "ADMIN_RPT_DAILY_OC",
         "ADMIN_RPT_AUDIT", "ADMIN_RPT_RECON", "ADMIN_PAYIN_AUDIT",
         "ADMIN_SECRET_AUDIT", "ADMIN_ERR_REVERSALS",
@@ -261,7 +263,7 @@ ROLE_RESTRICTED_ADMIN_CODES: Dict[str, Set[str]] = {
         "ADMIN_KYC_ONBOARDING", "ADMIN_KYC_DISTRIBUTOR", "ADMIN_KYC_SD",
         "ADMIN_MON_SERVICES", "ADMIN_MON_API_LOGS", "ADMIN_MON_QUEUES",
         "ADMIN_ERR_API_LOGS", "ADMIN_ERR_REVERSALS",
-        "ADMIN_RPT_TXNS", "ADMIN_RPT_PAYIN", "ADMIN_RPT_PAYOUT",
+        "ADMIN_RPT_TXNS", "ADMIN_RPT_PAYIN", "ADMIN_RPT_RECHARGE", "ADMIN_RPT_PAYOUT",
     },
 }
 
@@ -284,7 +286,11 @@ SERVICE_SUBMENU_PATHS: Dict[str, List[str]] = {
         "/retailer/reports/settlement",
         "/retailer/settlements",
     ],
-    "RECHARGE": ["/retailer/recharge"],
+    "RECHARGE": [
+        "/retailer/recharge",
+        "/retailer/reports/recharge-transactions",
+        "/retailer/reports/recharge",
+    ],
     "AEPS": ["/retailer/aeps"],
     "BBPS": ["/retailer/bbps"],
     "UPI": ["/retailer/upi"],
@@ -303,6 +309,8 @@ class ResolvedFavoriteIdentity:
     is_super_admin: bool
     actor_email: str
     retailer_code: Optional[str] = None
+    retailer_name: Optional[str] = None
+    user_public_id: Optional[str] = None
 
 
 SERVICE_REF_ID_MAP: Dict[str, int] = {
@@ -712,6 +720,7 @@ class MenuFavoriteService:
         # Resolve authoritative numeric user_ref_id and retailer_ref_id
         retailer_ref_id: Optional[int] = None
         retailer_code: Optional[str] = None
+        retailer_name: Optional[str] = None
         if is_admin:
             if admin_rec:
                 user_ref_id = int(getattr(admin_rec, "admin_user_ref_id", None) or admin_rec.id)
@@ -726,6 +735,15 @@ class MenuFavoriteService:
                 retailer_code = retailer_rec.retailer_code
                 user_ref_id = retailer_ref_id
                 actor_email = str(token_payload.get("email") or retailer_rec.retailer_code or sub_str)
+                cand_ret_name = (
+                    getattr(retailer_rec, "owner_name", None)
+                    or getattr(retailer_rec, "store_name", None)
+                    or ""
+                ).strip()
+                if cand_ret_name and (
+                    not retailer_code or cand_ret_name.upper() != str(retailer_code).strip().upper()
+                ):
+                    retailer_name = cand_ret_name
             else:
                 tok_ret_ref = token_payload.get("retailer_ref_id") or token_payload.get("user_ref_id")
                 if tok_ret_ref and str(tok_ret_ref).isdigit():
@@ -738,6 +756,14 @@ class MenuFavoriteService:
                 user_ref_id = retailer_ref_id
                 actor_email = str(token_payload.get("email") or token_payload.get("mobile") or sub_str)
 
+        resolved_public_id: Optional[str] = None
+        if is_admin and admin_rec and getattr(admin_rec, "public_id", None):
+            resolved_public_id = str(admin_rec.public_id)
+        elif not is_admin and retailer_rec and getattr(retailer_rec, "public_id", None):
+            resolved_public_id = str(retailer_rec.public_id)
+        elif sub_str:
+            resolved_public_id = sub_str
+
         return ResolvedFavoriteIdentity(
             company_ref_id=int(effective_comp_ref),
             user_ref_id=int(user_ref_id),
@@ -749,6 +775,8 @@ class MenuFavoriteService:
             is_super_admin=is_super_admin,
             actor_email=actor_email,
             retailer_code=retailer_code,
+            retailer_name=retailer_name,
+            user_public_id=resolved_public_id,
         )
 
     @classmethod

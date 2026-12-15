@@ -37,6 +37,7 @@ from app.infrastructure.db.models import (
     DistributorModel, SuperDistributorModel
 )
 from app.application.wallet_balance_service import WalletBalanceAdjustmentService, WalletAdjustmentDTO
+from app.application.service_test_mode import ServiceTestModeGuard, ServiceTestWalletEngine
 
 logger = logging.getLogger("unisus_pay_service")
 
@@ -584,12 +585,51 @@ class UnisusPayService:
         }
 
     @classmethod
+    def _build_mock_qrs(cls, amount: Optional[float] = None, qr_type: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Deterministic simulated Static & Dynamic QRs for Test Mode (0 external API calls)."""
+        dummy_png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        qrs = [
+            {
+                "qr_id": "TEST-STATIC-QR-01",
+                "title": "Test Mode Static Collection QR (Near4You)",
+                "qr_type": "STATIC",
+                "qr_image_base64": dummy_png_b64,
+                "qr_data_url": f"data:image/png;base64,{dummy_png_b64}",
+                "is_default_qr": True,
+                "is_mock": True,
+                "execution_mode": "TEST",
+                "upi_uri": "upi://pay?pa=near4you.test@mockupi&pn=Near4You%20Test&tr=TESTSTATIC01",
+            },
+            {
+                "qr_id": f"TEST-DYNAMIC-QR-{uuid.uuid4().hex[:6].upper()}",
+                "title": f"Test Mode Dynamic QR{f' (₹{amount:.2f})' if amount else ''}",
+                "qr_type": "DYNAMIC",
+                "amount": float(amount) if amount else None,
+                "qr_image_base64": dummy_png_b64,
+                "qr_data_url": f"data:image/png;base64,{dummy_png_b64}",
+                "is_default_qr": False,
+                "is_mock": True,
+                "execution_mode": "TEST",
+                "expires_in_seconds": 300,
+                "upi_uri": f"upi://pay?pa=near4you.test@mockupi&pn=Near4You%20Test&am={float(amount or 100.0):.2f}&cu=INR&tr=TESTDYN",
+            },
+        ]
+        if qr_type and qr_type.strip().upper() in ("STATIC", "DYNAMIC"):
+            target_t = qr_type.strip().upper()
+            qrs = [q for q in qrs if q["qr_type"] == target_t]
+        return qrs
+
+    @classmethod
     async def fetch_and_sync_qr_codes(cls, db: AsyncSession) -> List[Dict[str, Any]]:
         """
         Fetches QR code list from POST /api/apiclient/qr-code (Admin only, max 3x/day)
         and replaces locally stored QRs per integration guide instructions.
         Does NOT burn daily quota when partner API fails or returns QR DOWN / empty results.
         """
+        qr_mode = await ServiceTestModeGuard.resolve(db, SATHUS_COMPANY_REF_ID, "QR_CODE")
+        if qr_mode.is_test_mode:
+            return cls._build_mock_qrs()
+
         await cls.ensure_tables(db)
         status_info = await cls.get_qr_sync_status(db)
         if status_info["used_today"] >= cls.MAX_QR_SYNC_PER_DAY:
@@ -741,11 +781,20 @@ class UnisusPayService:
         return saved_list
 
     @classmethod
-    async def get_active_qrs_for_sathus(cls, db: AsyncSession) -> List[Dict[str, Any]]:
+    async def get_active_qrs_for_sathus(
+        cls,
+        db: AsyncSession,
+        amount: Optional[float] = None,
+        qr_type: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
         """
-        Retrieves locally stored Unisus Pay collection QRs for Sathus Company.
+        Retrieves locally stored or Test Mode Unisus Pay collection QRs for Sathus Company.
         Normalizes image payloads and marks partner 'QR DOWN' or invalid images cleanly.
         """
+        qr_mode = await ServiceTestModeGuard.resolve(db, SATHUS_COMPANY_REF_ID, "QR_CODE")
+        if qr_mode.is_test_mode:
+            return cls._build_mock_qrs(amount=amount, qr_type=qr_type)
+
         await cls.ensure_tables(db)
         stmt = select(UnisusPayQrCodeModel).where(
             UnisusPayQrCodeModel.company_id == SATHUS_COMPANY_ID,
@@ -901,11 +950,119 @@ class UnisusPayService:
 
             topup_request_id = None
             if unisus_pr:
-                unisus_pr.status = status_val
                 unisus_pr.admin_remark = admin_remark
                 unisus_pr.raw_callback = payload
                 unisus_pr.callback_received_at = datetime.now(timezone.utc)
                 topup_request_id = unisus_pr.topup_request_id
+
+            qr_mode = await ServiceTestModeGuard.resolve(db, SATHUS_COMPANY_REF_ID, "QR_CODE")
+            is_mock_pr = bool(
+                (unisus_pr and isinstance(unisus_pr.raw_response, dict) and unisus_pr.raw_response.get("is_mock"))
+                or str(ref_no or "").upper().startswith(("TEST-", "MOCKQR-"))
+                or str(topup_request_id or "").upper().startswith("TEST-TOPUP-")
+            )
+            if is_mock_pr and not qr_mode.is_test_mode:
+                await db.commit()
+                return {
+                    "event": "PAYMENT_REQUEST_STATUS",
+                    "status": "BLOCKED_MOCK_IN_LIVE",
+                    "reference_no": ref_no,
+                }
+            if qr_mode.is_test_mode or is_mock_pr:
+                if not unisus_pr:
+                    await db.commit()
+                    return {
+                        "event": "PAYMENT_REQUEST_STATUS",
+                        "status": "RECORD_NOT_FOUND",
+                        "is_mock": True,
+                        "execution_mode": "TEST",
+                        "reference_no": ref_no,
+                    }
+                if unisus_pr.status in ("APPROVED", "SUCCESS"):
+                    await db.commit()
+                    return {
+                        "event": "PAYMENT_REQUEST_STATUS",
+                        "status": "ALREADY_APPROVED",
+                        "duplicate_ignored": True,
+                        "is_mock": True,
+                        "execution_mode": "TEST",
+                        "reference_no": ref_no,
+                    }
+                if status_val == "SUCCESS":
+                    gross_amt = float(amount) if amount else float(unisus_pr.amount)
+                    if float(getattr(unisus_pr, "net_amount", 0) or 0) > 0:
+                        approved_amt = float(unisus_pr.net_amount)
+                    else:
+                        mdr_calc = await cls.calculate_mdr(db, gross_amt)
+                        approved_amt = float(mdr_calc["net_amount"])
+                    meta = unisus_pr.raw_response if isinstance(unisus_pr.raw_response, dict) else {}
+                    ret_uuid = uuid.UUID(str(meta.get("user_id") or unisus_pr.user_id))
+                    ret_ref_id = int(meta.get("user_ref_id") or unisus_pr.retailer_ref_id or 0)
+                    utype_ref = int(meta.get("user_type_ref_id") or 2)
+                    w_adj = await ServiceTestWalletEngine.adjust_balance(
+                        db,
+                        cmp_ref_id=int(unisus_pr.company_ref_id or SATHUS_COMPANY_REF_ID),
+                        user_type_ref_id=utype_ref,
+                        user_ref_id=ret_ref_id,
+                        retailer_uuid=ret_uuid,
+                        retailer_code=unisus_pr.user_code,
+                        order_id=unisus_pr.reference_no,
+                        ledger_txn_id=f"TQR-{unisus_pr.reference_no}",
+                        entry_type="CREDIT",
+                        amount=approved_amt,
+                        service_name="QR_CODE_TEST",
+                        narration=f"[TEST MODE] QR Collection Credit {unisus_pr.reference_no} (Gross ₹{gross_amt:.2f}, Net ₹{approved_amt:.2f})",
+                        mock_scenario="SUCCESS",
+                        principal_amount=gross_amt,
+                        service_fee_amount=float(unisus_pr.mdr_amount or 0.0),
+                        gst_amount=float(unisus_pr.gst_amount or 0.0),
+                    )
+                    unisus_pr.status = "SUCCESS"
+                    await db.commit()
+                    return {
+                        "event": "PAYMENT_REQUEST_STATUS",
+                        "status": "SUCCESS_SETTLED",
+                        "is_mock": True,
+                        "execution_mode": "TEST",
+                        "reference_no": unisus_pr.reference_no,
+                        "credit_applied": True,
+                        "approved_amount": approved_amt,
+                        "test_wallet_balance_before": float(w_adj.balance_before),
+                        "test_wallet_balance_after": float(w_adj.balance_after),
+                    }
+                if status_val in ("EXPIRED", "EXPIRY"):
+                    unisus_pr.status = "EXPIRED"
+                    await db.commit()
+                    return {
+                        "event": "PAYMENT_REQUEST_STATUS",
+                        "status": "EXPIRED",
+                        "is_mock": True,
+                        "execution_mode": "TEST",
+                        "reference_no": unisus_pr.reference_no,
+                    }
+                if status_val == "PENDING":
+                    unisus_pr.status = "PENDING"
+                    await db.commit()
+                    return {
+                        "event": "PAYMENT_REQUEST_STATUS",
+                        "status": "PENDING",
+                        "is_mock": True,
+                        "execution_mode": "TEST",
+                        "reference_no": unisus_pr.reference_no,
+                    }
+                unisus_pr.status = "FAILED"
+                await db.commit()
+                return {
+                    "event": "PAYMENT_REQUEST_STATUS",
+                    "status": "MARKED_REJECTED",
+                    "is_mock": True,
+                    "execution_mode": "TEST",
+                    "reference_no": unisus_pr.reference_no,
+                    "rejection_reason": admin_remark or "Simulated QR payment failed",
+                }
+
+            if unisus_pr:
+                unisus_pr.status = status_val
 
             # 2. Locate corresponding TopupRequestModel
             topup_stmt = select(TopupRequestModel).where(

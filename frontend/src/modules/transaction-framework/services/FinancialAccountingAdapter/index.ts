@@ -84,6 +84,7 @@ export interface ProcessTransactionParams {
   idempotencyKey?: string;
   walletBalance?: number;
   beneficiaryMonthlyRemaining?: number;
+  mockScenario?: string;
 }
 
 export interface FinancialProcessResult {
@@ -103,6 +104,8 @@ export interface FinancialProcessResult {
   receiptSignature?: string;
   whatsappStatus?: string;
   errorMessage?: string;
+  isMock?: boolean;
+  executionMode?: string;
   ledgers: {
     walletLedgerId: string;
     payoutLedgerId: string;
@@ -371,7 +374,8 @@ class FinancialAccountingService {
         user_ref_id: userRefId ? Number(userRefId) : null,
         user_type_ref_id: Number(userTypeRefId || 2),
         retailer_ref_id: userRefId ? Number(userRefId) : null,
-        tenant_id: (typeof window !== "undefined" && typeof localStorage !== "undefined" ? (() => { try { return localStorage.getItem("p2p_tenant_id"); } catch { return null; } })() : null) || null
+        tenant_id: (typeof window !== "undefined" && typeof localStorage !== "undefined" ? (() => { try { return localStorage.getItem("p2p_tenant_id"); } catch { return null; } })() : null) || null,
+        ...(params.mockScenario ? { mock_scenario: params.mockScenario } : {}),
       };
 
       const reqHeaders: Record<string, string> = {
@@ -477,6 +481,8 @@ class FinancialAccountingService {
             receiptUrl: apiData.receipt_url || apiData.data?.receipt_url,
             receiptSignature: apiData.receipt_signature || apiData.data?.receipt_signature,
             whatsappStatus: apiData.whatsapp_status || apiData.data?.whatsapp_status,
+            isMock: Boolean(apiData.is_mock ?? apiData.data?.is_mock),
+            executionMode: apiData.execution_mode || apiData.data?.execution_mode,
             ledgers: {
               walletLedgerId: `LEDG-WAL-${apiData.transaction_number || Date.now()}`,
               payoutLedgerId: `LEDG-PAY-${apiData.transaction_number || Date.now()}`,
@@ -506,6 +512,8 @@ class FinancialAccountingService {
             receiptUrl: apiData.receipt_url || apiData.data?.receipt_url,
             receiptSignature: apiData.receipt_signature || apiData.data?.receipt_signature,
             whatsappStatus: apiData.whatsapp_status || apiData.data?.whatsapp_status,
+            isMock: Boolean(apiData.is_mock ?? apiData.data?.is_mock),
+            executionMode: apiData.execution_mode || apiData.data?.execution_mode,
             ledgers: {
               walletLedgerId: `LEDG-WAL-${apiData.transaction_number || Date.now()}`,
               payoutLedgerId: `LEDG-PAY-${apiData.transaction_number || Date.now()}`,

@@ -435,8 +435,29 @@ async def get_retailer_header_wallet(
     blocked_balance = 0.00
     is_initialized = False
 
-    # 1. Authoritative Stored Procedure: public.get_user_wallet
-    if ret_ref and db:
+    # 1. Authoritative ORM / SQL lookup on RetailerWalletModel (matching wallet_balance_update SP: is_active=TRUE, ORDER BY id ASC)
+    if (pub_id or ret_ref) and db:
+        try:
+            wal_conds = []
+            if pub_id:
+                wal_conds.append(RetailerWalletModel.retailer_id == pub_id)
+            if ret_ref:
+                wal_conds.append(RetailerWalletModel.user_ref_id == int(ret_ref))
+            wal_stmt = select(RetailerWalletModel).where(
+                or_(*wal_conds),
+                RetailerWalletModel.is_active == True,
+                RetailerWalletModel.is_deleted == False
+            ).order_by(RetailerWalletModel.id.asc())
+            wal_obj = (await db.execute(wal_stmt)).scalars().first()
+            if wal_obj:
+                wallet_balance = float(wal_obj.wallet_balance)
+                blocked_balance = 0.00
+                is_initialized = True
+        except Exception as e:
+            logger.warning(f"Wallet balance lookup exception: {e}")
+
+    # 2. Stored Procedure fallback: public.get_user_wallet (PostgreSQL)
+    if not is_initialized and ret_ref and db:
         try:
             sp_res = await db.execute(
                 text("SELECT wallet_balance, is_frozen, is_active, wallet_status FROM public.get_user_wallet(:uid, :utype)"),
@@ -449,26 +470,6 @@ async def get_retailer_header_wallet(
                 is_initialized = True
         except Exception as e_sp:
             logger.warning(f"get_user_wallet SP lookup notice: {e_sp}")
-
-    # 2. ORM lookup on RetailerWalletModel (by retailer_id or user_ref_id)
-    if not is_initialized and (pub_id or ret_ref) and db:
-        try:
-            wal_conds = []
-            if pub_id:
-                wal_conds.append(RetailerWalletModel.retailer_id == pub_id)
-            if ret_ref:
-                wal_conds.append(RetailerWalletModel.user_ref_id == int(ret_ref))
-            wal_stmt = select(RetailerWalletModel).where(
-                or_(*wal_conds),
-                RetailerWalletModel.is_deleted == False
-            ).order_by(RetailerWalletModel.id.desc())
-            wal_obj = (await db.execute(wal_stmt)).scalars().first()
-            if wal_obj:
-                wallet_balance = float(wal_obj.wallet_balance)
-                blocked_balance = 0.00
-                is_initialized = True
-        except Exception as e:
-            logger.warning(f"Wallet balance lookup exception: {e}")
 
     # 3. Fallback lookup by retailer_code if still not initialized
     if not is_initialized and ctx.get("retailer_id") and db:
@@ -485,8 +486,9 @@ async def get_retailer_header_wallet(
                         RetailerWalletModel.retailer_id == ret_row.public_id,
                         RetailerWalletModel.user_ref_id == ret_row.retailer_ref_id
                     ),
+                    RetailerWalletModel.is_active == True,
                     RetailerWalletModel.is_deleted == False
-                ).order_by(RetailerWalletModel.id.desc())
+                ).order_by(RetailerWalletModel.id.asc())
                 wal_obj = (await db.execute(wal_stmt)).scalars().first()
                 if wal_obj:
                     wallet_balance = float(wal_obj.wallet_balance)
@@ -611,6 +613,23 @@ async def get_retailer_header_wallet(
 
     resolved_photo = direct_photo_url or (f"/api/v1/retailer/profile/photo-image?retailer_id={target_id_for_photo}" if target_id_for_photo else None)
 
+    from app.application.wallet_reconciliation_service import WalletReconciliationService
+    recon_summary = None
+    test_wallet_balance = 0.00
+    if db and (pub_id or ret_ref):
+        try:
+            recon_summary = await WalletReconciliationService.get_wallet_ledger_reconciliation(
+                db,
+                retailer_uuid=pub_id,
+                retailer_ref_id=int(ret_ref) if ret_ref else None,
+                company_ref_id=int(comp_ref) if comp_ref else None,
+                tenant_ref_id=int(ctx["tenant_ref_id"]) if ctx.get("tenant_ref_id") else None,
+                user_type_ref_id=int(ctx.get("user_type_ref_id") or 2),
+            )
+            test_wallet_balance = float(recon_summary["test_wallet"]["db_balance"] or 0.0)
+        except Exception as e_rec:
+            logger.warning(f"Header wallet reconciliation notice: {e_rec}")
+
     return {
         # Top-level flattened fields for WalletSyncProvider compatibility
         "greeting": greeting,
@@ -625,8 +644,11 @@ async def get_retailer_header_wallet(
         "active_status": ctx.get("active_status", False),
         "is_approved": ctx.get("approve_status", False),
         "wallet_balance": round(float(wallet_balance), 2),
+        "main_wallet_balance": round(float(wallet_balance), 2),
+        "test_wallet_balance": round(float(test_wallet_balance), 2),
         "available_balance": round(float(available_balance), 2),
         "blocked_balance": round(float(blocked_balance), 2),
+        "wallet_reconciliation": recon_summary,
         "todays_debit": todays_debit,
         "todays_credit": todays_credit,
         "todays_transfer": combined_volume,
@@ -660,6 +682,7 @@ async def get_retailer_header_wallet(
         },
         "wallet": {
             "main_balance": round(float(wallet_balance), 2),
+            "test_balance": round(float(test_wallet_balance), 2),
             "wallet_balance": round(float(wallet_balance), 2),
             "available_balance": round(float(available_balance), 2),
             "blocked_balance": round(float(blocked_balance), 2),
@@ -705,21 +728,9 @@ async def get_fast_wallet_balance(
     ret_ref = ctx.get("retailer_ref_id") or ctx.get("user_ref_id")
 
     wallet_balance = 0.00
-    # 1. Authoritative Stored Procedure: public.get_user_wallet
-    if ret_ref and db:
-        try:
-            sp_res = await db.execute(
-                text("SELECT wallet_balance FROM public.get_user_wallet(:uid, :utype)"),
-                {"uid": int(ret_ref), "utype": int(ctx.get("user_type_ref_id") or 2)}
-            )
-            sp_row = sp_res.fetchone()
-            if sp_row and sp_row.wallet_balance is not None:
-                wallet_balance = float(sp_row.wallet_balance)
-        except Exception as e_sp:
-            logger.warning(f"Fast wallet SP lookup notice: {e_sp}")
-
-    # 2. ORM lookup on RetailerWalletModel
-    if wallet_balance == 0.00 and (pub_id or ret_ref) and db:
+    is_initialized_fast = False
+    # 1. ORM lookup on RetailerWalletModel (matching wallet_balance_update SP: is_active=TRUE, ORDER BY id ASC)
+    if (pub_id or ret_ref) and db:
         try:
             wal_conds = []
             if pub_id:
@@ -728,14 +739,31 @@ async def get_fast_wallet_balance(
                 wal_conds.append(RetailerWalletModel.user_ref_id == int(ret_ref))
             wal_stmt = select(RetailerWalletModel.wallet_balance).where(
                 or_(*wal_conds),
+                RetailerWalletModel.is_active == True,
                 RetailerWalletModel.is_deleted == False
-            ).order_by(RetailerWalletModel.id.desc())
+            ).order_by(RetailerWalletModel.id.asc())
             w_res = (await db.execute(wal_stmt)).scalar()
             if w_res is not None:
                 wallet_balance = float(w_res)
+                is_initialized_fast = True
         except Exception as e:
             logger.warning(f"Fast wallet lookup notice: {e}")
-    elif wallet_balance == 0.00 and ctx.get("retailer_id") and db:
+
+    # 2. Authoritative Stored Procedure fallback: public.get_user_wallet
+    if not is_initialized_fast and ret_ref and db:
+        try:
+            sp_res = await db.execute(
+                text("SELECT wallet_balance FROM public.get_user_wallet(:uid, :utype)"),
+                {"uid": int(ret_ref), "utype": int(ctx.get("user_type_ref_id") or 2)}
+            )
+            sp_row = sp_res.fetchone()
+            if sp_row and sp_row.wallet_balance is not None:
+                wallet_balance = float(sp_row.wallet_balance)
+                is_initialized_fast = True
+        except Exception as e_sp:
+            logger.warning(f"Fast wallet SP lookup notice: {e_sp}")
+
+    if not is_initialized_fast and ctx.get("retailer_id") and db:
         try:
             target_code = ctx.get("retailer_id")
             ret_lookup = select(RetailerModel).where(
@@ -752,8 +780,9 @@ async def get_fast_wallet_balance(
                         RetailerWalletModel.retailer_id == ret_row.public_id,
                         RetailerWalletModel.user_ref_id == ret_row.retailer_ref_id
                     ),
+                    RetailerWalletModel.is_active == True,
                     RetailerWalletModel.is_deleted == False
-                ).order_by(RetailerWalletModel.id.desc())
+                ).order_by(RetailerWalletModel.id.asc())
                 w_res = (await db.execute(wal_stmt)).scalar()
                 if w_res is not None:
                     wallet_balance = float(w_res)

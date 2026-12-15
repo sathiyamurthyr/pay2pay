@@ -23,12 +23,19 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, status
+
+_STATUS_422 = getattr(status, "HTTP_422_UNPROCESSABLE_CONTENT", 422)
 from sqlalchemy import or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.menu_favorite_service import ResolvedFavoriteIdentity
 from app.application.payin_mdr_service import PayInMdrService
+from app.application.service_test_mode import (
+    ServiceTestModeGuard,
+    ServiceTestWalletEngine,
+    is_authorized_test_controller,
+)
 from app.core.config import settings
 from app.core.security import decrypt_receipt_token, encrypt_receipt_token
 from app.infrastructure.db.bank_master_models import BankMasterModel
@@ -83,7 +90,7 @@ def normalize_mobile(raw_mobile: str) -> str:
         digits = digits[1:]
     if not re.fullmatch(r"[6-9]\d{9}", digits):
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            status_code=_STATUS_422,
             detail="Please enter a valid 10-digit Indian mobile number.",
         )
     return digits
@@ -110,12 +117,12 @@ def normalize_and_validate_card_number(raw_card_number: str) -> Tuple[str, str, 
     digits = re.sub(r"\D", "", str(raw_card_number or ""))
     if len(digits) < 13 or len(digits) > 19:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            status_code=_STATUS_422,
             detail="Card number must contain between 13 and 19 digits.",
         )
     if not luhn_check(digits):
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            status_code=_STATUS_422,
             detail="Invalid credit card number (checksum verification failed).",
         )
     last4 = digits[-4:]
@@ -147,18 +154,18 @@ def parse_day_of_month(raw_val: Any, field_label: str) -> int:
                 day = datetime.strptime(cleaned[:10], "%Y-%m-%d").day
             except ValueError:
                 raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    status_code=_STATUS_422,
                     detail=f"{field_label} must be a valid day of month (1-31) or YYYY-MM-DD date.",
                 )
     else:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            status_code=_STATUS_422,
             detail=f"{field_label} must be a valid day of month (1-31).",
         )
 
     if day < 1 or day > 31:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            status_code=_STATUS_422,
             detail=f"{field_label} must be between 1 and 31.",
         )
     return day
@@ -249,6 +256,31 @@ def _require_retailer_scope(identity: ResolvedFavoriteIdentity) -> Tuple[int, in
             detail="Authenticated retailer & company context is required for Credit Card Management.",
         )
     return int(identity.company_ref_id), int(identity.retailer_ref_id)
+
+
+def _resolve_actor_uuid(
+    identity: ResolvedFavoriteIdentity,
+    *,
+    company_ref_id: int,
+    retailer_ref_id: int,
+    token_payload: Optional[Dict[str, Any]] = None,
+    db_public_id: Any = None,
+) -> uuid.UUID:
+    """Safely resolves a valid UUID for the authenticated retailer across JWT, DB, and test stubs."""
+    candidates = [
+        db_public_id,
+        (token_payload or {}).get("sub") if isinstance(token_payload, dict) else None,
+        getattr(identity, "user_public_id", None),
+    ]
+    for cand in candidates:
+        if isinstance(cand, uuid.UUID):
+            return cand
+        if cand:
+            try:
+                return uuid.UUID(str(cand))
+            except (ValueError, TypeError):
+                continue
+    return uuid.uuid5(uuid.NAMESPACE_DNS, f"near4you.retailer.{int(company_ref_id)}.{int(retailer_ref_id)}")
 
 
 async def _resolve_tenant_uuid(
@@ -669,7 +701,7 @@ class RetailerCardService:
         clean_name = re.sub(r"\s+", " ", str(card_name or "")).strip()
         if len(clean_name) < 2 or len(clean_name) > 150:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                status_code=_STATUS_422,
                 detail="Cardholder Name must be between 2 and 150 characters.",
             )
 
@@ -709,7 +741,7 @@ class RetailerCardService:
         clean_bank = re.sub(r"\s+", " ", str(bank_name or "")).strip()
         if not clean_bank and not bank_id:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                status_code=_STATUS_422,
                 detail="Bank Name is required.",
             )
         resolved_bank_id = bank_id
@@ -889,25 +921,30 @@ class RetailerCardService:
         clean_biller_id = str(biller_id or "").strip()
         if len(clean_biller_id) < 2:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                status_code=_STATUS_422,
                 detail="Please select a valid Credit Card Biller.",
             )
 
         clean_mobile = str(mobile_no or "").strip()
         if not clean_mobile.isdigit() or len(clean_mobile) != 10:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                status_code=_STATUS_422,
                 detail="Enter a valid 10-digit registered mobile number.",
             )
 
         raw_card = str(card_number or "").replace(" ", "").replace("-", "").strip()
         if not raw_card.isdigit() or not (15 <= len(raw_card) <= 16):
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                status_code=_STATUS_422,
                 detail="Enter a valid 15 or 16-digit credit card number.",
             )
 
-        user_uuid = uuid.UUID(str(token_payload.get("sub") or identity.user_public_id))
+        user_uuid = _resolve_actor_uuid(
+            identity,
+            company_ref_id=company_ref_id,
+            retailer_ref_id=retailer_ref_id,
+            token_payload=token_payload,
+        )
         user_ref_id = int(identity.retailer_ref_id or identity.user_ref_id or 0)
         user_type_ref_id = int(identity.user_type_ref_id or 2)
 
@@ -929,9 +966,9 @@ class RetailerCardService:
         except PermissionError as pe:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(pe))
         except ValueError as ve:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(ve))
+            raise HTTPException(status_code=_STATUS_422, detail=str(ve))
         except RuntimeError as re_err:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(re_err))
+            raise HTTPException(status_code=_STATUS_422, detail=str(re_err))
 
         return await cls.upsert_card_from_bbps_fetch(
             db,
@@ -1179,18 +1216,23 @@ class RetailerCardService:
 
         if not row.encrypted_card_ref or not row.biller_id:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                status_code=_STATUS_422,
                 detail="This saved card does not have a secure BBPS card reference. Please fetch the bill once with your card number to link it.",
             )
 
         decrypted = decrypt_receipt_token(row.encrypted_card_ref)
         if not decrypted or not decrypted.get("card"):
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                status_code=_STATUS_422,
                 detail="Unable to decrypt secure card reference. Please re-verify the card.",
             )
 
-        user_uuid = uuid.UUID(str(token_payload.get("sub") or identity.user_public_id))
+        user_uuid = _resolve_actor_uuid(
+            identity,
+            company_ref_id=company_ref_id,
+            retailer_ref_id=retailer_ref_id,
+            token_payload=token_payload,
+        )
         user_ref_id = int(identity.retailer_ref_id or identity.user_ref_id or 0)
         user_type_ref_id = int(identity.user_type_ref_id or 2)
 
@@ -1211,9 +1253,9 @@ class RetailerCardService:
         except PermissionError as pe:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(pe))
         except ValueError as ve:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(ve))
+            raise HTTPException(status_code=_STATUS_422, detail=str(ve))
         except RuntimeError as re_err:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(re_err))
+            raise HTTPException(status_code=_STATUS_422, detail=str(re_err))
 
         row.latest_bill_number = str(fetched_bill.get("bill_number") or "")[:100] or row.latest_bill_number
         row.latest_bill_date = str(fetched_bill.get("bill_date") or "")[:30] or row.latest_bill_date
@@ -1301,7 +1343,7 @@ class RetailerCardService:
             clean_name = re.sub(r"\s+", " ", card_name).strip()
             if len(clean_name) < 2 or len(clean_name) > 150:
                 raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    status_code=_STATUS_422,
                     detail="Cardholder Name must be between 2 and 150 characters.",
                 )
             row.card_name = clean_name
@@ -1317,7 +1359,7 @@ class RetailerCardService:
         if bill_amount is not None:
             if float(bill_amount) < 0:
                 raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    status_code=_STATUS_422,
                     detail="Bill amount cannot be negative.",
                 )
             row.bill_amount = round(float(bill_amount), 2)
@@ -1575,7 +1617,7 @@ class RetailerCardService:
             bill_amt = raw_amt.quantize(two_places, rounding=ROUND_HALF_UP)
             if bill_amt <= Decimal("0.00"):
                 raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    status_code=_STATUS_422,
                     detail=f"Please enter a valid bill amount (> ₹0) for {row.masked_card_no}.",
                 )
 
@@ -1647,6 +1689,9 @@ class RetailerCardService:
         confirmed: bool,
         mode: str = "SINGLE",
         reference_date: Optional[date] = None,
+        mock_scenario: Optional[str] = None,
+        allow_mock_scenario_control: bool = False,
+        idempotency_key: Optional[str] = None,
     ) -> Dict[str, Any]:
         if not confirmed:
             raise HTTPException(
@@ -1654,9 +1699,301 @@ class RetailerCardService:
                 detail="Please confirm the total payable amount before proceeding.",
             )
 
-        quote = await cls.quote_bill_payments(db, identity, items, reference_date=reference_date)
         company_ref_id, retailer_ref_id = _require_retailer_scope(identity)
+        clean_idem = (idempotency_key or "").strip()[:100] or None
+        if clean_idem:
+            prev_rows = (
+                await db.execute(
+                    select(RetailerCardAuditLogModel)
+                    .where(
+                        RetailerCardAuditLogModel.company_ref_id == company_ref_id,
+                        RetailerCardAuditLogModel.retailer_ref_id == retailer_ref_id,
+                        RetailerCardAuditLogModel.action == "TEST_PAYMENT_BATCH",
+                    )
+                    .order_by(RetailerCardAuditLogModel.ref_id.desc())
+                    .limit(25)
+                )
+            ).scalars().all()
+            for p_row in prev_rows:
+                if not p_row.details_json:
+                    continue
+                try:
+                    p_data = json.loads(p_row.details_json)
+                    if p_data.get("idempotency_key") == clean_idem and isinstance(p_data.get("response"), dict):
+                        cached = dict(p_data["response"])
+                        cached["idempotent_replay"] = True
+                        return cached
+                except Exception:
+                    continue
+
+        quote = await cls.quote_bill_payments(db, identity, items, reference_date=reference_date)
         tenant_uuid = await _resolve_tenant_uuid(db, company_ref_id, retailer_ref_id)
+        cc_mode = await ServiceTestModeGuard.resolve(db, company_ref_id, "CREDIT_CARD")
+
+        item_scenarios: Dict[int, str] = {}
+        for raw_it in items:
+            try:
+                cid_k = int(raw_it.get("card_ref_id"))
+            except (TypeError, ValueError):
+                continue
+            raw_sc = raw_it.get("mock_scenario") or mock_scenario or "SUCCESS"
+            item_scenarios[cid_k] = (
+                str(raw_sc).strip().upper()
+                if (allow_mock_scenario_control and raw_sc)
+                else "SUCCESS"
+            )
+
+        if cc_mode.is_test_mode:
+            ret_row = (
+                await db.execute(
+                    select(RetailerModel).where(RetailerModel.retailer_ref_id == retailer_ref_id)
+                )
+            ).scalars().first()
+            retailer_uuid = _resolve_actor_uuid(
+                identity,
+                company_ref_id=company_ref_id,
+                retailer_ref_id=retailer_ref_id,
+                db_public_id=getattr(ret_row, "public_id", None),
+            )
+            ret_code_str = getattr(ret_row, "retailer_code", None) or identity.retailer_code
+            ret_name_str = (
+                getattr(ret_row, "owner_name", None)
+                or getattr(ret_row, "store_name", None)
+                or getattr(identity, "retailer_name", None)
+                or identity.actor_email
+            )
+
+            bal_before_batch = await ServiceTestWalletEngine.get_balance(
+                db,
+                cmp_ref_id=company_ref_id,
+                user_type_ref_id=int(identity.user_type_ref_id or 2),
+                user_ref_id=int(retailer_ref_id),
+                retailer_uuid=retailer_uuid,
+            )
+            grand_total = float(quote["summary"]["grand_total"])
+            batch_order_id = f"MOCKCC-BATCH-{uuid.uuid4().hex[:10].upper()}"
+            now_utc = datetime.now(timezone.utc)
+            now_iso = now_utc.isoformat()
+            resolved_mode = "BULK" if len(quote["items"]) > 1 else str(mode or "SINGLE").upper()
+
+            receipts: List[Dict[str, Any]] = []
+            success_count = 0
+            failed_count = 0
+            reversed_count = 0
+            pending_count = 0
+            running_bal = float(bal_before_batch)
+
+            for idx, c in enumerate(quote["items"], start=1):
+                cid = int(c["card_ref_id"])
+                card_payable = float(c["total_payable"])
+                sc = item_scenarios.get(cid, "SUCCESS")
+                card_order_id = f"MOCKCC{now_utc.strftime('%y%m%d%H%M%S')}{uuid.uuid4().hex[:6].upper()}"
+                card_tid = f"TCC{now_utc.strftime('%y%m%d')}{uuid.uuid4().hex[:8].upper()}"
+                card_prov_ref = f"MOCKPG-{uuid.uuid4().hex[:10].upper()}"
+                card_rec_ref = f"MOCKREC-{card_order_id}"
+
+                w_debit_status = "NOT_STARTED"
+                rev_status = "NONE"
+                rev_txn_id: Optional[str] = None
+                card_status = "FAILED"
+                status_msg = "Payment failed without debiting test wallet."
+
+                if sc == "FAILED_NO_DEBIT":
+                    card_status = "FAILED"
+                    w_debit_status = "NOT_STARTED"
+                    rev_status = "NONE"
+                    status_msg = "Issuer bank declined transaction before wallet debit."
+                elif running_bal < card_payable:
+                    card_status = "FAILED"
+                    w_debit_status = "NOT_STARTED"
+                    rev_status = "NONE"
+                    status_msg = f"Insufficient TEST wallet balance. Required: ₹{card_payable:.2f}, Available: ₹{running_bal:.2f}."
+                else:
+                    w_deb = await ServiceTestWalletEngine.adjust_balance(
+                        db,
+                        cmp_ref_id=company_ref_id,
+                        user_type_ref_id=int(identity.user_type_ref_id or 2),
+                        user_ref_id=int(retailer_ref_id),
+                        retailer_uuid=retailer_uuid,
+                        retailer_code=ret_code_str,
+                        order_id=card_order_id,
+                        ledger_txn_id=card_tid,
+                        entry_type="DEBIT",
+                        amount=card_payable,
+                        service_name="CC_BILL_PAY_TEST",
+                        narration=f"[TEST MODE] CC Bill Pay {c['masked_card_no']} ({resolved_mode})",
+                        mock_scenario=sc,
+                        principal_amount=float(c["bill_amount"]),
+                        service_fee_amount=float(c["service_charge"]),
+                        gst_amount=float(c["gst_amount"]),
+                    )
+                    running_bal = float(w_deb.balance_after)
+                    w_debit_status = "SUCCESS"
+
+                    if sc == "SUCCESS":
+                        card_status = "SUCCESS"
+                        status_msg = "Credit card bill payment completed successfully (TEST MODE)."
+                    elif sc in ("PENDING", "TIMEOUT"):
+                        card_status = "PENDING"
+                        status_msg = (
+                            "Gateway timeout simulated; awaiting final provider confirmation."
+                            if sc == "TIMEOUT"
+                            else "Payment submitted and awaiting biller confirmation."
+                        )
+                    elif sc == "FAILED_REFUND_PENDING":
+                        card_status = "FAILED"
+                        rev_status = "PENDING"
+                        status_msg = "Payment failed at biller after debit. Refund reversal is pending confirmation."
+                    elif sc in ("FAILED", "FAILURE", "FAIL", "REVERSED"):
+                        rev_txn_id = f"TREV-{uuid.uuid4().hex[:10].upper()}"
+                        w_rev = await ServiceTestWalletEngine.adjust_balance(
+                            db,
+                            cmp_ref_id=company_ref_id,
+                            user_type_ref_id=int(identity.user_type_ref_id or 2),
+                            user_ref_id=int(retailer_ref_id),
+                            retailer_uuid=retailer_uuid,
+                            retailer_code=ret_code_str,
+                            order_id=card_order_id,
+                            ledger_txn_id=rev_txn_id,
+                            entry_type="CREDIT",
+                            amount=card_payable,
+                            service_name="CC_BILL_PAY_REVERSAL_TEST",
+                            narration=f"[TEST MODE] Reversal for CC payment {card_order_id}",
+                            mock_scenario="REVERSED",
+                            principal_amount=float(c["bill_amount"]),
+                            service_fee_amount=float(c["service_charge"]),
+                            gst_amount=float(c["gst_amount"]),
+                        )
+                        running_bal = float(w_rev.balance_after)
+                        w_debit_status = "REVERSED"
+                        rev_status = "REVERSED"
+                        if sc == "REVERSED":
+                            card_status = "REVERSED"
+                            status_msg = "Payment failed and debited test amount was reversed to test wallet."
+                        else:
+                            card_status = "FAILED"
+                            status_msg = "Biller declined transaction. Debited amount has been refunded to your test wallet."
+                    else:
+                        card_status = "SUCCESS"
+                        status_msg = "Credit card bill payment completed successfully (TEST MODE)."
+
+                if card_status == "SUCCESS":
+                    success_count += 1
+                elif card_status == "REVERSED":
+                    reversed_count += 1
+                elif card_status == "PENDING":
+                    pending_count += 1
+                else:
+                    failed_count += 1
+
+                rec_item = {
+                    "card_ref_id": cid,
+                    "card_name": c["card_name"],
+                    "masked_card_no": c["masked_card_no"],
+                    "bank_name": c["bank_name"],
+                    "bank_short_code": c.get("bank_short_code"),
+                    "card_type": c.get("card_type") or "Credit Card",
+                    "bill_amount": float(c["bill_amount"]),
+                    "service_charge": float(c["service_charge"]),
+                    "gst_amount": float(c["gst_amount"]),
+                    "other_charges": float(c.get("other_charges") or 0),
+                    "total_payable": card_payable,
+                    "order_id": card_order_id,
+                    "tid": card_tid,
+                    "receipt_ref": card_rec_ref,
+                    "provider_ref": card_prov_ref,
+                    "status": card_status,
+                    "status_message": status_msg,
+                    "wallet_debit_status": w_debit_status,
+                    "reversal_status": rev_status,
+                    "reversal_txn_id": rev_txn_id,
+                    "payment_mode": resolved_mode,
+                    "is_mock": True,
+                    "execution_mode": "TEST",
+                    "mock_scenario": sc,
+                    "confirmed_at": now_iso,
+                    "retailer_name": ret_name_str,
+                    "retailer_code": ret_code_str,
+                    "batch_order_id": batch_order_id,
+                    "item_index": idx,
+                }
+                receipts.append(rec_item)
+
+                await cls._record_audit(
+                    db,
+                    identity=identity,
+                    tenant_id=tenant_uuid,
+                    card_ref_id=cid,
+                    action="CC_PAYMENT_RECEIPT",
+                    masked_card_no=c["masked_card_no"],
+                    details=rec_item,
+                )
+
+            total_cards = len(receipts)
+            if success_count == total_cards:
+                batch_status = "SUCCESS"
+            elif pending_count == total_cards:
+                batch_status = "PENDING"
+            elif reversed_count == total_cards:
+                batch_status = "REVERSED"
+            elif (failed_count + reversed_count) == total_cards:
+                batch_status = "FAILED"
+            else:
+                batch_status = "PARTIAL"
+
+            batch_summary = {
+                "total_selected_cards": total_cards,
+                "success_count": success_count,
+                "failed_count": failed_count,
+                "reversed_count": reversed_count,
+                "pending_count": pending_count,
+                "total_attempted_amount": grand_total,
+                "batch_status": batch_status,
+            }
+
+            primary_tid = receipts[0]["tid"] if receipts else batch_order_id
+            primary_order = receipts[0]["order_id"] if receipts else batch_order_id
+            status_word = {
+                "SUCCESS": "completed successfully",
+                "FAILED": "failed",
+                "REVERSED": "reversed",
+                "PENDING": "pending confirmation",
+                "PARTIAL": "completed with mixed outcomes",
+            }.get(batch_status, batch_status.lower())
+
+            response_payload = {
+                "status": batch_status,
+                "batch_status": batch_status,
+                "order_id": primary_order if total_cards == 1 else batch_order_id,
+                "batch_order_id": batch_order_id,
+                "tid": primary_tid,
+                "is_mock": True,
+                "execution_mode": "TEST",
+                "provider_configured": True,
+                "message": f"[TEST MODE] Credit Card {resolved_mode.lower()} payment {status_word}.",
+                "test_wallet_balance_before": float(bal_before_batch),
+                "test_wallet_balance_after": float(running_bal),
+                "batch_summary": batch_summary,
+                "receipts": receipts,
+                "quote": quote,
+            }
+
+            await cls._record_audit(
+                db,
+                identity=identity,
+                tenant_id=tenant_uuid,
+                card_ref_id=quote["items"][0]["card_ref_id"] if total_cards == 1 else None,
+                action="TEST_PAYMENT_BATCH",
+                masked_card_no=", ".join(c["masked_card_no"] for c in quote["items"])[:32],
+                details={
+                    "idempotency_key": clean_idem,
+                    "batch_order_id": batch_order_id,
+                    "batch_summary": batch_summary,
+                    "response": response_payload,
+                },
+            )
+            await db.commit()
+            return response_payload
 
         await cls._record_audit(
             db,
@@ -1675,6 +2012,7 @@ class RetailerCardService:
 
         return {
             "status": "PENDING_PROVIDER",
+            "batch_status": "PENDING_PROVIDER",
             "provider_configured": False,
             "message": "Payment gateway integration is pending. Please configure the payment provider.",
             "quote": quote,

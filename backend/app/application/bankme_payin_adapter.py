@@ -243,3 +243,141 @@ class ExistingPayInAdapter(BasePayInProviderAdapter):
     ) -> bool:
         return True
 
+
+class MockPayInAdapter(BasePayInProviderAdapter):
+    """
+    Isolated Mock PayIn Adapter for Multi-Service Test Mode.
+    Zero live HTTP requests (not even external QR image hosts).
+    """
+
+    DUMMY_QR_DATA_URL = (
+        "data:image/png;base64,"
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    )
+
+    async def initiate_payin(
+        self,
+        tid: str,
+        amount: float,
+        customer_name: str,
+        customer_mobile: str,
+        customer_email: Optional[str] = None,
+        reference_id: Optional[str] = None,
+        callback_url: Optional[str] = None,
+        payment_mode: str = "UPI",
+        note: Optional[str] = None,
+        **kwargs
+    ) -> Dict[str, Any]:
+        import uuid as _uuid
+
+        scenario = str(kwargs.get("mock_scenario") or "PENDING").strip().upper()
+        mock_ref = f"MOCKPI-{_uuid.uuid4().hex[:10].upper()}"
+        comp_ref = kwargs.get("company_ref_id", 1)
+        receipt_base = resolve_receipt_base_url(
+            company_ref_id=comp_ref,
+            request=kwargs.get("request")
+        )
+        upi_string = (
+            f"upi://pay?pa=test.merchant@mockupi&pn=Near4You%20Test"
+            f"&am={amount:.2f}&tr={tid}&tn=MockPayIn+{tid}&cu=INR"
+        )
+        checkout_url = kwargs.get("return_url") or f"{receipt_base}/r/{tid}"
+
+        if scenario == "TIMEOUT":
+            return {
+                "success": False,
+                "status": "TIMEOUT",
+                "order_id": mock_ref,
+                "bankme_ref": mock_ref,
+                "provider_ref": mock_ref,
+                "provider_reference": mock_ref,
+                "payment_url": None,
+                "qr_string": upi_string,
+                "qr_code_url": self.DUMMY_QR_DATA_URL,
+                "expires_at": None,
+                "message": "[TEST MODE] Simulated PayIn gateway timeout",
+                "raw_response": {
+                    "provider": "MOCK_PAYIN",
+                    "order_id": mock_ref,
+                    "tid": tid,
+                    "amount": amount,
+                    "scenario": "TIMEOUT",
+                    "is_mock": True,
+                    "execution_mode": "TEST",
+                },
+            }
+
+        if scenario in ("FAILED", "FAILURE", "FAIL"):
+            return {
+                "success": False,
+                "status": "FAILED",
+                "order_id": mock_ref,
+                "bankme_ref": mock_ref,
+                "provider_ref": mock_ref,
+                "provider_reference": mock_ref,
+                "payment_url": None,
+                "qr_string": upi_string,
+                "qr_code_url": self.DUMMY_QR_DATA_URL,
+                "expires_at": None,
+                "message": "[TEST MODE] Simulated PayIn gateway failure",
+                "raw_response": {
+                    "provider": "MOCK_PAYIN",
+                    "order_id": mock_ref,
+                    "tid": tid,
+                    "amount": amount,
+                    "scenario": "FAILED",
+                    "is_mock": True,
+                    "execution_mode": "TEST",
+                },
+            }
+
+        return {
+            "success": True,
+            "status": "SUCCESS" if scenario == "SUCCESS" else "PENDING",
+            "order_id": mock_ref,
+            "bankme_ref": mock_ref,
+            "provider_ref": mock_ref,
+            "provider_reference": mock_ref,
+            "payment_url": checkout_url,
+            "qr_string": upi_string,
+            "qr_code_url": self.DUMMY_QR_DATA_URL,
+            "expires_at": None,
+            "message": f"[TEST MODE] Simulated PayIn {scenario.lower()}",
+            "raw_response": {
+                "provider": "MOCK_PAYIN",
+                "order_id": mock_ref,
+                "tid": tid,
+                "utr": f"MOCKUTR{tid[-8:]}",
+                "amount": amount,
+                "scenario": scenario,
+                "is_mock": True,
+                "execution_mode": "TEST",
+            },
+        }
+
+    async def check_status(
+        self,
+        tid: str,
+        provider_ref: Optional[str] = None,
+        **kwargs
+    ) -> Dict[str, Any]:
+        scenario = str(kwargs.get("mock_scenario") or "PENDING").strip().upper()
+        return {
+            "success": True,
+            "status": scenario if scenario in ("SUCCESS", "FAILED", "PENDING") else "PENDING",
+            "tid": tid,
+            "provider_ref": provider_ref,
+            "utr": f"MOCKUTR{tid[-8:]}",
+            "provider": "MOCK_PAYIN",
+            "is_mock": True,
+        }
+
+    def verify_webhook(
+        self,
+        payload: Dict[str, Any],
+        signature: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+        raw_body: Optional[str] = None,
+    ) -> bool:
+        return True
+

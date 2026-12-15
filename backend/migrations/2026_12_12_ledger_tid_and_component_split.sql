@@ -132,7 +132,10 @@ BEGIN
         WHERE (t.retailer_id = p_retailer_id OR t.retailer_ref_id = v_retailer_ref_id OR t.user_ref_id = v_retailer_ref_id)
           AND t.txn_id = p_txn_id
           AND t.entry_type = p_entry_type
-          AND COALESCE(t.ref_id, t.txn_id) = COALESCE(p_ref_id, p_txn_id)
+          AND (
+              COALESCE(t.ref_id, t.txn_id) = COALESCE(p_ref_id, p_txn_id)
+              OR t.ref_id IN (COALESCE(p_ref_id, p_txn_id) || '-PRIN', COALESCE(p_ref_id, p_txn_id) || '-CHG', COALESCE(p_ref_id, p_txn_id) || '-GST')
+          )
     ) THEN
         RETURN QUERY SELECT FALSE, p_txn_id, 0.00::NUMERIC(18,2), 0.00::NUMERIC(18,2), p_total_amount, 'FAILED'::VARCHAR(30), 'DUPLICATE_TRANSACTION'::VARCHAR(100), FORMAT('Duplicate transaction exists for TxnID: %s, Entry: %s', p_txn_id, p_entry_type)::VARCHAR(500);
         RETURN;
@@ -222,9 +225,17 @@ BEGIN
             v_line_before := v_running_bal;
             v_line_after  := CASE WHEN p_entry_type = 'DEBIT' THEN v_line_before - v_payout_amt ELSE v_line_before + v_payout_amt END;
             v_line_narr   := LEFT(
-                COALESCE(NULLIF(TRIM(p_narration), ''), p_service_name)
-                || CASE WHEN p_entry_type = 'DEBIT' THEN ' – Principal Debit' ELSE ' – Principal Reversal Credit' END
-                || ' (TID: ' || p_txn_id || ')',
+                CASE
+                    WHEN p_service_name LIKE 'PAYOUT%' THEN
+                        CASE WHEN p_entry_type = 'DEBIT'
+                             THEN 'Payout Principal Amount (TID: ' || p_txn_id || ')'
+                             ELSE 'Reversal – Payout Principal Amount (Original TID: ' || p_txn_id || ')'
+                        END
+                    ELSE
+                        COALESCE(NULLIF(TRIM(p_narration), ''), p_service_name)
+                        || CASE WHEN p_entry_type = 'DEBIT' THEN ' – Principal Debit' ELSE ' – Principal Reversal Credit' END
+                        || ' (TID: ' || p_txn_id || ')'
+                END,
                 500
             );
             INSERT INTO public.transactions (
@@ -247,7 +258,7 @@ BEGIN
                 v_retailer_ref_id, COALESCE(p_user_type_ref_id, 2),
                 p_dist_id, p_dist_name, p_sd_id, p_sd_name, p_rm_id, p_rm_name,
                 v_distributor_ref_id, v_super_dist_ref_id, v_rm_ref_id,
-                p_vendor_id, COALESCE(p_vendor_name, 'Commercial Bank'), p_txn_id, p_ref_id, p_table_ref_id,
+                p_vendor_id, COALESCE(p_vendor_name, 'Commercial Bank'), p_txn_id, COALESCE(NULLIF(TRIM(p_ref_id), ''), p_txn_id) || '-PRIN', p_table_ref_id,
                 p_service_name, p_wallet_type, p_user_type, p_entry_type, v_payout_amt,
                 v_line_before, v_line_after, 'SUCCESS', v_line_narr,
                 v_day_key, v_week_key, v_month_key, v_quarter_key, v_year_key,
@@ -266,7 +277,7 @@ BEGIN
                 v_retailer_ref_id, COALESCE(p_user_type_ref_id, 2), p_service_name,
                 CASE WHEN p_entry_type = 'CREDIT' THEN v_payout_amt ELSE 0.00 END,
                 CASE WHEN p_entry_type = 'DEBIT' THEN v_payout_amt ELSE 0.00 END,
-                v_line_before, v_line_after, p_txn_id, 1, 'ACTIVE', NOW(), NOW(), TRUE, FALSE
+                v_line_before, v_line_after, COALESCE(NULLIF(TRIM(p_ref_id), ''), p_txn_id) || '-PRIN', 1, 'ACTIVE', NOW(), NOW(), TRUE, FALSE
             );
             v_running_bal := v_line_after;
         END IF;
@@ -275,7 +286,15 @@ BEGIN
             v_line_before := v_running_bal;
             v_line_after  := CASE WHEN p_entry_type = 'DEBIT' THEN v_line_before - v_charge_amt ELSE v_line_before + v_charge_amt END;
             v_line_narr   := LEFT(
-                p_service_name || CASE WHEN p_entry_type = 'DEBIT' THEN ' – Service Charge Debit (TID: ' ELSE ' – Service Charge Credit Reversal (Original TID: ' END || p_txn_id || ')',
+                CASE
+                    WHEN p_service_name LIKE 'PAYOUT%' THEN
+                        CASE WHEN p_entry_type = 'DEBIT'
+                             THEN 'Payout Service Charges (TID: ' || p_txn_id || ')'
+                             ELSE 'Reversal – Payout Service Charges (Original TID: ' || p_txn_id || ')'
+                        END
+                    ELSE
+                        p_service_name || CASE WHEN p_entry_type = 'DEBIT' THEN ' – Service Charge Debit (TID: ' ELSE ' – Service Charge Credit Reversal (Original TID: ' END || p_txn_id || ')'
+                END,
                 500
             );
             INSERT INTO public.transactions (
@@ -298,7 +317,7 @@ BEGIN
                 v_retailer_ref_id, COALESCE(p_user_type_ref_id, 2),
                 p_dist_id, p_dist_name, p_sd_id, p_sd_name, p_rm_id, p_rm_name,
                 v_distributor_ref_id, v_super_dist_ref_id, v_rm_ref_id,
-                p_vendor_id, COALESCE(p_vendor_name, 'Commercial Bank'), p_txn_id, p_ref_id, p_table_ref_id,
+                p_vendor_id, COALESCE(p_vendor_name, 'Commercial Bank'), p_txn_id, COALESCE(NULLIF(TRIM(p_ref_id), ''), p_txn_id) || '-CHG', p_table_ref_id,
                 p_service_name, p_wallet_type, p_user_type, p_entry_type, v_charge_amt,
                 v_line_before, v_line_after, 'SUCCESS', v_line_narr,
                 v_day_key, v_week_key, v_month_key, v_quarter_key, v_year_key,
@@ -317,7 +336,7 @@ BEGIN
                 v_retailer_ref_id, COALESCE(p_user_type_ref_id, 2), p_service_name,
                 CASE WHEN p_entry_type = 'CREDIT' THEN v_charge_amt ELSE 0.00 END,
                 CASE WHEN p_entry_type = 'DEBIT' THEN v_charge_amt ELSE 0.00 END,
-                v_line_before, v_line_after, p_txn_id, 1, 'ACTIVE', NOW(), NOW(), TRUE, FALSE
+                v_line_before, v_line_after, COALESCE(NULLIF(TRIM(p_ref_id), ''), p_txn_id) || '-CHG', 1, 'ACTIVE', NOW(), NOW(), TRUE, FALSE
             );
             v_running_bal := v_line_after;
         END IF;
@@ -326,7 +345,15 @@ BEGIN
             v_line_before := v_running_bal;
             v_line_after  := CASE WHEN p_entry_type = 'DEBIT' THEN v_line_before - v_gst_amt ELSE v_line_before + v_gst_amt END;
             v_line_narr   := LEFT(
-                p_service_name || CASE WHEN p_entry_type = 'DEBIT' THEN ' – GST Debit (TID: ' ELSE ' – GST Credit Reversal (Original TID: ' END || p_txn_id || ')',
+                CASE
+                    WHEN p_service_name LIKE 'PAYOUT%' THEN
+                        CASE WHEN p_entry_type = 'DEBIT'
+                             THEN 'GST on Payout Service Charges (TID: ' || p_txn_id || ')'
+                             ELSE 'Reversal – GST on Payout Service Charges (Original TID: ' || p_txn_id || ')'
+                        END
+                    ELSE
+                        p_service_name || CASE WHEN p_entry_type = 'DEBIT' THEN ' – GST Debit (TID: ' ELSE ' – GST Credit Reversal (Original TID: ' END || p_txn_id || ')'
+                END,
                 500
             );
             INSERT INTO public.transactions (
@@ -349,7 +376,7 @@ BEGIN
                 v_retailer_ref_id, COALESCE(p_user_type_ref_id, 2),
                 p_dist_id, p_dist_name, p_sd_id, p_sd_name, p_rm_id, p_rm_name,
                 v_distributor_ref_id, v_super_dist_ref_id, v_rm_ref_id,
-                p_vendor_id, COALESCE(p_vendor_name, 'Commercial Bank'), p_txn_id, p_ref_id, p_table_ref_id,
+                p_vendor_id, COALESCE(p_vendor_name, 'Commercial Bank'), p_txn_id, COALESCE(NULLIF(TRIM(p_ref_id), ''), p_txn_id) || '-GST', p_table_ref_id,
                 p_service_name, p_wallet_type, p_user_type, p_entry_type, v_gst_amt,
                 v_line_before, v_line_after, 'SUCCESS', v_line_narr,
                 v_day_key, v_week_key, v_month_key, v_quarter_key, v_year_key,
@@ -368,7 +395,7 @@ BEGIN
                 v_retailer_ref_id, COALESCE(p_user_type_ref_id, 2), p_service_name,
                 CASE WHEN p_entry_type = 'CREDIT' THEN v_gst_amt ELSE 0.00 END,
                 CASE WHEN p_entry_type = 'DEBIT' THEN v_gst_amt ELSE 0.00 END,
-                v_line_before, v_line_after, p_txn_id, 1, 'ACTIVE', NOW(), NOW(), TRUE, FALSE
+                v_line_before, v_line_after, COALESCE(NULLIF(TRIM(p_ref_id), ''), p_txn_id) || '-GST', 1, 'ACTIVE', NOW(), NOW(), TRUE, FALSE
             );
             v_running_bal := v_line_after;
         END IF;

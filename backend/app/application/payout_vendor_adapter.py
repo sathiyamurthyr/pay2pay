@@ -234,9 +234,12 @@ class SimulatedVendorAdapter(BasePayoutVendorAdapter):
         v_upper = (vendor_name or "UTKALDIGITAL").upper()
         probs = settings.simulation_probabilities
 
-        # Check for deterministic force prefix (for unit & automated regression testing)
+        # Check for explicit scenario or deterministic force prefix
+        req_scenario = str(kwargs.get("mock_scenario") or "").strip().upper()
         ref_str = str(merchant_ref or "").upper()
-        if "FORCE-SUCCESS" in ref_str:
+        if req_scenario in ("SUCCESS", "FAILED", "FAIL", "PENDING", "TIMEOUT", "REVERSED", "BENE_VALIDATION_FAILED"):
+            outcome = "FAILED" if req_scenario in ("FAIL", "REVERSED", "BENE_VALIDATION_FAILED") else req_scenario
+        elif "FORCE-SUCCESS" in ref_str:
             outcome = "SUCCESS"
         elif "FORCE-PENDING" in ref_str:
             outcome = "PENDING"
@@ -285,6 +288,8 @@ class SimulatedVendorAdapter(BasePayoutVendorAdapter):
                 "http_status": 200,
                 "latency_ms": sim_latency,
                 "is_simulated": True,
+                "is_mock": True,
+                "execution_mode": "TEST",
                 "environment": "DEV_SANDBOX",
                 "raw_response": {
                     "simulation": True,
@@ -312,6 +317,8 @@ class SimulatedVendorAdapter(BasePayoutVendorAdapter):
                 "http_status": 200 if outcome == "PENDING" else 408,
                 "latency_ms": sim_latency,
                 "is_simulated": True,
+                "is_mock": True,
+                "execution_mode": "TEST",
                 "environment": "DEV_SANDBOX",
                 "raw_response": {
                     "simulation": True,
@@ -346,6 +353,8 @@ class SimulatedVendorAdapter(BasePayoutVendorAdapter):
                 "http_status": 400,
                 "latency_ms": sim_latency,
                 "is_simulated": True,
+                "is_mock": True,
+                "execution_mode": "TEST",
                 "environment": "DEV_SANDBOX",
                 "raw_response": {
                     "simulation": True,
@@ -423,8 +432,19 @@ class PayoutVendorAdapterFactory:
     _simulated_instance: Optional[SimulatedVendorAdapter] = None
 
     @classmethod
-    def get_adapter(cls, force_live: bool = False) -> BasePayoutVendorAdapter:
-        # HARD SAFEGUARD: In Production environment, ALWAYS return LiveVendorAdapter
+    def get_adapter(
+        cls,
+        force_live: bool = False,
+        service_test_mode: bool = False,
+    ) -> BasePayoutVendorAdapter:
+        # Per-service explicit Admin TEST mode always uses SimulatedVendorAdapter
+        # (never calls live financial endpoints and works with ServiceTestWalletEngine).
+        if service_test_mode and not force_live:
+            if not cls._simulated_instance:
+                cls._simulated_instance = SimulatedVendorAdapter()
+            return cls._simulated_instance
+
+        # HARD SAFEGUARD: In Production environment without explicit service_test_mode, ALWAYS return LiveVendorAdapter
         if settings.is_production:
             if not cls._live_instance:
                 cls._live_instance = LiveVendorAdapter()

@@ -80,11 +80,15 @@ async def get_wallet_balance(
     """Returns the authoritative wallet balance directly from the database."""
     ctx = await resolve_retailer_context(request, retailer_id, db=db)
     pub_id = ctx.get("public_id")
-    bal = 50000.00
+    bal = 0.00
 
     if pub_id:
         try:
-            wal_stmt = select(RetailerWalletModel).where(RetailerWalletModel.retailer_id == pub_id)
+            wal_stmt = select(RetailerWalletModel).where(
+                RetailerWalletModel.retailer_id == pub_id,
+                RetailerWalletModel.is_active == True,
+                RetailerWalletModel.is_deleted == False
+            ).order_by(RetailerWalletModel.id.asc())
             w_res = (await db.execute(wal_stmt)).scalars().first()
             if w_res is not None:
                 bal = float(w_res.wallet_balance)

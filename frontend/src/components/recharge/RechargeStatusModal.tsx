@@ -89,7 +89,7 @@ export function RechargeStatusModal({
 
   const primaryCalloutLine = (() => {
     if (isSuccess) {
-      return `${transaction.operator_name} • ${transaction.masked_mobile} • ${formatInr(
+      return `${transaction.operator_name} • ${transaction.mobile_number || transaction.masked_mobile} • ${formatInr(
         transaction.recharge_amount
       )}`;
     }

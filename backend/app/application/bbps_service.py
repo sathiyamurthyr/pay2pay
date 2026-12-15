@@ -21,6 +21,11 @@ from app.application.wallet_balance_service import (
     WalletAdjustmentDTO,
     WalletBalanceAdjustmentService,
 )
+from app.application.service_test_mode import (
+    ServiceTestModeGuard,
+    ServiceTestWalletEngine,
+    is_authorized_test_controller,
+)
 from app.infrastructure.db.bbps_models import (
     BbpsBillFetchHistoryModel,
     BbpsBillerMasterModel,
@@ -791,6 +796,8 @@ class BbpsUnifiedService:
     async def get_vendor_balance(cls, db: AsyncSession, company_ref_id: int) -> Dict[str, Any]:
         cat, svc = await cls.resolve_category_and_service(db)
         vendor = await cls.resolve_active_vendor(db, company_ref_id, cat.bbps_categories_ref_id, svc.bbps_services_ref_id)
+        cc_mode = await ServiceTestModeGuard.resolve(db, company_ref_id, "CREDIT_CARD")
+        is_cc_test_mode = bool(cc_mode.is_test_mode)
         res = await cls._post_vendor(vendor, "/BalanceCheck", {})
         return {
             "vendor_ref_id": vendor.bbps_vendors_ref_id,
@@ -808,6 +815,8 @@ class BbpsUnifiedService:
     async def get_billers(cls, db: AsyncSession, company_ref_id: int, force_refresh: bool = False) -> Dict[str, Any]:
         cat, svc = await cls.resolve_category_and_service(db, "CREDIT_CARD", "CC_BILL_PAY")
         vendor = await cls.resolve_active_vendor(db, company_ref_id, cat.bbps_categories_ref_id, svc.bbps_services_ref_id)
+        cc_mode = await ServiceTestModeGuard.resolve(db, company_ref_id, "CREDIT_CARD")
+        is_cc_test_mode = bool(cc_mode.is_test_mode)
 
         cached = (
             await db.execute(
@@ -925,6 +934,121 @@ class BbpsUnifiedService:
     # ------------------------------------------------------------------
 
     @classmethod
+    def _mock_cc_vendor_response(
+        cls,
+        endpoint_path: str,
+        payload: Dict[str, Any],
+        mock_scenario: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Deterministic in-process mock adapter for Credit Card BBPS (0 live HTTP calls)."""
+        scenario = (mock_scenario or "SUCCESS").strip().upper()
+        if endpoint_path == "/CCBiller" and payload.get("requestType") == "FETCHBILL":
+            card_digits = "".join(ch for ch in str(payload.get("cardNumber") or "") if ch.isdigit())
+            last4 = card_digits[-4:] if len(card_digits) >= 4 else "4242"
+            seed_val = int(last4) if last4.isdigit() else 4242
+            bill_amt = Decimal(str(2500 + (seed_val % 150) * 10)).quantize(Decimal("0.01"))
+            min_due = (bill_amt * Decimal("0.10")).quantize(Decimal("0.01"))
+            due_dt = (datetime.now(timezone.utc) + timedelta(days=12)).strftime("%Y-%m-%d")
+            bill_dt = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            return {
+                "statusCode": "TXN",
+                "status": "SUCCESS",
+                "statusMsg": "[TEST MODE] Mock Credit Card bill fetched successfully",
+                "is_mock": True,
+                "dataContent": {
+                    "fetchRefId": f"MOCKFETCH-{uuid.uuid4().hex[:10].upper()}",
+                    "billNumber": f"MOCKBILL-{last4}-{datetime.now(timezone.utc).strftime('%m%d')}",
+                    "billDate": bill_dt,
+                    "dueDate": due_dt,
+                    "billPeriod": datetime.now(timezone.utc).strftime("%b %Y"),
+                    "customerName": "Test Cardholder",
+                    "maskedCardNumber": f"XXXX-XXXX-XXXX-{last4}",
+                    "billAmount": float(bill_amt),
+                    "outstandingAmount": float(bill_amt),
+                    "minAmountDue": float(min_due),
+                    "minPermissibleAmount": float(min_due),
+                    "maxPermissibleAmount": float(bill_amt),
+                    "validTill": (datetime.now(timezone.utc) + timedelta(hours=24)).isoformat(),
+                    "unbilledAmount": 0.0,
+                    "is_mock": True,
+                },
+            }
+        if endpoint_path == "/CCBillPay":
+            if scenario == "TIMEOUT":
+                raise TimeoutError("[TEST MODE] Simulated Credit Card BBPS provider timeout")
+            if scenario == "PENDING":
+                return {
+                    "statusCode": "TUP",
+                    "status": "PENDING",
+                    "statusMsg": "[TEST MODE] Credit Card payment pending confirmation",
+                    "is_mock": True,
+                    "dataContent": {
+                        "OperatorId": f"MOCKOP-{uuid.uuid4().hex[:8].upper()}",
+                        "Status": "PENDING",
+                        "is_mock": True,
+                    },
+                }
+            if scenario in ("FAILED", "FAILURE", "FAIL", "REVERSED"):
+                return {
+                    "statusCode": "ERR",
+                    "status": "FAILED",
+                    "statusMsg": f"[TEST MODE] Simulated Credit Card payment {scenario.lower()}",
+                    "is_mock": True,
+                    "dataContent": {
+                        "OperatorId": f"MOCKOP-{uuid.uuid4().hex[:8].upper()}",
+                        "Status": "FAILED",
+                        "is_mock": True,
+                    },
+                }
+            return {
+                "statusCode": "TXN",
+                "status": "SUCCESS",
+                "statusMsg": "[TEST MODE] Credit Card Bill Payment Successful",
+                "is_mock": True,
+                "dataContent": {
+                    "OperatorId": f"MOCKOP-{uuid.uuid4().hex[:8].upper()}",
+                    "TransactionId": f"MOCKTX-{uuid.uuid4().hex[:8].upper()}",
+                    "Status": "SUCCESS",
+                    "is_mock": True,
+                },
+            }
+        if endpoint_path == "/BbpsCheckStatus":
+            if scenario == "PENDING":
+                return {
+                    "statusCode": "TUP",
+                    "status": "PENDING",
+                    "statusMsg": "[TEST MODE] Transaction Pending",
+                    "is_mock": True,
+                    "dataContent": {
+                        "status": "PENDING",
+                        "OperatorId": f"MOCKOP-{uuid.uuid4().hex[:8].upper()}",
+                    },
+                }
+            if scenario in ("FAILED", "FAILURE", "FAIL", "REVERSED"):
+                return {
+                    "statusCode": "ERR",
+                    "status": "FAILED",
+                    "statusMsg": "[TEST MODE] Simulated Transaction Failed",
+                    "is_mock": True,
+                    "dataContent": {
+                        "status": "FAILED",
+                        "OperatorId": f"MOCKOP-{uuid.uuid4().hex[:8].upper()}",
+                    },
+                }
+            return {
+                "statusCode": "TXN",
+                "status": "SUCCESS",
+                "statusMsg": "[TEST MODE] Transaction Successful",
+                "is_mock": True,
+                "dataContent": {
+                    "status": "SUCCESS",
+                    "OperatorId": f"MOCKOP-{uuid.uuid4().hex[:8].upper()}",
+                    "TransactionId": f"MOCKTX-{uuid.uuid4().hex[:8].upper()}",
+                },
+            }
+        return {"statusCode": "TXN", "status": "SUCCESS", "is_mock": True, "dataContent": {}}
+
+    @classmethod
     async def fetch_bill(
         cls,
         db: AsyncSession,
@@ -950,6 +1074,8 @@ class BbpsUnifiedService:
         clean_mobile = raw_mobile
 
         vendor = await cls.resolve_active_vendor(db, company_ref_id, cat.bbps_categories_ref_id, svc.bbps_services_ref_id)
+        cc_mode = await ServiceTestModeGuard.resolve(db, company_ref_id, "CREDIT_CARD")
+        is_cc_test_mode = bool(cc_mode.is_test_mode)
 
         biller_row = (
             await db.execute(
@@ -977,10 +1103,13 @@ class BbpsUnifiedService:
             "requestType": "FETCHBILL",
             "categoryKey": cat.api_category_key or "C15",
             "billerId": biller_row.biller_id,
-            "cardNumber": clean_card,
-            "mobileNo": clean_mobile,
+            "cardNumber": mask_identifier(clean_card) if is_cc_test_mode else clean_card,
+            "mobileNo": mask_mobile(clean_mobile) if is_cc_test_mode else clean_mobile,
         }
-        res = await cls._post_vendor(vendor, "/CCBiller", fetch_req_payload)
+        if is_cc_test_mode:
+            res = cls._mock_cc_vendor_response("/CCBiller", fetch_req_payload)
+        else:
+            res = await cls._post_vendor(vendor, "/CCBiller", fetch_req_payload)
         dc = res.get("dataContent") or {}
         if res.get("statusCode") not in ("TXN", "1", "SUCCESS") or not dc or not dc.get("fetchRefId"):
             raise RuntimeError(res.get("statusMsg") or "Unable to fetch credit card bill.")
@@ -995,7 +1124,11 @@ class BbpsUnifiedService:
         charges, snapshot = await cls.calculate_charges(
             db, company_ref_id, cat.bbps_categories_ref_id, svc.bbps_services_ref_id, bill_amt, biller_row.bbps_biller_master_ref_id, vendor.bbps_vendors_ref_id
         )
-        order_id = f"N4YCC{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}{uuid.uuid4().hex[:6].upper()}"
+        order_id = (
+            f"MOCKCC{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}{uuid.uuid4().hex[:6].upper()}"
+            if is_cc_test_mode
+            else f"N4YCC{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}{uuid.uuid4().hex[:6].upper()}"
+        )
         min_perm = float(_d2(dc.get("minPermissibleAmount") or bill_amt))
         max_perm = float(_d2(dc.get("maxPermissibleAmount") or bill_amt))
         supports_min_due = (
@@ -1004,7 +1137,13 @@ class BbpsUnifiedService:
             and max_perm > min_perm
             and min_perm <= float(min_due_amt) <= max_perm
         )
-        snapshot = {**snapshot, "payment_mode": "FULL", "supports_min_due": supports_min_due}
+        snapshot = {
+            **snapshot,
+            "payment_mode": "FULL",
+            "supports_min_due": supports_min_due,
+            "is_mock": is_cc_test_mode,
+            "execution_mode": cc_mode.current_mode,
+        }
         min_due_charges = None
         if supports_min_due:
             min_due_charges, _ = await cls.calculate_charges(
@@ -1082,7 +1221,16 @@ class BbpsUnifiedService:
         await db.commit()
         await db.refresh(txn)
 
-        wallet_bal = await WalletBalanceAdjustmentService.get_realtime_wallet_balance(db, user_uuid)
+        if is_cc_test_mode:
+            wallet_bal = await ServiceTestWalletEngine.get_balance(
+                db,
+                cmp_ref_id=company_ref_id,
+                user_type_ref_id=user_type_ref_id,
+                user_ref_id=user_ref_id,
+                retailer_uuid=user_uuid,
+            )
+        else:
+            wallet_bal = await WalletBalanceAdjustmentService.get_realtime_wallet_balance(db, user_uuid)
         wallet_bal_d = _d2(wallet_bal)
         min_due_unsupported_reason = None
         if not supports_min_due:
@@ -1138,6 +1286,8 @@ class BbpsUnifiedService:
         confirmed_amount: Optional[float] = None,
         customer_pan: Optional[str] = None,
         card_number: Optional[str] = None,
+        mock_scenario: Optional[str] = None,
+        allow_mock_scenario_control: bool = False,
     ) -> Dict[str, Any]:
         await cls.ensure_tables_and_seed(db)
         txn = (
@@ -1156,6 +1306,13 @@ class BbpsUnifiedService:
             raise ValueError(f"Duplicate payment blocked: order {txn.order_id} is already '{txn.bbps_status}'.")
         if txn.bbps_status == "FAILED":
             raise ValueError("This transaction has already failed. Please fetch the bill again.")
+
+        cc_mode = await ServiceTestModeGuard.resolve(db, txn.company_ref_id, "CREDIT_CARD")
+        is_cc_test_mode = bool(cc_mode.is_test_mode)
+        is_mock_bill = bool((txn.order_id or "").startswith("MOCKCC") or (txn.mdr_config_snapshot or {}).get("is_mock"))
+        if is_mock_bill and not is_cc_test_mode:
+            raise ValueError("Cannot pay a TEST bill while Credit Card service is in LIVE mode. Please fetch the bill again.")
+        effective_scenario = (mock_scenario or "SUCCESS").strip().upper() if (is_cc_test_mode and allow_mock_scenario_control and mock_scenario) else "SUCCESS"
 
         vendor = await cls.resolve_active_vendor(
             db, txn.company_ref_id, txn.category_ref_id, txn.service_ref_id, txn.biller_ref_id
@@ -1186,13 +1343,29 @@ class BbpsUnifiedService:
             db, txn.company_ref_id, txn.category_ref_id, txn.service_ref_id, bill_d, txn.biller_ref_id, vendor.bbps_vendors_ref_id
         )
         comm_calc = snapshot.pop("_commercial_calc", None)
-        snapshot = {**snapshot, "payment_mode": mode}
+        snapshot = {
+            **snapshot,
+            "payment_mode": mode,
+            "is_mock": is_cc_test_mode,
+            "execution_mode": cc_mode.current_mode,
+        }
 
-        # Revalidate wallet balance on backend BEFORE calling wallet debit SP
-        wallet_bal_before = _d2(await WalletBalanceAdjustmentService.get_realtime_wallet_balance(db, user_uuid))
+        # Revalidate wallet balance on backend BEFORE calling wallet debit
+        if is_cc_test_mode:
+            wallet_bal_before = _d2(
+                await ServiceTestWalletEngine.get_balance(
+                    db,
+                    cmp_ref_id=txn.company_ref_id,
+                    user_type_ref_id=txn.user_type_ref_id,
+                    user_ref_id=txn.user_ref_id,
+                    retailer_uuid=user_uuid,
+                )
+            )
+        else:
+            wallet_bal_before = _d2(await WalletBalanceAdjustmentService.get_realtime_wallet_balance(db, user_uuid))
         if wallet_bal_before < charges["total_debit"]:
             raise ValueError(
-                f"Insufficient wallet balance. Required: ₹{charges['total_debit']:.2f}, Available: ₹{wallet_bal_before:.2f}."
+                f"Insufficient {'TEST ' if is_cc_test_mode else ''}wallet balance. Required: ₹{charges['total_debit']:.2f}, Available: ₹{wallet_bal_before:.2f}."
             )
 
         txn.bill_amount = float(charges["bill_amount"])
@@ -1201,56 +1374,85 @@ class BbpsUnifiedService:
         txn.total_debit = float(charges["total_debit"])
         txn.mdr_config_snapshot = snapshot
 
-        # STEP 4: Existing CR/DR debit SP
-        debit_dto = WalletAdjustmentDTO(
-            user_ref_id=txn.user_ref_id,
-            user_type_ref_id=txn.user_type_ref_id,
-            retailer_code=user_code,
-            user_id=str(user_uuid),
-            entry_type="DEBIT",
-            amount=float(charges["total_debit"]),
-            payout_amount=float(charges["bill_amount"]),
-            charge_amount=float(charges["service_charge"]),
-            gst_amount=float(charges["gst_amount"]),
-            service_name="BBPS_CC_BILL_PAY",
-            wallet_type="MAIN",
-            user_type="RETAILER",
-            txn_id=txn.order_id,
-            ref_id=txn.fetch_ref_id,
-            table_ref_id=str(txn.public_id),
-            company_ref_id=txn.company_ref_id,
-            narration=f"BBPS {txn.service_name} ({txn.biller_name} {txn.masked_identifier})",
-            actor_id=str(user_uuid),
-            actor_name=actor_email,
-        )
-        debit_res = await WalletBalanceAdjustmentService.execute_wallet_balance_update(db, debit_dto)
-        if not debit_res.success:
-            txn.wallet_debit_status = "FAILED"
-            txn.bbps_status = "DEBIT_FAILED"
-            txn.status_message = debit_res.error_message or "Insufficient wallet balance or debit failed."
-            await cls._audit(db, txn, "WALLET_DEBIT_FAILED", actor_email, {"error": txn.status_message})
+        # STEP 4: Existing CR/DR debit SP (or isolated Test Wallet Engine in Test Mode)
+        if is_cc_test_mode:
+            w_adj = await ServiceTestWalletEngine.adjust_balance(
+                db,
+                cmp_ref_id=txn.company_ref_id,
+                user_type_ref_id=txn.user_type_ref_id,
+                user_ref_id=txn.user_ref_id,
+                retailer_uuid=user_uuid,
+                retailer_code=user_code,
+                order_id=txn.order_id,
+                ledger_txn_id=f"TCC-{txn.order_id}",
+                entry_type="DEBIT",
+                amount=float(charges["total_debit"]),
+                service_name="BBPS_CC_BILL_PAY_TEST",
+                narration=f"[TEST MODE] BBPS {txn.service_name} ({txn.biller_name} {txn.masked_identifier})",
+                mock_scenario=effective_scenario,
+                principal_amount=float(charges["bill_amount"]),
+                service_fee_amount=float(charges["service_charge"]),
+                gst_amount=float(charges["gst_amount"]),
+            )
+            txn.wallet_debit_txn_id = f"TCC-{txn.order_id}"
+            txn.wallet_debit_status = "SUCCESS"
+            txn.wallet_balance_before = float(w_adj.balance_before)
+            txn.wallet_balance_after = float(w_adj.balance_after)
+            await cls._audit(db, txn, "TEST_WALLET_DEBIT_SUCCESS", actor_email, {"debit_txn_id": txn.wallet_debit_txn_id, "total_debit": txn.total_debit})
             await db.commit()
-            raise ValueError(txn.status_message)
+        else:
+            debit_dto = WalletAdjustmentDTO(
+                user_ref_id=txn.user_ref_id,
+                user_type_ref_id=txn.user_type_ref_id,
+                retailer_code=user_code,
+                user_id=str(user_uuid),
+                entry_type="DEBIT",
+                amount=float(charges["total_debit"]),
+                payout_amount=float(charges["bill_amount"]),
+                charge_amount=float(charges["service_charge"]),
+                gst_amount=float(charges["gst_amount"]),
+                service_name="BBPS_CC_BILL_PAY",
+                wallet_type="MAIN",
+                user_type="RETAILER",
+                txn_id=txn.order_id,
+                ref_id=txn.fetch_ref_id,
+                table_ref_id=str(txn.public_id),
+                company_ref_id=txn.company_ref_id,
+                narration=f"BBPS {txn.service_name} ({txn.biller_name} {txn.masked_identifier})",
+                actor_id=str(user_uuid),
+                actor_name=actor_email,
+            )
+            debit_res = await WalletBalanceAdjustmentService.execute_wallet_balance_update(db, debit_dto)
+            if not debit_res.success:
+                txn.wallet_debit_status = "FAILED"
+                txn.bbps_status = "DEBIT_FAILED"
+                txn.status_message = debit_res.error_message or "Insufficient wallet balance or debit failed."
+                await cls._audit(db, txn, "WALLET_DEBIT_FAILED", actor_email, {"error": txn.status_message})
+                await db.commit()
+                raise ValueError(txn.status_message)
 
-        txn.wallet_debit_txn_id = debit_res.txn_id
-        txn.wallet_debit_status = "SUCCESS"
-        txn.wallet_balance_before = debit_res.balance_before
-        txn.wallet_balance_after = debit_res.balance_after
-        await cls._audit(db, txn, "WALLET_DEBIT_SUCCESS", actor_email, {"debit_txn_id": debit_res.txn_id, "total_debit": txn.total_debit})
-        await db.commit()
+            txn.wallet_debit_txn_id = debit_res.txn_id
+            txn.wallet_debit_status = "SUCCESS"
+            txn.wallet_balance_before = debit_res.balance_before
+            txn.wallet_balance_after = debit_res.balance_after
+            await cls._audit(db, txn, "WALLET_DEBIT_SUCCESS", actor_email, {"debit_txn_id": debit_res.txn_id, "total_debit": txn.total_debit})
+            await db.commit()
 
-        # STEP 5: Call active BBPS vendor Pay API ONLY after confirmed debit
+        # STEP 5: Call active BBPS vendor Pay API ONLY after confirmed debit (or mock response in Test Mode)
         pay_body: Dict[str, Any] = {
             "orderId": txn.order_id,
             "fetchRefId": txn.fetch_ref_id,
             "amount": f"{charges['bill_amount']:.2f}",
             "customerPan": (customer_pan or "").strip(),
         }
-        if card_number and card_number.strip():
+        if not is_cc_test_mode and card_number and card_number.strip():
             pay_body["cardNumber"] = "".join(ch for ch in card_number if ch.isdigit())
 
         try:
-            pay_res = await cls._post_vendor(vendor, "/CCBillPay", pay_body)
+            if is_cc_test_mode:
+                pay_res = cls._mock_cc_vendor_response("/CCBillPay", pay_body, mock_scenario=effective_scenario)
+            else:
+                pay_res = await cls._post_vendor(vendor, "/CCBillPay", pay_body)
         except Exception as exc:
             txn.bbps_status = "PENDING"
             txn.status_message = f"BBPS request timeout/error ({exc}). Use Status Check to confirm."
@@ -1288,7 +1490,7 @@ class BbpsUnifiedService:
         if status_code == "TUP" or inner_status == "PENDING":
             txn.bbps_status = "PENDING"
             txn.status_message = pay_res.get("statusMsg") or "Payment pending confirmation from BBPS."
-            if comm_calc:
+            if comm_calc and not is_cc_test_mode:
                 from app.application.commercial_charges_service import CommercialChargesService
 
                 await CommercialChargesService.upsert_transaction_snapshot(
@@ -1308,7 +1510,7 @@ class BbpsUnifiedService:
         if status_code == "TXN" and inner_status in ("SUCCESS", "TXN", ""):
             txn.bbps_status = "SUCCESS"
             txn.status_message = pay_res.get("statusMsg") or "Transaction Successful"
-            if comm_calc:
+            if comm_calc and not is_cc_test_mode:
                 from app.application.commercial_charges_service import CommercialChargesService
 
                 await CommercialChargesService.upsert_transaction_snapshot(
@@ -1327,7 +1529,7 @@ class BbpsUnifiedService:
 
         txn.status_message = pay_res.get("statusMsg") or "BBPS Bill Payment Failed"
         await cls._execute_exact_reversal(db, txn, actor_email=actor_email, reason=txn.status_message)
-        if comm_calc:
+        if comm_calc and not is_cc_test_mode:
             from app.application.commercial_charges_service import CommercialChargesService
 
             await CommercialChargesService.upsert_transaction_snapshot(
@@ -1352,6 +1554,8 @@ class BbpsUnifiedService:
         user_ref_id: Optional[int],
         is_admin: bool,
         actor_email: str,
+        mock_scenario: Optional[str] = None,
+        allow_mock_scenario_control: bool = False,
     ) -> Dict[str, Any]:
         await cls.ensure_tables_and_seed(db)
         stmt = select(BbpsTransactionModel).where(
@@ -1364,10 +1568,16 @@ class BbpsUnifiedService:
         if not txn:
             raise LookupError("Transaction not found.")
 
+        cc_mode = await ServiceTestModeGuard.resolve(db, txn.company_ref_id, "CREDIT_CARD")
+        is_cc_test_mode = bool(cc_mode.is_test_mode or (txn.order_id or "").startswith("MOCKCC") or (txn.mdr_config_snapshot or {}).get("is_mock"))
         vendor = await cls.resolve_active_vendor(
             db, txn.company_ref_id, txn.category_ref_id, txn.service_ref_id, txn.biller_ref_id
         )
-        res = await cls._post_vendor(vendor, "/BbpsCheckStatus", {"OrderId": txn.order_id})
+        if is_cc_test_mode:
+            effective_scenario = (mock_scenario or "SUCCESS").strip().upper() if (allow_mock_scenario_control and mock_scenario) else "SUCCESS"
+            res = cls._mock_cc_vendor_response("/BbpsCheckStatus", {"OrderId": txn.order_id}, mock_scenario=effective_scenario)
+        else:
+            res = await cls._post_vendor(vendor, "/BbpsCheckStatus", {"OrderId": txn.order_id})
 
         dc = res.get("dataContent")
         if isinstance(dc, dict):
@@ -1405,10 +1615,11 @@ class BbpsUnifiedService:
             txn.status_message = res.get("statusMsg") or "Transaction Failed"
             await cls._execute_exact_reversal(db, txn, actor_email=actor_email, reason=txn.status_message)
 
-        from app.application.commercial_charges_service import CommercialChargesService
-        await CommercialChargesService.update_snapshot_status(
-            db, txn.order_id, "REVERSED" if txn.reversal_status == "REVERSED" else txn.bbps_status
-        )
+        if not (bool((txn.order_id or "").startswith("MOCKCC") or (txn.mdr_config_snapshot or {}).get("is_mock"))):
+            from app.application.commercial_charges_service import CommercialChargesService
+            await CommercialChargesService.update_snapshot_status(
+                db, txn.order_id, "REVERSED" if txn.reversal_status == "REVERSED" else txn.bbps_status
+            )
 
         await cls._audit(db, txn, "STATUS_CHECK", actor_email, {"checked_status": inner})
         await db.commit()
@@ -1431,35 +1642,63 @@ class BbpsUnifiedService:
             return
 
         rev_ref_id = f"REV-{txn.order_id}"
-        rev_dto = WalletAdjustmentDTO(
-            user_ref_id=txn.user_ref_id,
-            user_type_ref_id=txn.user_type_ref_id,
-            retailer_code=txn.user_code,
-            user_id=str(txn.user_uuid),
-            entry_type="CREDIT",
-            amount=float(_d2(txn.total_debit)),
-            payout_amount=float(_d2(txn.bill_amount)),
-            charge_amount=float(_d2(txn.service_charge)),
-            gst_amount=float(_d2(txn.gst_amount)),
-            service_name="BBPS",
-            wallet_type="MAIN",
-            user_type="RETAILER",
-            txn_id=txn.order_id,
-            ref_id=rev_ref_id,
-            table_ref_id=str(txn.public_id),
-            company_ref_id=txn.company_ref_id,
-            narration=f"Reversal for BBPS {txn.service_name} – Original TID: {txn.order_id}",
-            actor_id=str(txn.user_uuid),
-            actor_name=actor_email,
+        is_test_txn = bool(
+            (txn.order_id or "").startswith("MOCKCC")
+            or (txn.mdr_config_snapshot or {}).get("is_mock")
+            or (txn.wallet_debit_txn_id or "").startswith("TCC-")
         )
-        rev_res = await WalletBalanceAdjustmentService.execute_wallet_balance_update(db, rev_dto)
         txn.bbps_status = "FAILED"
-        if rev_res.success:
+        if is_test_txn:
+            await ServiceTestWalletEngine.adjust_balance(
+                db,
+                cmp_ref_id=txn.company_ref_id,
+                user_type_ref_id=txn.user_type_ref_id,
+                user_ref_id=txn.user_ref_id,
+                retailer_uuid=txn.user_uuid,
+                retailer_code=txn.user_code,
+                order_id=txn.order_id,
+                ledger_txn_id=f"TREV-{txn.order_id}",
+                entry_type="CREDIT",
+                amount=float(_d2(txn.total_debit)),
+                service_name="BBPS_CC_REVERSAL_TEST",
+                narration=f"[TEST MODE] Reversal for BBPS {txn.service_name} – Original TID: {txn.order_id}",
+                mock_scenario="REVERSED",
+                principal_amount=float(_d2(txn.bill_amount)),
+                service_fee_amount=float(_d2(txn.service_charge)),
+                gst_amount=float(_d2(txn.gst_amount)),
+            )
             txn.reversal_txn_id = rev_ref_id
             txn.reversal_status = "REVERSED"
             txn.reversal_amount = float(_d2(txn.total_debit))
         else:
-            txn.reversal_status = "FAILED"
+            rev_dto = WalletAdjustmentDTO(
+                user_ref_id=txn.user_ref_id,
+                user_type_ref_id=txn.user_type_ref_id,
+                retailer_code=txn.user_code,
+                user_id=str(txn.user_uuid),
+                entry_type="CREDIT",
+                amount=float(_d2(txn.total_debit)),
+                payout_amount=float(_d2(txn.bill_amount)),
+                charge_amount=float(_d2(txn.service_charge)),
+                gst_amount=float(_d2(txn.gst_amount)),
+                service_name="BBPS",
+                wallet_type="MAIN",
+                user_type="RETAILER",
+                txn_id=txn.order_id,
+                ref_id=rev_ref_id,
+                table_ref_id=str(txn.public_id),
+                company_ref_id=txn.company_ref_id,
+                narration=f"Reversal for BBPS {txn.service_name} – Original TID: {txn.order_id}",
+                actor_id=str(txn.user_uuid),
+                actor_name=actor_email,
+            )
+            rev_res = await WalletBalanceAdjustmentService.execute_wallet_balance_update(db, rev_dto)
+            if rev_res.success:
+                txn.reversal_txn_id = rev_ref_id
+                txn.reversal_status = "REVERSED"
+                txn.reversal_amount = float(_d2(txn.total_debit))
+            else:
+                txn.reversal_status = "FAILED"
 
         db.add(
             BbpsReversalHistoryModel(
@@ -1534,6 +1773,8 @@ class BbpsUnifiedService:
             "bbps_txn_id": t.bbps_txn_id,
             "bbps_status": t.bbps_status,
             "status_message": t.status_message,
+            "is_mock": bool((t.order_id or "").startswith("MOCKCC") or (t.mdr_config_snapshot or {}).get("is_mock")),
+            "execution_mode": "TEST" if ((t.order_id or "").startswith("MOCKCC") or (t.mdr_config_snapshot or {}).get("is_mock")) else "LIVE",
             "created_at": t.created_at.isoformat() if t.created_at else None,
             "updated_at": t.updated_at.isoformat() if t.updated_at else None,
         }

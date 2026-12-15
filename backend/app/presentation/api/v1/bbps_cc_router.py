@@ -19,6 +19,7 @@ from sqlalchemy import desc, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.bbps_service import bbps_unified_service
+from app.application.service_test_mode import ServiceTestModeGuard, is_authorized_test_controller
 from app.application.dependencies import (
     get_current_token_payload,
     get_optional_current_user,
@@ -87,6 +88,7 @@ class PayBillIn(BaseModel):
     confirmed_amount: Optional[float] = Field(None, gt=0)
     customer_pan: Optional[str] = Field(None, max_length=20)
     card_number: Optional[str] = Field(None, max_length=25)
+    mock_scenario: Optional[str] = Field(None, description="Test Mode scenario (SUCCESS, FAILED, PENDING, TIMEOUT, REVERSED)")
 
 
 class VendorUpsertIn(BaseModel):
@@ -124,6 +126,48 @@ async def get_cc_billers(
     db: AsyncSession = Depends(get_db),
 ):
     try:
+        cc_mode = await ServiceTestModeGuard.resolve(db, caller["company_ref_id"], "CREDIT_CARD")
+        if cc_mode.is_test_mode:
+            from app.infrastructure.db.bbps_models import BbpsBillerMasterModel
+            cached = (
+                await db.execute(
+                    select(BbpsBillerMasterModel).where(BbpsBillerMasterModel.company_ref_id == caller["company_ref_id"])
+                )
+            ).scalars().all()
+            if cached:
+                return {
+                    "code": 200,
+                    "success": True,
+                    "vendor_code": "MOCK_BBPS",
+                    "vendor_name": "Mock BBPS (Test Mode)",
+                    "source": "mock",
+                    "execution_mode": "TEST",
+                    "billers": [
+                        {
+                            "biller_ref_id": c.bbps_biller_master_ref_id,
+                            "billerId": c.biller_id,
+                            "billerName": c.biller_name,
+                            "categoryKey": "C15",
+                            "categoryName": "Credit Card",
+                            "icon": c.icon_url,
+                        }
+                        for c in cached
+                    ],
+                }
+            return {
+                "code": 200,
+                "success": True,
+                "vendor_code": "MOCK_BBPS",
+                "vendor_name": "Mock BBPS (Test Mode)",
+                "source": "mock",
+                "execution_mode": "TEST",
+                "billers": [
+                    {"biller_ref_id": 1, "billerId": "HDFC00000NAT01", "billerName": "HDFC Bank Credit Card", "categoryKey": "C15", "categoryName": "Credit Card", "icon": None},
+                    {"biller_ref_id": 2, "billerId": "ICIC00000NAT01", "billerName": "ICICI Bank Credit Card", "categoryKey": "C15", "categoryName": "Credit Card", "icon": None},
+                    {"biller_ref_id": 3, "billerId": "SBIN00000NAT01", "billerName": "SBI Credit Card", "categoryKey": "C15", "categoryName": "Credit Card", "icon": None},
+                    {"biller_ref_id": 4, "billerId": "UTIB00000NAT01", "billerName": "Axis Bank Credit Card", "categoryKey": "C15", "categoryName": "Credit Card", "icon": None},
+                ],
+            }
         res = await bbps_unified_service.get_billers(db=db, company_ref_id=caller["company_ref_id"], force_refresh=refresh)
         return {"code": 200, "success": True, **res}
     except PermissionError as pe:
@@ -190,6 +234,8 @@ async def fetch_cc_bill(
 async def confirm_and_pay_cc_bill(
     req: PayBillIn,
     caller: dict = Depends(verify_near4you_member),
+    payload: dict = Depends(get_current_token_payload),
+    current_user: Optional[Any] = Depends(get_optional_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     try:
@@ -206,6 +252,8 @@ async def confirm_and_pay_cc_bill(
             confirmed_amount=req.confirmed_amount,
             customer_pan=req.customer_pan,
             card_number=req.card_number,
+            mock_scenario=req.mock_scenario,
+            allow_mock_scenario_control=is_authorized_test_controller(payload, current_user),
         )
         return {"code": 200, "success": True, "transaction": txn}
     except PermissionError as pe:
@@ -219,7 +267,10 @@ async def confirm_and_pay_cc_bill(
 @router.get("/status/{order_id}")
 async def check_cc_bill_status(
     order_id: str,
+    mock_scenario: Optional[str] = Query(None),
     caller: dict = Depends(verify_near4you_member),
+    payload: dict = Depends(get_current_token_payload),
+    current_user: Optional[Any] = Depends(get_optional_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     try:
@@ -230,6 +281,8 @@ async def check_cc_bill_status(
             user_ref_id=caller["user_ref_id"],
             is_admin=bool(caller.get("is_admin")),
             actor_email=caller.get("actor_email") or "system",
+            mock_scenario=mock_scenario,
+            allow_mock_scenario_control=is_authorized_test_controller(payload, current_user),
         )
         return {"code": 200, "success": True, "transaction": txn}
     except LookupError as le:
@@ -404,6 +457,17 @@ async def admin_save_cc_config(
 async def admin_get_vendor_balance(caller: dict = Depends(verify_near4you_member), db: AsyncSession = Depends(get_db)):
     _require_admin(caller)
     try:
+        cc_mode = await ServiceTestModeGuard.resolve(db, caller["company_ref_id"], "CREDIT_CARD")
+        if cc_mode.is_test_mode:
+            return {
+                "code": 200,
+                "success": True,
+                "vendor_code": "MOCK_BBPS",
+                "vendor_name": "Mock BBPS (Test Mode)",
+                "balance": 500000.0,
+                "is_mock": True,
+                "execution_mode": "TEST",
+            }
         return {"code": 200, "success": True, **(await bbps_unified_service.get_vendor_balance(db, caller["company_ref_id"]))}
     except (PermissionError, RuntimeError) as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc))

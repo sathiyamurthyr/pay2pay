@@ -184,6 +184,15 @@ const MENU_CATALOG_BY_HREF: Record<string, Omit<QuickActionConfig, "id" | "isFav
     bg: "#EDE9FE",
     darkBg: "#3B1F73",
   },
+  "/retailer/reports/recharge-transactions": {
+    label: "Recharge Report",
+    sublabel: "Prepaid & Postpaid",
+    href: "/retailer/reports/recharge-transactions",
+    icon: PhoneIphoneRoundedIcon,
+    color: "#0284C7",
+    bg: "#E0F2FE",
+    darkBg: "#0C4A6E",
+  },
   "/retailer/reports/gst": {
     label: "GST Report",
     sublabel: "Tax statements",

@@ -9,7 +9,7 @@ import {
   Image as ImageIcon,
   Sparkles,
   Lock,
-  ArrowRight,
+  Delete,
   ShieldCheck,
   Clock,
 } from "lucide-react";
@@ -86,7 +86,8 @@ const CURATED_4K_WALLPAPERS = [
 ];
 
 export const SessionLockScreenOverlay: React.FC = () => {
-  const { sessionState, unlockSession, lockedAt } = useSessionSecurity();
+  const { sessionState, unlockSession, lockedAt, mpinLength } = useSessionSecurity();
+  const requiredPinLength = mpinLength === 6 ? 6 : 4;
   const { walletData } = useWalletSync();
   const { effectiveTheme } = useTheme();
   const branding = useCompanyBranding();
@@ -114,6 +115,8 @@ export const SessionLockScreenOverlay: React.FC = () => {
   const [isRotating, setIsRotating] = useState<boolean>(false);
 
   const inputRef = useRef<HTMLInputElement>(null);
+  const pinRef = useRef<string>("");
+  const isVerifyingRef = useRef<boolean>(false);
   const isLocked = sessionState === "LOCKED";
 
   // Automatically attempt fullscreen on lock and on valid user interaction if exited while locked
@@ -197,6 +200,9 @@ export const SessionLockScreenOverlay: React.FC = () => {
   // Auto-focus PIN input when screen locks & clear previous errors/attempts on unlock
   useEffect(() => {
     if (isLocked) {
+      isVerifyingRef.current = false;
+      setIsLoading(false);
+      pinRef.current = "";
       setPin("");
       setErrorMsg("");
       const timer = setTimeout(() => {
@@ -204,6 +210,9 @@ export const SessionLockScreenOverlay: React.FC = () => {
       }, 150);
       return () => clearTimeout(timer);
     } else {
+      isVerifyingRef.current = false;
+      setIsLoading(false);
+      pinRef.current = "";
       setPin("");
       setErrorMsg("");
       setFailedAttempts(0);
@@ -317,67 +326,103 @@ export const SessionLockScreenOverlay: React.FC = () => {
   const retailerCode = (walletData as any)?.retailer_code || savedUserInfo?.retailer_code || (typeof window !== "undefined" ? localStorage.getItem("p2p_active_retailer_id") : null) || "";
   const currentWallpaper = CURATED_4K_WALLPAPERS[currentWallpaperIndex] || CURATED_4K_WALLPAPERS[0];
 
-  // Handle PIN Unlock Submission
-  const handleUnlockSubmit = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-
-    const cleanPin = pin.replace(/\D/g, "");
-
-    // Must be 4 digits to submit. Silent reject without any format error message
-    if (cleanPin.length !== 4) {
+  // Automatic MPIN Verification (single API call when final digit is entered)
+  const triggerMpinVerification = async (candidatePin: string) => {
+    const cleanPin = candidatePin.replace(/\D/g, "").slice(0, requiredPinLength);
+    if (cleanPin.length !== requiredPinLength) {
       inputRef.current?.focus();
       return;
     }
+    if (isVerifyingRef.current) {
+      return;
+    }
 
+    isVerifyingRef.current = true;
     setIsLoading(true);
     setErrorMsg("");
 
-    const result = await unlockSession(cleanPin);
-    setIsLoading(false);
+    try {
+      const result = await unlockSession(cleanPin);
 
-    if (result.success) {
-      // Reset failed attempts completely on success
-      setFailedAttempts(0);
-      if (typeof window !== "undefined") {
-        sessionStorage.removeItem("p2p_workstation_failed_attempts");
+      if (result.success) {
+        setFailedAttempts(0);
+        if (typeof window !== "undefined") {
+          sessionStorage.removeItem("p2p_workstation_failed_attempts");
+        }
+        pinRef.current = "";
+        setPin("");
+        setErrorMsg("");
+        return;
       }
-      setErrorMsg("");
-      return;
-    }
 
-    // Increment incorrect attempt counter
-    const currentAttempts = failedAttempts + 1;
-    setFailedAttempts(currentAttempts);
-    if (typeof window !== "undefined") {
-      sessionStorage.setItem("p2p_workstation_failed_attempts", String(currentAttempts));
-    }
-
-    // On 3rd incorrect attempt: immediately logout and redirect to login
-    if (currentAttempts >= MAX_FAILED_ATTEMPTS) {
-      if (typeof window !== "undefined") {
-        sessionStorage.removeItem("p2p_workstation_failed_attempts");
+      if ((result as any)?.lockedOut) {
+        setErrorMsg(result.message || "Transaction PIN is locked due to repeated incorrect attempts.");
+        pinRef.current = "";
+        setPin("");
+        return;
       }
-      handleLogout();
-      return;
-    }
 
-    setErrorMsg((result as any)?.message || "Incorrect security PIN. Please try again.");
-    setPin("");
-    setTimeout(() => {
-      inputRef.current?.focus();
-    }, 50);
+      // Increment incorrect attempt counter
+      const currentAttempts = failedAttempts + 1;
+      setFailedAttempts(currentAttempts);
+      if (typeof window !== "undefined") {
+        sessionStorage.setItem("p2p_workstation_failed_attempts", String(currentAttempts));
+      }
+
+      // On 3rd incorrect attempt: immediately logout and redirect to login
+      if (currentAttempts >= MAX_FAILED_ATTEMPTS) {
+        if (typeof window !== "undefined") {
+          sessionStorage.removeItem("p2p_workstation_failed_attempts");
+        }
+        handleLogout();
+        return;
+      }
+
+      setErrorMsg((result as any)?.message || "Incorrect security MPIN. Please try again.");
+      pinRef.current = "";
+      setPin("");
+      setTimeout(() => {
+        inputRef.current?.focus();
+      }, 50);
+    } finally {
+      isVerifyingRef.current = false;
+      setIsLoading(false);
+    }
   };
 
-  // Auto-submit when user finishes typing 4 digits
-  const handlePinChange = (val: string) => {
-    const clean = val.replace(/\D/g, "").slice(0, 4);
+  // Auto-verify immediately when final digit is entered (blocks extra input while verifying)
+  const updatePinAndAutoVerify = (rawVal: string) => {
+    if (isVerifyingRef.current || isLoading) return;
+    const clean = rawVal.replace(/\D/g, "").slice(0, requiredPinLength);
+    pinRef.current = clean;
     setPin(clean);
     setErrorMsg("");
-    if (clean.length === 4) {
-      setTimeout(() => {
-        handleUnlockSubmit();
-      }, 80);
+    if (clean.length === requiredPinLength) {
+      void triggerMpinVerification(clean);
     }
+  };
+
+  const handleKeypadDigit = (digit: string) => {
+    if (isVerifyingRef.current || isLoading) return;
+    if (pinRef.current.length >= requiredPinLength) return;
+    updatePinAndAutoVerify(`${pinRef.current}${digit}`);
+  };
+
+  const handleKeypadBackspace = () => {
+    if (isVerifyingRef.current || isLoading) return;
+    setErrorMsg("");
+    const next = pinRef.current.slice(0, -1);
+    pinRef.current = next;
+    setPin(next);
+    inputRef.current?.focus();
+  };
+
+  const handleKeypadClear = () => {
+    if (isVerifyingRef.current || isLoading) return;
+    setErrorMsg("");
+    pinRef.current = "";
+    setPin("");
+    inputRef.current?.focus();
   };
 
   // Authoritative Session Termination & Logout (Used for 3-attempt lockout and LOGOUT button)
@@ -563,9 +608,9 @@ export const SessionLockScreenOverlay: React.FC = () => {
         {/* ══════════════════════════════════════════════════════════════════════ */}
         {/* ── TOP SECTION: SECURITY / UNLOCK (PRIMARY ACTION AREA) ──────────── */}
         {/* ══════════════════════════════════════════════════════════════════════ */}
-        <div className="flex flex-col items-center justify-center text-center mb-4">
+        <div className="flex flex-col items-center justify-center text-center mb-3">
           {/* Glowing Lock Icon */}
-          <div className="w-11 h-11 rounded-2xl bg-amber-500/15 border border-amber-400/40 flex items-center justify-center animate-subtle-pulse mb-2.5">
+          <div className="w-10 h-10 rounded-2xl bg-amber-500/15 border border-amber-400/40 flex items-center justify-center animate-subtle-pulse mb-2">
             <Lock className="w-5 h-5 text-amber-400 drop-shadow-[0_0_8px_rgba(245,158,11,0.55)]" />
           </div>
 
@@ -574,17 +619,17 @@ export const SessionLockScreenOverlay: React.FC = () => {
             <span>Workstation Locked</span>
           </h1>
 
-          {/* 2. Enter your 4-digit Security PIN Subtitle */}
+          {/* 2. Dynamic Configured MPIN Length Subtitle */}
           <p className="text-xs sm:text-[13px] font-medium text-slate-300 mt-1">
-            Enter your 4-digit PIN to resume your session
+            Enter your {requiredPinLength}-digit MPIN to unlock automatically
           </p>
         </div>
 
-        {/* 3, 4, 5, 6: PIN Indicator Dots -> PIN Input -> Action Buttons Form */}
-        <form onSubmit={handleUnlockSubmit} className="space-y-4">
-          {/* 4. PIN Indicator Dots */}
-          <div className="flex items-center justify-center gap-3.5 mb-1">
-            {[0, 1, 2, 3].map((idx) => {
+        {/* PIN Indicator Dots -> PIN Input -> Auto-Verify Status -> Numeric Keypad */}
+        <form onSubmit={(e) => e.preventDefault()} className="space-y-3">
+          {/* PIN Indicator Dots (supports 4 or 6 digits dynamically) */}
+          <div className="flex items-center justify-center gap-3 mb-0.5" data-testid="lock-pin-dots">
+            {Array.from({ length: requiredPinLength }).map((_, idx) => {
               const isFilled = pin.length > idx;
               return (
                 <div
@@ -599,7 +644,7 @@ export const SessionLockScreenOverlay: React.FC = () => {
             })}
           </div>
 
-          {/* 3. PIN Input Box */}
+          {/* MPIN Input Box */}
           <div className="relative">
             <input
               ref={inputRef}
@@ -608,74 +653,113 @@ export const SessionLockScreenOverlay: React.FC = () => {
               inputMode="numeric"
               pattern="[0-9]*"
               autoComplete="off"
-              maxLength={4}
+              maxLength={requiredPinLength}
+              disabled={isLoading}
+              readOnly={isLoading}
               value={pin}
-              onChange={(e) => handlePinChange(e.target.value)}
+              onChange={(e) => updatePinAndAutoVerify(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
-                  handleUnlockSubmit();
+                  e.preventDefault();
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  handleKeypadClear();
                 }
               }}
-              placeholder="Enter 4-Digit Security PIN"
+              placeholder={`Enter ${requiredPinLength}-Digit MPIN`}
               style={{
                 backgroundColor: "rgba(8, 11, 17, 0.9)",
                 border: failedAttempts > 0 ? "1.5px solid rgba(245, 158, 11, 0.6)" : "1.5px solid rgba(245, 158, 11, 0.35)",
                 color: "#FFFFFF",
               }}
-              className="w-full h-12 px-4 focus:border-amber-400 focus:ring-2 focus:ring-amber-400/40 rounded-xl text-center text-lg font-mono font-black tracking-[0.45em] outline-none transition-all placeholder:tracking-normal placeholder:font-sans placeholder:font-semibold placeholder:text-slate-400 placeholder:text-xs shadow-inner"
+              className="w-full h-11 px-4 focus:border-amber-400 focus:ring-2 focus:ring-amber-400/40 rounded-xl text-center text-lg font-mono font-black tracking-[0.45em] outline-none transition-all placeholder:tracking-normal placeholder:font-sans placeholder:font-semibold placeholder:text-slate-400 placeholder:text-xs shadow-inner disabled:opacity-60 disabled:cursor-wait"
             />
           </div>
 
+          {/* Loading Indicator while backend verification runs */}
+          {isLoading && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex items-center justify-center gap-2 py-1 text-xs font-bold text-amber-300"
+            >
+              <div className="w-4 h-4 border-2 border-amber-400/30 border-t-amber-300 rounded-full animate-spin shrink-0" />
+              <span>Verifying MPIN...</span>
+            </div>
+          )}
+
           {/* Error Message Display if failed attempt */}
-          {errorMsg && (
-            <p className="text-[11.5px] font-bold text-rose-400 text-center -mt-1">
+          {errorMsg && !isLoading && (
+            <p role="alert" className="text-[11.5px] font-bold text-rose-400 text-center">
               {errorMsg}
             </p>
           )}
 
-          {/* 5 & 6. Side-by-Side Action Buttons: [ LOGOUT ] | [ UNLOCK WORKSTATION → ] */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full pt-0.5">
-            {/* 5. LEFT: LOGOUT BUTTON */}
+          {/* Numeric MPIN Keypad (no Submit/Unlock button — auto-verifies on final digit) */}
+          <div className="grid grid-cols-3 gap-2 pt-0.5" data-testid="lock-mpin-keypad">
+            {["1", "2", "3", "4", "5", "6", "7", "8", "9"].map((digit) => (
+              <button
+                key={digit}
+                type="button"
+                disabled={isLoading}
+                data-testid={`lock-key-${digit}`}
+                onClick={() => handleKeypadDigit(digit)}
+                className="h-9 sm:h-10 rounded-xl bg-white/[0.06] hover:bg-amber-500/20 border border-white/15 hover:border-amber-400/50 text-white font-mono font-bold text-base transition-all active:scale-95 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+              >
+                {digit}
+              </button>
+            ))}
+
+            <button
+              type="button"
+              disabled={isLoading || pin.length === 0}
+              data-testid="lock-key-clear"
+              aria-label="Clear MPIN"
+              onClick={handleKeypadClear}
+              className="h-9 sm:h-10 rounded-xl bg-white/[0.04] hover:bg-rose-950/50 border border-white/15 hover:border-rose-400/50 text-slate-300 hover:text-rose-200 font-bold text-xs uppercase tracking-wider transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+            >
+              Clear
+            </button>
+
+            <button
+              type="button"
+              disabled={isLoading}
+              data-testid="lock-key-0"
+              onClick={() => handleKeypadDigit("0")}
+              className="h-9 sm:h-10 rounded-xl bg-white/[0.06] hover:bg-amber-500/20 border border-white/15 hover:border-amber-400/50 text-white font-mono font-bold text-base transition-all active:scale-95 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+            >
+              0
+            </button>
+
+            <button
+              type="button"
+              disabled={isLoading || pin.length === 0}
+              data-testid="lock-key-backspace"
+              aria-label="Backspace"
+              onClick={handleKeypadBackspace}
+              className="h-9 sm:h-10 rounded-xl bg-white/[0.04] hover:bg-amber-500/20 border border-white/15 hover:border-amber-400/50 text-slate-200 hover:text-amber-200 flex items-center justify-center transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+            >
+              <Delete className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* LOGOUT Button (no Unlock/Submit button) */}
+          <div className="pt-0.5">
             <button
               type="button"
               onClick={handleLogout}
+              disabled={isLoading}
               title="Terminate session and return to login"
-              className="w-full h-11 px-4 rounded-xl text-xs font-black uppercase tracking-wider transition-all flex items-center justify-center gap-2 border bg-white/[0.07] hover:bg-rose-950/50 text-slate-100 hover:text-rose-200 border-white/15 hover:border-rose-500/60 active:scale-[0.98] cursor-pointer shadow-md"
+              className="w-full h-10 px-4 rounded-xl text-xs font-black uppercase tracking-wider transition-all flex items-center justify-center gap-2 border bg-white/[0.07] hover:bg-rose-950/50 text-slate-100 hover:text-rose-200 border-white/15 hover:border-rose-500/60 active:scale-[0.98] disabled:opacity-50 cursor-pointer shadow-md"
             >
               <LogOut className="w-4 h-4 text-rose-400 shrink-0" />
               <span>LOGOUT</span>
-            </button>
-
-            {/* 6. RIGHT: UNLOCK WORKSTATION BUTTON */}
-            <button
-              type="submit"
-              disabled={isLoading || pin.length < 4}
-              style={{
-                boxShadow: pin.length === 4 && !isLoading ? "0 8px 24px rgba(245, 158, 11, 0.4)" : "none",
-              }}
-              className={`w-full h-11 px-4 rounded-xl text-xs font-black uppercase tracking-wider transition-all flex items-center justify-center gap-2 border ${
-                pin.length === 4 && !isLoading
-                  ? "bg-gradient-to-r from-[#FEF08A] via-[#FBBF24] to-[#D97706] text-slate-950 border-amber-300 hover:from-[#FEF08A] hover:via-[#F59E0B] hover:to-[#B45309] active:scale-[0.98] cursor-pointer shadow-lg"
-                  : "bg-white/[0.06] text-slate-400 border-white/10 opacity-65 cursor-not-allowed"
-              }`}
-            >
-              {isLoading ? (
-                <>
-                  <div className="w-4 h-4 border-2 border-amber-900 border-t-amber-400 rounded-full animate-spin shrink-0" />
-                  <span className="truncate">VERIFYING...</span>
-                </>
-              ) : (
-                <>
-                  <span className="truncate">UNLOCK WORKSTATION</span>
-                  <ArrowRight className="w-4 h-4 shrink-0" />
-                </>
-              )}
             </button>
           </div>
         </form>
 
         {/* Elegant Glass Divider Line */}
-        <div className="w-full h-px my-5 bg-gradient-to-r from-transparent via-amber-500/25 to-transparent" />
+        <div className="w-full h-px my-3.5 bg-gradient-to-r from-transparent via-amber-500/25 to-transparent" />
 
         {/* ══════════════════════════════════════════════════════════════════════ */}
         {/* ── BOTTOM SECTION: ACCOUNT / SESSION INFORMATION ─────────────────── */}

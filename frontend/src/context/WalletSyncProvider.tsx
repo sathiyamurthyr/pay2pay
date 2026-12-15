@@ -38,8 +38,8 @@ interface WalletSyncContextType {
 const WalletSyncContext = createContext<WalletSyncContextType | undefined>(undefined);
 
 export const triggerWalletSync = () => {
-  // Manual trigger only — invokes the central syncBalance without interval/polling loops
-  useRetailerStore.getState().syncBalance().catch(() => {});
+  // Force live refresh after transactions/reversals so header never stays stale
+  useRetailerStore.getState().syncBalance(true).catch(() => {});
 };
 
 const getInitialWalletData = (): WalletDataPayload | null => {
@@ -95,7 +95,7 @@ export const WalletSyncProvider: React.FC<{ children: ReactNode }> = ({ children
     setIsLoading(true);
     setError(null);
     try {
-      await useRetailerStore.getState().syncBalance();
+      await useRetailerStore.getState().syncBalance(true);
     } catch (err: any) {
       setError("Failed to synchronize wallet balance");
     } finally {

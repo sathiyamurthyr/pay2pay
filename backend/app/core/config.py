@@ -21,6 +21,12 @@ class Settings(BaseSettings):
     ENVIRONMENT: str = Field(default="development")
     APP_ENV: str = Field(default="development")
     DEBUG: bool = Field(default=False)
+
+    # ── Mobile Recharge Provider Mode ─────────────────────────────────────────
+    # Allowed modes: mock, live
+    # In DEV/TEST/STAGING: defaults to mock when missing/invalid; live is blocked.
+    # In PROD: must be explicitly configured as live; mock/missing disables recharge.
+    RECHARGE_PROVIDER_MODE: Optional[str] = Field(default=None)
     
     # ── Payout Vendor Sandbox & Simulation Configuration ─────────────────────
     # Allowed modes: SIMULATED, LIVE

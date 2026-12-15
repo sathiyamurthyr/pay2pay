@@ -6,6 +6,7 @@ import { WorkstationStep4 } from "./WorkstationStep4";
 import { CustomerData } from "../../hooks/useCustomer";
 import { BeneficiaryData } from "../../hooks/useBeneficiary";
 import { PricingEvaluationResult, RuleEngineService } from "../../services/RuleEngineAdapter";
+import { type PayoutTestModeState } from "../../hooks/useTransaction";
 import { useRetailerStore } from "@/stores/use-retailer-store";
 
 export interface EnterpriseWorkstationProps {
@@ -25,6 +26,8 @@ export interface EnterpriseWorkstationProps {
   hasSearched?: boolean;
   pricingResult?: PricingEvaluationResult;
   isLoadingBeneficiaries?: boolean;
+  payoutTestMode?: PayoutTestModeState;
+  onRefreshTestModeStatus?: () => void;
 }
 
 export const EnterpriseWorkstationModule: React.FC<EnterpriseWorkstationProps> = ({
@@ -44,6 +47,8 @@ export const EnterpriseWorkstationModule: React.FC<EnterpriseWorkstationProps> =
   hasSearched = false,
   pricingResult: propsPricingResult,
   isLoadingBeneficiaries = false,
+  payoutTestMode,
+  onRefreshTestModeStatus,
 }) => {
   const [currentStep, setCurrentStep] = useState<number>(1);
   const [selectedMode, setSelectedMode] = useState<"IMPS" | "NEFT" | "RTGS" | "UPI">("IMPS");
@@ -57,6 +62,10 @@ export const EnterpriseWorkstationModule: React.FC<EnterpriseWorkstationProps> =
   }, [customer, currentStep]);
 
   // Dynamic Rule Engine Evaluation with Transaction Mode
+  const effectiveWalletBal =
+    payoutTestMode?.isTestMode && payoutTestMode.testWalletBalance !== null
+      ? payoutTestMode.testWalletBalance
+      : (retailerWallet.mainBalance ?? 235750.00);
   const pricingResult =
     propsPricingResult ||
     RuleEngineService.evaluatePricing({
@@ -64,7 +73,7 @@ export const EnterpriseWorkstationModule: React.FC<EnterpriseWorkstationProps> =
       amount,
       transactionMode: selectedMode,
       customerId: customer?.id,
-      walletBalance: retailerWallet.mainBalance ?? 235750.00,
+      walletBalance: effectiveWalletBal,
     });
 
   useEffect(() => {
@@ -137,6 +146,7 @@ export const EnterpriseWorkstationModule: React.FC<EnterpriseWorkstationProps> =
             onModeChange={(mode) => setSelectedMode(mode)}
             onBack={() => setCurrentStep(1)}
             onContinue={() => setCurrentStep(3)}
+            payoutTestMode={payoutTestMode}
             isLoading={isLoadingBeneficiaries}
           />
         )}
@@ -150,6 +160,8 @@ export const EnterpriseWorkstationModule: React.FC<EnterpriseWorkstationProps> =
             gstAmount={pricingResult.gstAmount}
             totalPayable={pricingResult.totalPayable}
             transactionMode={selectedMode}
+            payoutTestMode={payoutTestMode}
+            onRefreshTestModeStatus={onRefreshTestModeStatus}
             onBack={() => setCurrentStep(2)}
             onAuthorize={() => {
               onAmountChange(0);

@@ -25,6 +25,7 @@ import SwapHorizIcon from "@mui/icons-material/SwapHoriz";
 import WorkspacePremiumIcon from "@mui/icons-material/WorkspacePremium";
 import HistoryIcon from "@mui/icons-material/History";
 import { useRetailerStore } from "@/stores/use-retailer-store";
+import apiClient from "@/lib/api";
 import { M3StatusChip } from "@/components/ui/m3-components";
 import ScannableQrCode from "@/components/ui/scannable-qr-code";
 
@@ -79,35 +80,32 @@ export default function WalletPage() {
   const [settlementLogs, setSettlementLogs] = useState<SettlementLog[]>([]);
 
   useEffect(() => {
+    void syncBalance(true);
     const fetchTransactions = async () => {
       try {
-        const activeId = getActiveRetailerId();
-        const q = new URLSearchParams({ limit: "20" });
-        if (activeId) q.append("retailer_id", activeId);
-
-        const res = await fetch(`/api/v1/payout/reports/list?${q.toString()}`);
-        if (res.ok) {
-          const data = await res.json();
-          const mapped: WalletTxn[] = (data.items || []).map((it: any) => ({
-            id: it.transaction_number || it.transaction_id || `TXN-${it.id}`,
-            date: it.initiated_at || it.created_at || "—",
-            particulars: `${it.payment_mode || "PAYOUT"} Transfer (${it.beneficiary_name || it.customer_name || "Merchant"})`,
-            type: "DEBIT",
-            amount: Number(it.transfer_amount || 0),
-            balanceAfter: 0,
-            utr: it.bank_reference || it.utr_number || "—",
-            status: it.status === "SUCCESS" ? "SUCCESS" : (it.status === "PENDING" ? "PENDING" : "FAILED"),
-          }));
-          setWalletTxns(mapped);
-        } else {
-          setWalletTxns([]);
-        }
+        const res = await apiClient.get("/transactions/report", {
+          params: { wallet: "MAIN", limit: 20, page: 1, from_date: "ALL", to_date: "ALL" },
+          headers: { "Cache-Control": "no-cache, no-store, must-revalidate", Pragma: "no-cache" },
+        });
+        const data = res?.data || {};
+        const rows = Array.isArray(data.data) ? data.data : [];
+        const mapped: WalletTxn[] = rows.map((it: any, idx: number) => ({
+          id: it.txn_id || it.original_txn_id || `TXN-${idx + 1}`,
+          date: it.date_time || "—",
+          particulars: it.description || it.service_display || it.service || "Wallet Entry",
+          type: String(it.cr_dr || it.entry || "").toUpperCase() === "CR" || String(it.entry || "").toUpperCase() === "CREDIT" ? "CREDIT" : "DEBIT",
+          amount: Number(it.amount || 0),
+          balanceAfter: Number(it.closing_bal ?? 0),
+          utr: it.ref_id || it.txn_id || "—",
+          status: it.status === "SUCCESS" ? "SUCCESS" : (it.status === "PENDING" ? "PENDING" : "FAILED"),
+        }));
+        setWalletTxns(mapped);
       } catch {
         setWalletTxns([]);
       }
     };
     fetchTransactions();
-  }, []);
+  }, [syncBalance]);
 
   const handleCopy = (text: string, label: string) => {
     navigator.clipboard.writeText(text);

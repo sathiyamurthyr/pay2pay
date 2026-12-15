@@ -50,6 +50,27 @@ def round_curr(val: Any) -> float:
         return 0.0
 
 
+async def _table_exists(db: AsyncSession, table_name: str) -> bool:
+    """Safely check if a database table exists on either PostgreSQL or SQLite without aborting the session."""
+    try:
+        real_db = getattr(db, "real", db)
+        bind = real_db.get_bind()
+        dialect_name = getattr(getattr(bind, "dialect", None), "name", "")
+        if dialect_name == "sqlite":
+            res = await real_db.execute(
+                text("SELECT 1 FROM sqlite_master WHERE type='table' AND name = :tbl LIMIT 1"),
+                {"tbl": table_name},
+            )
+            return res.fetchone() is not None
+        res = await real_db.execute(
+            text("SELECT to_regclass(:reg) IS NOT NULL"),
+            {"reg": f"public.{table_name}"},
+        )
+        return bool(res.scalar())
+    except Exception:
+        return False
+
+
 # ==============================================================================
 # AUTHENTICATION & ROLE CONTEXT RESOLUTION
 # ==============================================================================
@@ -139,19 +160,20 @@ async def resolve_auth_context(request: Request, db: AsyncSession) -> AuthContex
     if any(r in rm_keywords for r in all_roles):
         ctx.user_type = "RM"
         ctx.user_type_ref_id = await UserTypeService.get_user_type_ref_id(db, "RM")
-        try:
-            rm_q = await db.execute(text("""
-                SELECT id, public_id 
-                FROM public.regional_manager 
-                WHERE public_id::text = :sub OR mobile = :sub OR email = :sub
-                LIMIT 1;
-            """), {"sub": sub_str})
-            rm_row = rm_q.fetchone()
-            if rm_row:
-                ctx.regional_manager_ref_id = rm_row[0]
-                ctx.rm_id = rm_row[1]
-        except Exception:
-            pass
+        if await _table_exists(db, "regional_manager"):
+            try:
+                rm_q = await db.execute(text("""
+                    SELECT id, public_id 
+                    FROM regional_manager 
+                    WHERE CAST(public_id AS VARCHAR) = :sub OR mobile = :sub OR email = :sub
+                    LIMIT 1;
+                """), {"sub": sub_str})
+                rm_row = rm_q.fetchone()
+                if rm_row:
+                    ctx.regional_manager_ref_id = rm_row[0]
+                    ctx.rm_id = rm_row[1]
+            except Exception:
+                pass
         return ctx
 
     # 3. Check SD (Super Distributor) Roles
@@ -199,37 +221,67 @@ async def resolve_auth_context(request: Request, db: AsyncSession) -> AuthContex
     mobile_claim = payload.get("mobile")
 
     try:
-        ret_q = await db.execute(text("""
-            SELECT r.retailer_ref_id, r.public_id, r.tenant_ref_id, r.company_ref_id, r.regional_manager_ref_id 
-            FROM public.retailer r
-            LEFT JOIN public.retailer_contact rc ON rc.retailer_id = r.public_id
-            LEFT JOIN public.auth_users au ON (au.user_id = r.public_id OR au.mobile_number = rc.mobile)
-            LEFT JOIN public.registration_drafts rd ON (rd.mobile_number = rc.mobile OR rd.mobile_number = au.mobile_number)
-            WHERE r.public_id::text = CAST(:sub AS VARCHAR) 
-               OR r.retailer_code = CAST(:sub AS VARCHAR)
-               OR au.public_id::text = CAST(:sub AS VARCHAR)
-               OR au.user_id::text = CAST(:sub AS VARCHAR)
-               OR rd.registration_id = CAST(:sub AS VARCHAR)
-               OR (CAST(:ret_code AS VARCHAR) IS NOT NULL AND r.retailer_code = CAST(:ret_code AS VARCHAR))
-               OR (CAST(:ret_id AS VARCHAR) IS NOT NULL AND (r.public_id::text = CAST(:ret_id AS VARCHAR) OR rd.registration_id = CAST(:ret_id AS VARCHAR)))
-               OR (CAST(:mobile AS VARCHAR) IS NOT NULL AND (rc.mobile = CAST(:mobile AS VARCHAR) OR rc.mobile = '91' || CAST(:mobile AS VARCHAR) OR rc.mobile = '+91' || CAST(:mobile AS VARCHAR)))
-            ORDER BY (CASE WHEN r.status = 'ACTIVE' THEN 1 ELSE 2 END), r.is_active DESC
-            LIMIT 1;
-        """), {
-            "sub": str(sub_str) if sub_str else "",
-            "ret_code": str(ret_code_claim) if ret_code_claim else None,
-            "ret_id": str(ret_id_claim) if ret_id_claim else None,
-            "mobile": str(mobile_claim) if mobile_claim else None
-        })
-        ret_row = ret_q.fetchone()
+        ret_row = None
+        if await _table_exists(db, "retailer"):
+            has_rc = await _table_exists(db, "retailer_contact")
+            has_au = await _table_exists(db, "auth_users")
+            has_rd = await _table_exists(db, "registration_drafts")
+            join_rc = "LEFT JOIN retailer_contact rc ON rc.retailer_id = r.public_id" if has_rc else ""
+            join_au = (
+                "LEFT JOIN auth_users au ON (au.user_id = r.public_id OR au.mobile_number = rc.mobile)"
+                if (has_au and has_rc)
+                else ("LEFT JOIN auth_users au ON au.user_id = r.public_id" if has_au else "")
+            )
+            join_rd = (
+                "LEFT JOIN registration_drafts rd ON (rd.mobile_number = rc.mobile OR rd.mobile_number = au.mobile_number)"
+                if (has_rd and has_rc and has_au)
+                else ("LEFT JOIN registration_drafts rd ON rd.mobile_number = rc.mobile" if (has_rd and has_rc) else "")
+            )
+            conds = [
+                "CAST(r.public_id AS VARCHAR) = CAST(:sub AS VARCHAR)",
+                "r.retailer_code = CAST(:sub AS VARCHAR)",
+                "(CAST(:ret_code AS VARCHAR) IS NOT NULL AND r.retailer_code = CAST(:ret_code AS VARCHAR))",
+            ]
+            if join_au:
+                conds.extend([
+                    "CAST(au.public_id AS VARCHAR) = CAST(:sub AS VARCHAR)",
+                    "CAST(au.user_id AS VARCHAR) = CAST(:sub AS VARCHAR)",
+                ])
+            if join_rd:
+                conds.extend([
+                    "rd.registration_id = CAST(:sub AS VARCHAR)",
+                    "(CAST(:ret_id AS VARCHAR) IS NOT NULL AND (CAST(r.public_id AS VARCHAR) = CAST(:ret_id AS VARCHAR) OR rd.registration_id = CAST(:ret_id AS VARCHAR)))",
+                ])
+            else:
+                conds.append("(CAST(:ret_id AS VARCHAR) IS NOT NULL AND CAST(r.public_id AS VARCHAR) = CAST(:ret_id AS VARCHAR))")
+            if join_rc:
+                conds.append(
+                    "(CAST(:mobile AS VARCHAR) IS NOT NULL AND (rc.mobile = CAST(:mobile AS VARCHAR) OR rc.mobile = '91' || CAST(:mobile AS VARCHAR) OR rc.mobile = '+91' || CAST(:mobile AS VARCHAR)))"
+                )
+            ret_q = await db.execute(text(f"""
+                SELECT r.retailer_ref_id, r.public_id, r.tenant_ref_id, r.company_ref_id, r.regional_manager_ref_id 
+                FROM retailer r
+                {join_rc}
+                {join_au}
+                {join_rd}
+                WHERE {' OR '.join(conds)}
+                ORDER BY (CASE WHEN r.status = 'ACTIVE' THEN 1 ELSE 2 END), r.is_active DESC
+                LIMIT 1;
+            """), {
+                "sub": str(sub_str) if sub_str else "",
+                "ret_code": str(ret_code_claim) if ret_code_claim else None,
+                "ret_id": str(ret_id_claim) if ret_id_claim else None,
+                "mobile": str(mobile_claim) if mobile_claim else None
+            })
+            ret_row = ret_q.fetchone()
 
-        if not ret_row:
+        if not ret_row and await _table_exists(db, "retailer"):
             # Fallback for single active retailer on domain company
             dom_comp_ref = resolve_request_company_ref(request) or ctx.company_ref_id
             if dom_comp_ref:
                 comp_q = await db.execute(text("""
                     SELECT retailer_ref_id, public_id, tenant_ref_id, company_ref_id, regional_manager_ref_id
-                    FROM public.retailer
+                    FROM retailer
                     WHERE company_ref_id = :comp_id AND is_active = TRUE AND status = 'ACTIVE'
                     ORDER BY retailer_ref_id ASC
                 """), {"comp_id": int(dom_comp_ref)})
@@ -428,7 +480,8 @@ async def get_transaction_report(
     entry_type: Optional[str] = Query(None, description="Entry type filter (CREDIT, DEBIT, ALL)"),
     entry: Optional[str] = Query(None, description="Alias for entry_type filter (CREDIT, DEBIT, ALL)"),
     status: Optional[str] = Query(None, description="Status filter (SUCCESS, PENDING, FAILED, REVERSED, ALL)"),
-    wallet: Optional[str] = Query(None, description="Wallet filter (MAIN, COMMISSION, SETTLEMENT, ALL)"),
+    wallet: Optional[str] = Query(None, description="Wallet filter (MAIN, TEST_WALLET, COMMISSION, SETTLEMENT, ALL)"),
+    wallet_type: Optional[str] = Query(None, description="Alias for wallet filter (MAIN, TEST_WALLET, ALL)"),
     user_type: Optional[str] = Query(None, description="User type filter (ADMIN, RETAILER, DISTRIBUTOR, SD, CRM, RM, ALL)"),
     user_type_ref_id: Optional[int] = Query(None, description="User type ref ID (1=ADMIN, 2=RETAILER, 3=DISTRIBUTOR, 4=SD, 5=CRM, 6=RM)"),
     user_ref_id: Optional[int] = Query(None, description="Optional user_ref_id filter (for Admin / CRM / RM)"),
@@ -519,112 +572,435 @@ async def get_transaction_report(
 
     rm_ref_id = auth_ctx.regional_manager_ref_id
 
-    # Dynamic Count & Summary Query
-    where_clauses = [
-        "COALESCE(t.tenant_ref_id, ret.tenant_ref_id, 1) = :tenant_ref_id",
-        "(t.is_deleted IS NULL OR t.is_deleted = FALSE)",
-        "(t.is_active IS NULL OR t.is_active = TRUE)"
-    ]
-    count_params: Dict[str, Any] = {
-        "tenant_ref_id": tenant_ref_id,
-    }
+    # Dynamic Unified CTE across live wallet ledger, service fallbacks, and isolated Test Mode ledger
+    has_transactions = await _table_exists(db, "transactions")
+    has_retailer = await _table_exists(db, "retailer")
+    has_company = await _table_exists(db, "company")
+    has_dist = await _table_exists(db, "distributor")
+    has_sd = await _table_exists(db, "super_distributor")
+    has_rm = await _table_exists(db, "regional_manager")
+    has_payin = await _table_exists(db, "payin_transactions")
+    has_cc = await _table_exists(db, "bbps_cc_transactions")
+    has_uqr = await _table_exists(db, "unisus_pay_payment_requests")
+    has_mock_ledger = await _table_exists(db, "mobile_recharge_mock_wallet_ledger")
+
+    tx_join_sql = ""
+    if has_retailer:
+        tx_join_sql += " LEFT JOIN retailer ret ON ((ret.retailer_ref_id = t.user_ref_id AND (t.user_type_ref_id IS NULL OR t.user_type_ref_id = 2)) OR ret.retailer_ref_id = t.retailer_ref_id)"
+    if has_dist and has_retailer:
+        tx_join_sql += " LEFT JOIN distributor d ON ((d.distributor_ref_id = t.user_ref_id AND t.user_type_ref_id = 3) OR d.distributor_ref_id = ret.distributor_ref_id)"
+    if has_sd and has_dist:
+        tx_join_sql += " LEFT JOIN super_distributor sd ON ((sd.super_distributor_ref_id = t.user_ref_id AND t.user_type_ref_id = 4) OR sd.super_distributor_ref_id = d.super_distributor_ref_id)"
+    if has_rm and has_retailer:
+        tx_join_sql += " LEFT JOIN regional_manager rm ON ((rm.id = t.user_ref_id AND t.user_type_ref_id = 6) OR rm.id = ret.regional_manager_ref_id)"
+    if has_company:
+        comp_coalesce = "COALESCE(t.company_ref_id"
+        if has_retailer:
+            comp_coalesce += ", ret.company_ref_id"
+        comp_coalesce += ", 1)"
+        tx_join_sql += f" LEFT JOIN company comp ON comp.company_ref_id = {comp_coalesce}"
+
+    ret_tenant_expr = "ret.tenant_ref_id" if has_retailer else "NULL"
+    ret_comp_expr = "ret.company_ref_id" if has_retailer else "NULL"
+    ret_rm_expr = "ret.regional_manager_ref_id" if has_retailer else "NULL"
+    ret_name_expr = "COALESCE(ret.store_name, ret.legal_name, t.retailer_name, ret.owner_name, 'Retailer')" if has_retailer else "COALESCE(t.retailer_name, 'Retailer')"
+    ret_store_expr = "COALESCE(ret.store_name, '')" if has_retailer else "''"
+    ret_legal_expr = "COALESCE(ret.legal_name, '')" if has_retailer else "''"
+    comp_name_expr = "COALESCE(comp.company_name, comp.display_name, comp.legal_name, 'Portal')" if has_company else "'Portal'"
+    comp_search_expr = "COALESCE(comp.company_name, '')" if has_company else "''"
+    dist_name_expr = "COALESCE(t.dist_name, d.business_name, d.owner_name, '')" if (has_dist and has_retailer) else "COALESCE(t.dist_name, '')"
+    sd_name_expr = "COALESCE(t.sd_name, sd.business_name, sd.owner_name, '')" if (has_sd and has_dist) else "COALESCE(t.sd_name, '')"
+    rm_name_expr = "COALESCE(t.rm_name, rm.full_name, '')" if (has_rm and has_retailer) else "COALESCE(t.rm_name, '')"
+
+    union_branches: List[str] = []
+
+    if has_transactions:
+        union_branches.append(f"""
+        SELECT
+            CAST(t.txn_id AS TEXT) AS txn_id,
+            CAST(COALESCE(t.ref_id, t.txn_id, '') AS TEXT) AS ref_id,
+            CAST(COALESCE(t.service_name, 'PAYIN_TOPUP') AS TEXT) AS service,
+            CAST(COALESCE(t.wallet_type, 'MAIN') AS TEXT) AS wallet,
+            CAST(COALESCE(t.entry_type, 'CREDIT') AS TEXT) AS entry,
+            CAST(COALESCE(t.amount, 0.0) AS NUMERIC) AS amount,
+            CAST(COALESCE(t.balance_before, 0.0) AS NUMERIC) AS opening_bal,
+            CAST(COALESCE(t.balance_after, 0.0) AS NUMERIC) AS closing_bal,
+            CAST(COALESCE(t.narration, '') AS TEXT) AS description,
+            t.created_at AS date_time,
+            CAST(COALESCE(t.status, 'SUCCESS') AS TEXT) AS status,
+            CAST({comp_name_expr} AS TEXT) AS company,
+            CAST({ret_name_expr} AS TEXT) AS retailer,
+            CAST({dist_name_expr} AS TEXT) AS distributor,
+            CAST({sd_name_expr} AS TEXT) AS sd,
+            CAST({rm_name_expr} AS TEXT) AS rm,
+            CAST(COALESCE(t.user_ref_id, t.retailer_ref_id) AS BIGINT) AS user_ref_id,
+            CAST(COALESCE(t.user_type_ref_id, 2) AS BIGINT) AS user_type_ref_id,
+            CAST(COALESCE(t.user_type, 'RETAILER') AS TEXT) AS user_type,
+            CAST(COALESCE(t.retailer_ref_id, t.user_ref_id) AS BIGINT) AS retailer_ref_id,
+            CAST(COALESCE(t.company_ref_id, {ret_comp_expr}, 1) AS BIGINT) AS company_ref_id,
+            CAST(COALESCE(t.tenant_ref_id, {ret_tenant_expr}, 1) AS BIGINT) AS tenant_ref_id,
+            CAST(COALESCE(t.regional_manager_ref_id, {ret_rm_expr}) AS BIGINT) AS regional_manager_ref_id,
+            CAST({ret_store_expr} AS TEXT) AS search_ret_store,
+            CAST({ret_legal_expr} AS TEXT) AS search_ret_legal,
+            CAST({comp_search_expr} AS TEXT) AS search_comp_name,
+            0 AS is_mock,
+            CAST(t.transactions_ref_id AS BIGINT) AS sort_seq
+        FROM transactions t
+        {tx_join_sql}
+        WHERE (t.is_deleted IS NULL OR t.is_deleted = FALSE)
+          AND (t.is_active IS NULL OR t.is_active = TRUE)
+        """)
+
+    if has_payin:
+        payin_not_exists = (
+            "WHERE NOT EXISTS (SELECT 1 FROM transactions tx WHERE tx.txn_id = pt.tid OR tx.ref_id = pt.tid)"
+            if has_transactions
+            else ""
+        )
+        pt_join = ""
+        if has_retailer:
+            pt_join += " LEFT JOIN retailer r_pt ON r_pt.retailer_ref_id = COALESCE(pt.retailer_ref_id, pt.user_ref_id)"
+        if has_company:
+            pt_join += " LEFT JOIN company c_pt ON c_pt.company_ref_id = COALESCE(pt.company_ref_id, 1)"
+        pt_comp = "COALESCE(c_pt.company_name, c_pt.display_name, c_pt.legal_name, 'Portal')" if has_company else "'Portal'"
+        pt_comp_search = "COALESCE(c_pt.company_name, '')" if has_company else "''"
+        pt_ret = "COALESCE(r_pt.store_name, r_pt.legal_name, r_pt.owner_name, 'Retailer')" if has_retailer else "'Retailer'"
+        pt_ret_store = "COALESCE(r_pt.store_name, '')" if has_retailer else "''"
+        pt_ret_legal = "COALESCE(r_pt.legal_name, '')" if has_retailer else "''"
+        pt_tenant = "COALESCE(r_pt.tenant_ref_id, c_pt.tenant_ref_id, 1)" if (has_retailer and has_company) else "1"
+        pt_rm = "r_pt.regional_manager_ref_id" if has_retailer else "NULL"
+        union_branches.append(f"""
+        SELECT
+            CAST(pt.tid AS TEXT) AS txn_id,
+            CAST(COALESCE(pt.provider_ref_id, pt.merchant_ref_id, pt.tid, '') AS TEXT) AS ref_id,
+            CAST('PAYIN_TOPUP' AS TEXT) AS service,
+            CAST('MAIN' AS TEXT) AS wallet,
+            CAST('CREDIT' AS TEXT) AS entry,
+            CAST(COALESCE(pt.retailer_credit, pt.txn_amount, 0.0) AS NUMERIC) AS amount,
+            CAST(0.0 AS NUMERIC) AS opening_bal,
+            CAST(0.0 AS NUMERIC) AS closing_bal,
+            CAST(COALESCE(NULLIF(TRIM(pt.failure_reason), ''), 'PayIn Top-Up – ' || COALESCE(pt.cust_name, pt.card_network, pt.tid) || ' (TID: ' || pt.tid || ')') AS TEXT) AS description,
+            COALESCE(pt.completed_at, pt.initiated_at, pt.created_at) AS date_time,
+            CAST(UPPER(COALESCE(pt.txn_status, 'PENDING')) AS TEXT) AS status,
+            CAST({pt_comp} AS TEXT) AS company,
+            CAST({pt_ret} AS TEXT) AS retailer,
+            CAST('' AS TEXT) AS distributor,
+            CAST('' AS TEXT) AS sd,
+            CAST('' AS TEXT) AS rm,
+            CAST(COALESCE(pt.retailer_ref_id, pt.user_ref_id) AS BIGINT) AS user_ref_id,
+            CAST(COALESCE(pt.user_type_ref_id, 2) AS BIGINT) AS user_type_ref_id,
+            CAST('RETAILER' AS TEXT) AS user_type,
+            CAST(COALESCE(pt.retailer_ref_id, pt.user_ref_id) AS BIGINT) AS retailer_ref_id,
+            CAST(COALESCE(pt.company_ref_id, 1) AS BIGINT) AS company_ref_id,
+            CAST({pt_tenant} AS BIGINT) AS tenant_ref_id,
+            CAST({pt_rm} AS BIGINT) AS regional_manager_ref_id,
+            CAST({pt_ret_store} AS TEXT) AS search_ret_store,
+            CAST({pt_ret_legal} AS TEXT) AS search_ret_legal,
+            CAST({pt_comp_search} AS TEXT) AS search_comp_name,
+            0 AS is_mock,
+            CAST(pt.payin_transactions_ref_id AS BIGINT) AS sort_seq
+        FROM payin_transactions pt
+        {pt_join}
+        {payin_not_exists}
+        """)
+
+    if has_cc:
+        cc_not_exists = (
+            "WHERE NOT EXISTS (SELECT 1 FROM transactions tx WHERE tx.txn_id IN (cc.order_id, cc.wallet_debit_txn_id) OR tx.ref_id IN (cc.order_id, cc.bbps_txn_id))"
+            if has_transactions
+            else ""
+        )
+        cc_join = ""
+        if has_retailer:
+            cc_join += " LEFT JOIN retailer r_cc ON r_cc.retailer_ref_id = cc.retailer_ref_id"
+        if has_company:
+            cc_join += " LEFT JOIN company c_cc ON c_cc.company_ref_id = COALESCE(cc.company_ref_id, 1)"
+        cc_comp = "COALESCE(c_cc.company_name, c_cc.display_name, c_cc.legal_name, 'Portal')" if has_company else "'Portal'"
+        cc_comp_search = "COALESCE(c_cc.company_name, '')" if has_company else "''"
+        cc_ret = "COALESCE(cc.retailer_name, r_cc.store_name, r_cc.owner_name, 'Retailer')" if has_retailer else "COALESCE(cc.retailer_name, 'Retailer')"
+        cc_ret_store = "COALESCE(r_cc.store_name, '')" if has_retailer else "''"
+        cc_ret_legal = "COALESCE(r_cc.legal_name, '')" if has_retailer else "''"
+        cc_tenant = "COALESCE(r_cc.tenant_ref_id, c_cc.tenant_ref_id, 1)" if (has_retailer and has_company) else "1"
+        cc_rm = "r_cc.regional_manager_ref_id" if has_retailer else "NULL"
+        union_branches.append(f"""
+        SELECT
+            CAST(cc.order_id AS TEXT) AS txn_id,
+            CAST(COALESCE(cc.bbps_txn_id, cc.order_id, '') AS TEXT) AS ref_id,
+            CAST('CREDIT_CARD' AS TEXT) AS service,
+            CAST('MAIN' AS TEXT) AS wallet,
+            CAST('DEBIT' AS TEXT) AS entry,
+            CAST(COALESCE(cc.total_debit, cc.bill_amount, 0.0) AS NUMERIC) AS amount,
+            CAST(COALESCE(cc.wallet_balance_before, 0.0) AS NUMERIC) AS opening_bal,
+            CAST(COALESCE(cc.wallet_balance_after, 0.0) AS NUMERIC) AS closing_bal,
+            CAST(COALESCE(NULLIF(TRIM(cc.status_message), ''), 'Credit Card Payment – ' || COALESCE(cc.biller_name, 'Card') || ' ' || COALESCE(cc.masked_card_number, '')) AS TEXT) AS description,
+            cc.created_at AS date_time,
+            CAST(UPPER(COALESCE(cc.bbps_status, 'PENDING')) AS TEXT) AS status,
+            CAST({cc_comp} AS TEXT) AS company,
+            CAST({cc_ret} AS TEXT) AS retailer,
+            CAST('' AS TEXT) AS distributor,
+            CAST('' AS TEXT) AS sd,
+            CAST('' AS TEXT) AS rm,
+            CAST(cc.retailer_ref_id AS BIGINT) AS user_ref_id,
+            2 AS user_type_ref_id,
+            CAST('RETAILER' AS TEXT) AS user_type,
+            CAST(cc.retailer_ref_id AS BIGINT) AS retailer_ref_id,
+            CAST(COALESCE(cc.company_ref_id, 1) AS BIGINT) AS company_ref_id,
+            CAST({cc_tenant} AS BIGINT) AS tenant_ref_id,
+            CAST({cc_rm} AS BIGINT) AS regional_manager_ref_id,
+            CAST({cc_ret_store} AS TEXT) AS search_ret_store,
+            CAST({cc_ret_legal} AS TEXT) AS search_ret_legal,
+            CAST({cc_comp_search} AS TEXT) AS search_comp_name,
+            0 AS is_mock,
+            CAST(cc.bbps_cc_txn_ref_id AS BIGINT) AS sort_seq
+        FROM bbps_cc_transactions cc
+        {cc_join}
+        {cc_not_exists}
+        """)
+
+    if has_uqr:
+        uqr_not_exists = (
+            "WHERE NOT EXISTS (SELECT 1 FROM transactions tx WHERE tx.txn_id = uqr.reference_no OR tx.ref_id = uqr.reference_no)"
+            if has_transactions
+            else ""
+        )
+        uqr_join = ""
+        if has_retailer:
+            uqr_join += " LEFT JOIN retailer r_uqr ON r_uqr.retailer_ref_id = uqr.retailer_ref_id"
+        if has_company:
+            uqr_join += " LEFT JOIN company c_uqr ON c_uqr.company_ref_id = COALESCE(uqr.company_ref_id, 1)"
+        uqr_comp = "COALESCE(c_uqr.company_name, c_uqr.display_name, c_uqr.legal_name, 'Portal')" if has_company else "'Portal'"
+        uqr_comp_search = "COALESCE(c_uqr.company_name, '')" if has_company else "''"
+        uqr_ret = "COALESCE(r_uqr.store_name, r_uqr.owner_name, 'Retailer')" if has_retailer else "'Retailer'"
+        uqr_ret_store = "COALESCE(r_uqr.store_name, '')" if has_retailer else "''"
+        uqr_ret_legal = "COALESCE(r_uqr.legal_name, '')" if has_retailer else "''"
+        uqr_tenant = "COALESCE(r_uqr.tenant_ref_id, c_uqr.tenant_ref_id, 1)" if (has_retailer and has_company) else "1"
+        uqr_rm = "r_uqr.regional_manager_ref_id" if has_retailer else "NULL"
+        union_branches.append(f"""
+        SELECT
+            CAST(COALESCE(uqr.reference_no, uqr.unisus_payment_request_id) AS TEXT) AS txn_id,
+            CAST(COALESCE(uqr.unisus_id, uqr.reference_no, '') AS TEXT) AS ref_id,
+            CAST('QR_CODE' AS TEXT) AS service,
+            CAST('MAIN' AS TEXT) AS wallet,
+            CAST('CREDIT' AS TEXT) AS entry,
+            CAST(COALESCE(uqr.net_amount, uqr.amount, 0.0) AS NUMERIC) AS amount,
+            CAST(0.0 AS NUMERIC) AS opening_bal,
+            CAST(0.0 AS NUMERIC) AS closing_bal,
+            CAST(COALESCE(NULLIF(TRIM(uqr.note), ''), 'QR Code Payment (' || COALESCE(uqr.reference_no, '') || ')') AS TEXT) AS description,
+            uqr.created_date AS date_time,
+            CAST(UPPER(COALESCE(uqr.status, 'PENDING')) AS TEXT) AS status,
+            CAST({uqr_comp} AS TEXT) AS company,
+            CAST({uqr_ret} AS TEXT) AS retailer,
+            CAST('' AS TEXT) AS distributor,
+            CAST('' AS TEXT) AS sd,
+            CAST('' AS TEXT) AS rm,
+            CAST(uqr.retailer_ref_id AS BIGINT) AS user_ref_id,
+            2 AS user_type_ref_id,
+            CAST('RETAILER' AS TEXT) AS user_type,
+            CAST(uqr.retailer_ref_id AS BIGINT) AS retailer_ref_id,
+            CAST(COALESCE(uqr.company_ref_id, 1) AS BIGINT) AS company_ref_id,
+            CAST({uqr_tenant} AS BIGINT) AS tenant_ref_id,
+            CAST({uqr_rm} AS BIGINT) AS regional_manager_ref_id,
+            CAST({uqr_ret_store} AS TEXT) AS search_ret_store,
+            CAST({uqr_ret_legal} AS TEXT) AS search_ret_legal,
+            CAST({uqr_comp_search} AS TEXT) AS search_comp_name,
+            0 AS is_mock,
+            CAST(uqr.id AS BIGINT) AS sort_seq
+        FROM unisus_pay_payment_requests uqr
+        {uqr_join}
+        {uqr_not_exists}
+        """)
+
+    if has_mock_ledger:
+        ml_join = ""
+        if has_retailer:
+            ml_join += " LEFT JOIN retailer r_ml ON (r_ml.retailer_ref_id = ml.user_ref_id OR r_ml.public_id = ml.retailer_uuid)"
+        if has_company:
+            ml_join += " LEFT JOIN company c_ml ON c_ml.company_ref_id = COALESCE(ml.cmp_ref_id, 1)"
+        ml_comp = "COALESCE(c_ml.company_name, c_ml.display_name, c_ml.legal_name, 'Portal')" if has_company else "'Portal'"
+        ml_comp_search = "COALESCE(c_ml.company_name, '')" if has_company else "''"
+        ml_ret = "COALESCE(r_ml.store_name, r_ml.legal_name, r_ml.owner_name, 'Retailer')" if has_retailer else "'Retailer'"
+        ml_ret_store = "COALESCE(r_ml.store_name, '')" if has_retailer else "''"
+        ml_ret_legal = "COALESCE(r_ml.legal_name, '')" if has_retailer else "''"
+        ml_tenant = "COALESCE(r_ml.tenant_ref_id, c_ml.tenant_ref_id, 1)" if (has_retailer and has_company) else "1"
+        ml_rm = "r_ml.regional_manager_ref_id" if has_retailer else "NULL"
+        union_branches.append(f"""
+        SELECT
+            CAST(ml.txn_id AS TEXT) AS txn_id,
+            CAST(COALESCE(ml.order_id, ml.txn_id, '') AS TEXT) AS ref_id,
+            CAST(COALESCE(ml.service_name, 'TEST_TXN') AS TEXT) AS service,
+            CAST('TEST_WALLET' AS TEXT) AS wallet,
+            CAST(COALESCE(ml.entry_type, 'DEBIT') AS TEXT) AS entry,
+            CAST(COALESCE(ml.amount, 0.0) AS NUMERIC) AS amount,
+            CAST(COALESCE(ml.balance_before, 0.0) AS NUMERIC) AS opening_bal,
+            CAST(COALESCE(ml.balance_after, 0.0) AS NUMERIC) AS closing_bal,
+            CAST(COALESCE(ml.narration, '[TEST MODE] ' || COALESCE(ml.service_name, 'Transaction')) AS TEXT) AS description,
+            ml.created_at AS date_time,
+            CAST(CASE
+                WHEN UPPER(COALESCE(ml.mock_scenario, 'SUCCESS')) IN ('FAILED', 'FAIL', 'ERROR', 'TIMEOUT', 'INSUFFICIENT_BALANCE') THEN 'FAILED'
+                WHEN UPPER(COALESCE(ml.mock_scenario, 'SUCCESS')) IN ('PENDING', 'PROCESSING') THEN 'PENDING'
+                WHEN UPPER(COALESCE(ml.mock_scenario, 'SUCCESS')) IN ('REVERSED', 'REVERSAL') THEN 'REVERSED'
+                ELSE 'SUCCESS'
+            END AS TEXT) AS status,
+            CAST({ml_comp} AS TEXT) AS company,
+            CAST({ml_ret} AS TEXT) AS retailer,
+            CAST('' AS TEXT) AS distributor,
+            CAST('' AS TEXT) AS sd,
+            CAST('' AS TEXT) AS rm,
+            CAST(ml.user_ref_id AS BIGINT) AS user_ref_id,
+            CAST(COALESCE(ml.user_type_ref_id, 2) AS BIGINT) AS user_type_ref_id,
+            CAST('RETAILER' AS TEXT) AS user_type,
+            CAST(ml.user_ref_id AS BIGINT) AS retailer_ref_id,
+            CAST(COALESCE(ml.cmp_ref_id, 1) AS BIGINT) AS company_ref_id,
+            CAST({ml_tenant} AS BIGINT) AS tenant_ref_id,
+            CAST({ml_rm} AS BIGINT) AS regional_manager_ref_id,
+            CAST({ml_ret_store} AS TEXT) AS search_ret_store,
+            CAST({ml_ret_legal} AS TEXT) AS search_ret_legal,
+            CAST({ml_comp_search} AS TEXT) AS search_comp_name,
+            1 AS is_mock,
+            CAST(ml.mobile_recharge_mock_wallet_ledger_ref_id AS BIGINT) AS sort_seq
+        FROM mobile_recharge_mock_wallet_ledger ml
+        {ml_join}
+        """)
+
+    if not union_branches:
+        return {
+            "success": True,
+            "message": "No transactions found",
+            "data": [],
+            "summary": {
+                "total_transactions": 0,
+                "total_volume": 0.0,
+                "total_credit": 0.0,
+                "total_debit": 0.0,
+                "successful_transactions": 0,
+                "pending_transactions": 0,
+                "failed_transactions": 0,
+                "reversed_transactions": 0,
+                "success_rate": 0.0,
+            },
+            "pagination": {"page": page, "limit": limit, "total_records": 0, "total_pages": 0},
+        }
+
+    cte_sql = "WITH unified_txns AS (\n" + "\n        UNION ALL\n".join(union_branches) + "\n    )"
+
+    # Outer filtering across ALL unified sources
+    where_clauses = ["COALESCE(u.tenant_ref_id, 1) = :tenant_ref_id"]
+    count_params: Dict[str, Any] = {"tenant_ref_id": tenant_ref_id}
 
     if start_dt is not None:
-        where_clauses.append("t.created_at >= :start_dt")
+        where_clauses.append("u.date_time >= :start_dt")
         count_params["start_dt"] = start_dt
 
     if end_dt is not None:
-        where_clauses.append("t.created_at <= :end_dt")
+        where_clauses.append("u.date_time <= :end_dt")
         count_params["end_dt"] = end_dt
 
     if effective_company_ref_id is not None:
-        where_clauses.append("COALESCE(t.company_ref_id, ret.company_ref_id, 1) = :company_ref_id")
+        where_clauses.append("COALESCE(u.company_ref_id, 1) = :company_ref_id")
         count_params["company_ref_id"] = effective_company_ref_id
 
     if effective_user_ref_id is not None:
         if auth_ctx.user_type == "RETAILER":
-            where_clauses.append("(t.user_ref_id = :user_ref_id AND t.user_type_ref_id = 2)")
+            where_clauses.append("((u.user_ref_id = :user_ref_id AND (u.user_type_ref_id IS NULL OR u.user_type_ref_id = 2)) OR u.retailer_ref_id = :user_ref_id)")
             count_params["user_ref_id"] = effective_user_ref_id
         else:
-            where_clauses.append("t.user_ref_id = :user_ref_id")
+            where_clauses.append("u.user_ref_id = :user_ref_id")
             count_params["user_ref_id"] = effective_user_ref_id
 
     if rm_ref_id is not None:
-        where_clauses.append("COALESCE(t.regional_manager_ref_id, ret.regional_manager_ref_id) = :rm_ref_id")
+        where_clauses.append("u.regional_manager_ref_id = :rm_ref_id")
         count_params["rm_ref_id"] = rm_ref_id
 
     if auth_ctx.user_type != "RETAILER":
         if effective_user_type_ref_id is not None:
-            where_clauses.append("t.user_type_ref_id = :user_type_ref_id")
+            where_clauses.append("u.user_type_ref_id = :user_type_ref_id")
             count_params["user_type_ref_id"] = effective_user_type_ref_id
         elif effective_user_type_code is not None:
-            where_clauses.append("UPPER(COALESCE(t.user_type, 'RETAILER')) = :user_type_val")
+            where_clauses.append("UPPER(COALESCE(u.user_type, 'RETAILER')) = :user_type_val")
             count_params["user_type_val"] = effective_user_type_code.upper()
 
     if service and service.strip().upper() != "ALL":
-        svc_up = service.strip().upper()
+        svc_up = service.strip().upper().replace("-", "_").replace(" ", "_")
         if svc_up == "RECHARGE":
             where_clauses.append(
-                "(UPPER(t.service_name) IN ('RECHARGE', 'MOBILE_PREPAID_RECHARGE', 'MOBILE_POSTPAID_BILL', 'MOBILE_PREPAID', 'MOBILE_POSTPAID') "
-                "OR (UPPER(t.service_name) = 'REFUND' AND (t.txn_id ILIKE '%MR%' OR t.ref_id ILIKE 'MR%' OR t.narration ILIKE '%Mobile%')))"
+                "(UPPER(u.service) IN ('RECHARGE', 'MOBILE_PREPAID_RECHARGE', 'MOBILE_POSTPAID_BILL', 'MOBILE_PREPAID', 'MOBILE_POSTPAID', 'MOCK_COMMISSION', 'MOCK_GST') "
+                "OR (UPPER(u.service) IN ('COMMISSION', 'GST', 'REFUND') AND (LOWER(u.txn_id) LIKE '%mr%' OR LOWER(u.txn_id) LIKE '%n4ypr%' OR LOWER(u.txn_id) LIKE '%n4ypo%' OR LOWER(u.txn_id) LIKE '%mockpr%' OR LOWER(u.txn_id) LIKE '%mockpo%' OR LOWER(u.ref_id) LIKE 'mr%' OR LOWER(u.ref_id) LIKE 'n4ypr%' OR LOWER(u.ref_id) LIKE 'n4ypo%' OR LOWER(u.ref_id) LIKE 'mockpr%' OR LOWER(u.ref_id) LIKE 'mockpo%' OR LOWER(u.description) LIKE '%mobile%')))"
             )
+        elif svc_up in ("PAYIN", "PAYIN_TOPUP"):
+            where_clauses.append("UPPER(u.service) IN ('PAYIN', 'PAYIN_TOPUP', 'PAYIN_TEST', 'PAYIN_CHARGE_TEST')")
+        elif svc_up == "PAYOUT":
+            where_clauses.append("UPPER(u.service) IN ('PAYOUT', 'PAYOUT_TEST', 'PAYOUT_REVERSAL', 'PAYOUT_REVERSAL_TEST')")
+        elif svc_up == "DMT":
+            where_clauses.append("UPPER(u.service) IN ('DMT', 'PAYOUT', 'PAYOUT_TEST', 'PAYOUT_REVERSAL')")
+        elif svc_up == "PAYOUT_REVERSAL":
+            where_clauses.append("((UPPER(u.service) IN ('PAYOUT', 'PAYOUT_TEST') AND UPPER(u.entry) IN ('CREDIT', 'CR')) OR UPPER(u.service) IN ('PAYOUT_REVERSAL', 'PAYOUT_REVERSAL_TEST'))")
+        elif svc_up in ("CREDIT_CARD", "CC_BILL_PAY"):
+            where_clauses.append("UPPER(u.service) IN ('CREDIT_CARD', 'CREDIT_CARD_PAYMENT', 'CC_BILL_PAY', 'CC_BILL_PAY_TEST', 'CC_BILL_PAY_BULK_TEST')")
         elif svc_up == "BBPS":
             where_clauses.append(
-                "(UPPER(t.service_name) IN ('BBPS', 'BBPS_CC_BILL_PAY') OR t.txn_id ILIKE 'N4YUTL%' OR t.txn_id ILIKE 'N4YCC%')"
+                "(UPPER(u.service) IN ('BBPS', 'BBPS_BILL', 'BBPS_CC_BILL_PAY', 'CREDIT_CARD', 'CREDIT_CARD_PAYMENT', 'CC_BILL_PAY', 'CC_BILL_PAY_TEST', 'CC_BILL_PAY_BULK_TEST') OR u.txn_id ILIKE 'N4YUTL%' OR u.txn_id ILIKE 'N4YCC%')"
             )
-        elif svc_up == "PAYOUT_REVERSAL":
-            where_clauses.append(
-                "((UPPER(t.service_name) = 'PAYOUT' AND UPPER(t.entry_type) IN ('CREDIT', 'CR')) OR UPPER(t.service_name) = 'PAYOUT_REVERSAL')"
-            )
+        elif svc_up in ("QR_CODE", "QR_PAYIN", "UPI"):
+            where_clauses.append("UPPER(u.service) IN ('QR_CODE', 'QR_PAYIN', 'QR_PAYMENT', 'QR_TEST', 'UPI')")
+        elif svc_up == "TOPUP":
+            where_clauses.append("UPPER(u.service) IN ('TOPUP', 'WALLET_TOPUP', 'ADMIN_TOPUP', 'BANK_TOPUP', 'GENERAL WALLET ALLOCATION', 'MANUAL_TOPUP', 'PAYIN_TOPUP', 'PAYIN_TEST')")
         else:
-            where_clauses.append("UPPER(t.service_name) = :service_val")
+            where_clauses.append("UPPER(u.service) = :service_val")
             count_params["service_val"] = svc_up
 
-    if wallet and wallet.strip().upper() != "ALL":
-        where_clauses.append("UPPER(COALESCE(t.wallet_type, 'MAIN')) = :wallet_val")
-        count_params["wallet_val"] = wallet.strip().upper()
+    eff_wallet_filter = wallet if (wallet is not None and wallet.strip() != "") else wallet_type
+    if eff_wallet_filter and eff_wallet_filter.strip().upper() != "ALL":
+        w_up = eff_wallet_filter.strip().upper()
+        if w_up == "MAIN":
+            where_clauses.append("UPPER(COALESCE(u.wallet, 'MAIN')) NOT IN ('TEST_WALLET', 'MOCK_SANDBOX', 'TEST_ISOLATED')")
+        elif w_up in ("TEST_WALLET", "TEST", "MOCK", "MOCK_SANDBOX"):
+            where_clauses.append("UPPER(COALESCE(u.wallet, 'MAIN')) IN ('TEST_WALLET', 'MOCK_SANDBOX', 'TEST_ISOLATED')")
+        else:
+            where_clauses.append("UPPER(COALESCE(u.wallet, 'MAIN')) = :wallet_val")
+            count_params["wallet_val"] = w_up
 
     if eff_entry and eff_entry.strip().upper() != "ALL":
         entry_val = eff_entry.strip().upper()
         if entry_val in ("CR", "CREDIT"):
-            where_clauses.append("UPPER(t.entry_type) IN ('CREDIT', 'CR')")
+            where_clauses.append("UPPER(u.entry) IN ('CREDIT', 'CR')")
         elif entry_val in ("DR", "DEBIT"):
-            where_clauses.append("UPPER(t.entry_type) IN ('DEBIT', 'DR')")
+            where_clauses.append("UPPER(u.entry) IN ('DEBIT', 'DR')")
         else:
-            where_clauses.append("UPPER(t.entry_type) = :entry_val")
+            where_clauses.append("UPPER(u.entry) = :entry_val")
             count_params["entry_val"] = entry_val
 
     if status and status.strip().upper() != "ALL":
-        where_clauses.append("UPPER(t.status) = :status_val")
+        where_clauses.append("UPPER(u.status) = :status_val")
         count_params["status_val"] = status.strip().upper()
 
     if search and search.strip():
         where_clauses.append("""(
-            t.txn_id ILIKE :search_val OR
-            t.ref_id ILIKE :search_val OR
-            t.service_name ILIKE :search_val OR
-            t.narration ILIKE :search_val OR
-            t.retailer_name ILIKE :search_val OR
-            ret.store_name ILIKE :search_val OR
-            ret.legal_name ILIKE :search_val OR
-            c.company_name ILIKE :search_val
+            LOWER(u.txn_id) LIKE LOWER(:search_val) OR
+            LOWER(u.ref_id) LIKE LOWER(:search_val) OR
+            LOWER(u.service) LIKE LOWER(:search_val) OR
+            LOWER(u.description) LIKE LOWER(:search_val) OR
+            LOWER(u.retailer) LIKE LOWER(:search_val) OR
+            LOWER(u.search_ret_store) LIKE LOWER(:search_val) OR
+            LOWER(u.search_ret_legal) LIKE LOWER(:search_val) OR
+            LOWER(u.search_comp_name) LIKE LOWER(:search_val)
         )""")
         count_params["search_val"] = f"%{search.strip()}%"
 
+    outer_where = " AND ".join(where_clauses)
+
     summary_sql = f"""
+    {cte_sql}
     SELECT 
         COUNT(*) AS total_transactions,
-        COALESCE(SUM(CASE WHEN UPPER(t.status) IN ('SUCCESS', 'COMPLETED', 'SETTLED') THEN t.amount ELSE 0.0 END), 0.0) AS total_volume,
-        COALESCE(SUM(CASE WHEN UPPER(t.status) IN ('SUCCESS', 'COMPLETED', 'SETTLED') AND UPPER(t.entry_type) IN ('CREDIT', 'CR') THEN t.amount ELSE 0.0 END), 0.0) AS total_credit,
-        COALESCE(SUM(CASE WHEN UPPER(t.status) IN ('SUCCESS', 'COMPLETED', 'SETTLED') AND UPPER(t.entry_type) IN ('DEBIT', 'DR') THEN t.amount ELSE 0.0 END), 0.0) AS total_debit,
-        COALESCE(SUM(CASE WHEN UPPER(t.status) IN ('SUCCESS', 'COMPLETED', 'SETTLED') THEN 1 ELSE 0 END), 0) AS successful_transactions,
-        COALESCE(SUM(CASE WHEN UPPER(t.status) IN ('PENDING', 'PROCESSING', 'INITIATED') THEN 1 ELSE 0 END), 0) AS pending_transactions,
-        COALESCE(SUM(CASE WHEN UPPER(t.status) IN ('FAILED', 'REJECTED', 'TIMEOUT') THEN 1 ELSE 0 END), 0) AS failed_transactions,
-        COALESCE(SUM(CASE WHEN UPPER(t.status) IN ('REVERSED', 'REFUNDED') THEN 1 ELSE 0 END), 0) AS reversed_transactions
-    FROM public.transactions t
-    LEFT JOIN public.retailer ret ON (ret.retailer_ref_id = t.user_ref_id AND t.user_type_ref_id = 2)
-    LEFT JOIN public.company c ON c.company_ref_id = COALESCE(t.company_ref_id, ret.company_ref_id)
-    WHERE {" AND ".join(where_clauses)};
+        COALESCE(SUM(CASE WHEN UPPER(u.status) IN ('SUCCESS', 'COMPLETED', 'SETTLED') THEN u.amount ELSE 0.0 END), 0.0) AS total_volume,
+        COALESCE(SUM(CASE WHEN UPPER(u.status) IN ('SUCCESS', 'COMPLETED', 'SETTLED') AND UPPER(u.entry) IN ('CREDIT', 'CR') THEN u.amount ELSE 0.0 END), 0.0) AS total_credit,
+        COALESCE(SUM(CASE WHEN UPPER(u.status) IN ('SUCCESS', 'COMPLETED', 'SETTLED') AND UPPER(u.entry) IN ('DEBIT', 'DR') THEN u.amount ELSE 0.0 END), 0.0) AS total_debit,
+        COALESCE(SUM(CASE WHEN UPPER(u.status) IN ('SUCCESS', 'COMPLETED', 'SETTLED') THEN 1 ELSE 0 END), 0) AS successful_transactions,
+        COALESCE(SUM(CASE WHEN UPPER(u.status) IN ('PENDING', 'PROCESSING', 'INITIATED') THEN 1 ELSE 0 END), 0) AS pending_transactions,
+        COALESCE(SUM(CASE WHEN UPPER(u.status) IN ('FAILED', 'REJECTED', 'TIMEOUT') THEN 1 ELSE 0 END), 0) AS failed_transactions,
+        COALESCE(SUM(CASE WHEN UPPER(u.status) IN ('REVERSED', 'REFUNDED') THEN 1 ELSE 0 END), 0) AS reversed_transactions
+    FROM unified_txns u
+    WHERE {outer_where};
     """
 
     summary_res = await db.execute(text(summary_sql), count_params)
@@ -633,6 +1009,18 @@ async def get_transaction_report(
     total_pages = math.ceil(total_records / limit) if total_records > 0 else 0
     succ_txns = int(summary_row[4] if summary_row else 0)
     succ_rate = round((succ_txns / total_records * 100), 1) if total_records > 0 else 0.0
+
+    from app.application.wallet_reconciliation_service import WalletReconciliationService
+    reconciliation_data = await WalletReconciliationService.get_wallet_ledger_reconciliation(
+        db,
+        retailer_uuid=auth_ctx.retailer_id if auth_ctx.user_type == "RETAILER" else None,
+        retailer_ref_id=int(effective_user_ref_id) if effective_user_ref_id is not None else None,
+        company_ref_id=int(effective_company_ref_id) if effective_company_ref_id is not None else None,
+        tenant_ref_id=int(tenant_ref_id) if tenant_ref_id is not None else None,
+        user_type_ref_id=int(effective_user_type_ref_id) if effective_user_type_ref_id is not None else 2,
+        start_dt=start_dt,
+        end_dt=end_dt,
+    )
 
     summary_data = {
         "total_transactions": total_records,
@@ -644,6 +1032,13 @@ async def get_transaction_report(
         "failed_transactions": int(summary_row[6] if summary_row else 0),
         "reversed_transactions": int(summary_row[7] if summary_row else 0),
         "success_rate": succ_rate,
+        "main_wallet_balance": reconciliation_data["main_wallet"]["db_balance"],
+        "test_wallet_balance": reconciliation_data["test_wallet"]["db_balance"],
+        "latest_main_ledger_closing_balance": reconciliation_data["main_wallet"]["latest_ledger_closing_balance"],
+        "latest_test_ledger_closing_balance": reconciliation_data["test_wallet"]["latest_ledger_closing_balance"],
+        "main_variance": reconciliation_data["main_wallet"]["variance"],
+        "is_main_reconciled": reconciliation_data["main_wallet"]["is_reconciled"],
+        "reconciliation": reconciliation_data,
     }
 
     if total_records == 0:
@@ -652,6 +1047,7 @@ async def get_transaction_report(
             "message": "No transactions found",
             "data": [],
             "summary": summary_data,
+            "reconciliation": reconciliation_data,
             "pagination": {
                 "page": page,
                 "limit": limit,
@@ -660,49 +1056,40 @@ async def get_transaction_report(
             }
         }
 
-    now_ist = datetime.now(IST)
-    sp_from_date = start_dt.astimezone(IST).date() if start_dt is not None else date(2000, 1, 1)
-    sp_to_date = end_dt.astimezone(IST).date() if end_dt is not None else (now_ist.date() + timedelta(days=1))
-
-    sp_params = {
-        "tenant_ref_id": tenant_ref_id,
-        "company_ref_id": effective_company_ref_id,
-        "user_ref_id": effective_user_ref_id,
-        "rm_ref_id": rm_ref_id,
-        "user_type_ref_id": 2 if auth_ctx.user_type == "RETAILER" else effective_user_type_ref_id,
-        "user_type": effective_user_type_code,
-        "from_date": sp_from_date,
-        "to_date": sp_to_date,
-        "service": service.strip().upper() if service and service.strip().upper() != "ALL" else None,
-        "wallet": wallet.strip().upper() if wallet and wallet.strip().upper() != "ALL" else None,
-        "entry": eff_entry.strip().upper() if eff_entry and eff_entry.strip().upper() != "ALL" else None,
-        "status": status.strip().upper() if status and status.strip().upper() != "ALL" else None,
-        "search": search.strip() if search and search.strip() else None,
-        "page": page,
-        "limit": limit
+    cte_sort_map = {
+        "t.created_at": "u.date_time",
+        "t.amount": "u.amount",
+        "t.balance_before": "u.opening_bal",
+        "t.balance_after": "u.closing_bal",
+        "t.status": "u.status",
+        "t.txn_id": "u.txn_id",
+        "t.ref_id": "u.ref_id",
+        "t.service_name": "u.service",
+        "t.entry_type": "u.entry",
+        "COALESCE(t.retailer_name, ret.legal_name, ret.owner_name)": "u.retailer",
+        "COALESCE(comp.company_name, comp.legal_name)": "u.company",
     }
+    u_sort_col = cte_sort_map.get(sort_col, "u.date_time")
+    offset_val = (page - 1) * limit
+    data_params = dict(count_params)
+    data_params["limit"] = limit
+    data_params["offset"] = offset_val
 
-    select_sp_sql = """
-    SELECT * FROM public.get_transactions_report(
-        p_tenant_ref_id := CAST(:tenant_ref_id AS BIGINT),
-        p_company_ref_id := CAST(:company_ref_id AS BIGINT),
-        p_user_ref_id := CAST(:user_ref_id AS BIGINT),
-        p_rm_ref_id := CAST(:rm_ref_id AS BIGINT),
-        p_user_type_ref_id := CAST(:user_type_ref_id AS BIGINT),
-        p_user_type := CAST(:user_type AS VARCHAR),
-        p_from_date := CAST(:from_date AS DATE),
-        p_to_date := CAST(:to_date AS DATE),
-        p_service := CAST(:service AS VARCHAR),
-        p_wallet := CAST(:wallet AS VARCHAR),
-        p_entry := CAST(:entry AS VARCHAR),
-        p_status := CAST(:status AS VARCHAR),
-        p_search := CAST(:search AS VARCHAR),
-        p_page := CAST(:page AS INTEGER),
-        p_limit := CAST(:limit AS INTEGER)
-    );
+    data_sql = f"""
+    {cte_sql}
+    SELECT
+        u.txn_id, u.ref_id, u.service, u.wallet, u.entry,
+        u.amount, u.opening_bal, u.closing_bal, u.description,
+        u.date_time, u.status, u.company, u.retailer,
+        u.distributor, u.sd, u.rm,
+        u.user_ref_id, u.user_type_ref_id, u.is_mock
+    FROM unified_txns u
+    WHERE {outer_where}
+    ORDER BY {u_sort_col} {sort_dir}, u.date_time DESC, u.sort_seq DESC
+    LIMIT :limit OFFSET :offset;
     """
 
-    rows_res = await db.execute(text(select_sp_sql), sp_params)
+    rows_res = await db.execute(text(data_sql), data_params)
     rows = rows_res.fetchall()
 
     # 5. Format Output (16 Columns in strict order + dynamic user identifiers)
@@ -710,11 +1097,18 @@ async def get_transaction_report(
     for r in rows:
         m = dict(r._mapping)
         dt = m.get("date_time")
+        if isinstance(dt, str):
+            try:
+                dt = datetime.fromisoformat(dt.replace("Z", "+00:00"))
+            except Exception:
+                dt = None
         if isinstance(dt, datetime):
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
             dt_ist = dt.astimezone(IST)
             formatted_dt = dt_ist.isoformat()
         else:
-            formatted_dt = str(dt) if dt else ""
+            formatted_dt = str(m.get("date_time") or "")
 
         entry_val = (m.get("entry") or "DEBIT").upper()
         is_credit = entry_val in ("CREDIT", "CR")
@@ -796,15 +1190,58 @@ async def get_transaction_report(
             "sd": m.get("sd") or "",
             "rm": m.get("rm") or "",
             "user_ref_id": m.get("user_ref_id"),
-            "user_type_ref_id": m.get("user_type_ref_id")
+            "user_type_ref_id": m.get("user_type_ref_id"),
+            "is_mock": bool(m.get("is_mock")),
         }
         output_items.append(item)
+
+    # Unmask historical mobile recharge descriptions like "(XXXXXX1234)" using plain mobile_number
+    masked_recharge_ids = [
+        it["original_txn_id"]
+        for it in output_items
+        if it.get("original_txn_id")
+        and (
+            "RECHARGE" in str(it.get("service") or "").upper()
+            or "PREPAID" in str(it.get("service") or "").upper()
+            or "POSTPAID" in str(it.get("service") or "").upper()
+            or "REVERSAL" in str(it.get("service") or "").upper()
+            or "XXXXXX" in str(it.get("description") or "")
+        )
+        and "XXXXXX" in str(it.get("description") or "")
+    ]
+    if masked_recharge_ids and await _table_exists(db, "mobile_recharge_transactions"):
+        try:
+            from sqlalchemy import bindparam
+            mr_lookup_stmt = text(
+                "SELECT order_id, reversal_txn_id, mobile_number "
+                "FROM mobile_recharge_transactions "
+                "WHERE order_id IN :oids OR reversal_txn_id IN :oids"
+            ).bindparams(bindparam("oids", expanding=True))
+            mr_lookup_res = await db.execute(mr_lookup_stmt, {"oids": list(set(masked_recharge_ids))})
+            mob_by_oid: Dict[str, str] = {}
+            for mr_row in mr_lookup_res.fetchall():
+                m_map = mr_row._mapping
+                mob_val = str(m_map.get("mobile_number") or "").strip()
+                if not mob_val:
+                    continue
+                if m_map.get("order_id"):
+                    mob_by_oid[str(m_map["order_id"])] = mob_val
+                if m_map.get("reversal_txn_id"):
+                    mob_by_oid[str(m_map["reversal_txn_id"])] = mob_val
+            for it in output_items:
+                plain_mob = mob_by_oid.get(str(it.get("original_txn_id") or ""))
+                if plain_mob and it.get("description"):
+                    it["description"] = re.sub(r"\(X+\d*\)", f"({plain_mob})", str(it["description"]))
+                    it["customer_mobile"] = plain_mob
+        except Exception:
+            pass
 
     return {
         "success": True,
         "message": "Transaction report retrieved successfully",
         "data": output_items,
         "summary": summary_data,
+        "reconciliation": reconciliation_data,
         "pagination": {
             "page": page,
             "limit": limit,
@@ -914,60 +1351,109 @@ async def get_transaction_dynamic_details(
     # 2. Query all ledger lines for this transaction (supports original TID or legacy REV-/COMM-/GST-/TDS- prefix)
     clean_input_id = txn_id.strip()
     base_lookup_id = strip_ledger_prefix(clean_input_id) or clean_input_id
-    res = await db.execute(text("""
-        SELECT 
-            t.transactions_ref_id,
-            t.txn_id,
-            t.ref_id,
-            t.service_name,
-            t.wallet_type,
-            t.entry_type,
-            t.amount,
-            t.balance_before,
-            t.balance_after,
-            t.status,
-            t.narration,
-            t.created_at,
-            t.updated_at,
-            t.company_ref_id,
-            t.retailer_ref_id,
-            t.distributor_ref_id,
-            t.super_distributor_ref_id,
-            t.regional_manager_ref_id,
-            r.retailer_code,
-            COALESCE(t.retailer_name, r.store_name, r.owner_name) AS resolved_retailer_name,
-            COALESCE(c.display_name, c.company_name, c.legal_name, '') AS resolved_company_name,
-            COALESCE(c.legal_name, c.company_name, '') AS resolved_legal_name,
-            COALESCE(c.company_code, '') AS resolved_company_code,
-            COALESCE(cb.logo_url, '/branding/logo.png') AS resolved_logo_url,
-            COALESCE(t.dist_name, d.business_name, d.owner_name) AS resolved_dist_name,
-            COALESCE(t.sd_name, sd.business_name, sd.owner_name) AS resolved_sd_name,
-            COALESCE(t.rm_name, rm.full_name) AS resolved_rm_name
-        FROM public.transactions t
-        LEFT JOIN public.retailer r ON r.retailer_ref_id = t.retailer_ref_id
-        LEFT JOIN public.company c ON (c.company_ref_id = t.company_ref_id OR c.company_ref_id = r.company_ref_id)
-        LEFT JOIN public.company_branding cb ON cb.company_id = c.public_id
-        LEFT JOIN public.distributor d ON d.distributor_ref_id = t.distributor_ref_id
-        LEFT JOIN public.super_distributor sd ON sd.super_distributor_ref_id = t.super_distributor_ref_id
-        LEFT JOIN public.regional_manager rm ON (rm.id = t.regional_manager_ref_id OR rm.public_id = t.rm_id)
-        WHERE t.txn_id IN (:txn_id, :base_txn_id, :rev_txn_id, :comm_txn_id, :gst_txn_id, :tds_txn_id)
-           OR t.ref_id IN (:txn_id, :base_txn_id, :rev_txn_id, :comm_txn_id, :gst_txn_id, :tds_txn_id)
-        ORDER BY t.created_at ASC, t.transactions_ref_id ASC;
-    """), {
-        "txn_id": clean_input_id,
-        "base_txn_id": base_lookup_id,
-        "rev_txn_id": f"REV-{base_lookup_id}",
-        "comm_txn_id": f"COMM-{base_lookup_id}",
-        "gst_txn_id": f"GST-{base_lookup_id}",
-        "tds_txn_id": f"TDS-{base_lookup_id}",
-    })
 
-    rows = [dict(r._mapping) for r in res.fetchall()]
+    has_retailer = await _table_exists(db, "retailer")
+    has_company = await _table_exists(db, "company")
+    has_cb = await _table_exists(db, "company_branding")
+    has_dist = await _table_exists(db, "distributor")
+    has_sd = await _table_exists(db, "super_distributor")
+    has_rm = await _table_exists(db, "regional_manager")
+
+    rows: List[Dict[str, Any]] = []
+    if await _table_exists(db, "transactions"):
+        join_clauses: List[str] = []
+        if has_retailer:
+            join_clauses.append("LEFT JOIN retailer r ON r.retailer_ref_id = t.retailer_ref_id")
+        if has_company:
+            comp_cond = "(c.company_ref_id = t.company_ref_id OR c.company_ref_id = r.company_ref_id)" if has_retailer else "c.company_ref_id = t.company_ref_id"
+            join_clauses.append(f"LEFT JOIN company c ON {comp_cond}")
+        if has_cb and has_company:
+            join_clauses.append("LEFT JOIN company_branding cb ON cb.company_id = c.public_id")
+        if has_dist:
+            join_clauses.append("LEFT JOIN distributor d ON d.distributor_ref_id = t.distributor_ref_id")
+        if has_sd:
+            join_clauses.append("LEFT JOIN super_distributor sd ON sd.super_distributor_ref_id = t.super_distributor_ref_id")
+        if has_rm:
+            join_clauses.append("LEFT JOIN regional_manager rm ON (rm.id = t.regional_manager_ref_id OR rm.public_id = t.rm_id)")
+
+        ret_code_expr = "r.retailer_code" if has_retailer else "NULL AS retailer_code"
+        ret_name_expr = "COALESCE(t.retailer_name, r.store_name, r.owner_name)" if has_retailer else "t.retailer_name"
+        comp_name_expr = "COALESCE(c.display_name, c.company_name, c.legal_name, '')" if has_company else "''"
+        legal_name_expr = "COALESCE(c.legal_name, c.company_name, '')" if has_company else "''"
+        comp_code_expr = "COALESCE(c.company_code, '')" if has_company else "''"
+        logo_expr = "COALESCE(cb.logo_url, '/branding/logo.png')" if (has_cb and has_company) else "'/branding/logo.png'"
+        dist_name_expr = "COALESCE(t.dist_name, d.business_name, d.owner_name)" if has_dist else "t.dist_name"
+        sd_name_expr = "COALESCE(t.sd_name, sd.business_name, sd.owner_name)" if has_sd else "t.sd_name"
+        rm_name_expr = "COALESCE(t.rm_name, rm.full_name)" if has_rm else "t.rm_name"
+
+        res = await db.execute(text(f"""
+            SELECT 
+                t.transactions_ref_id,
+                t.txn_id,
+                t.ref_id,
+                t.service_name,
+                t.wallet_type,
+                t.entry_type,
+                t.amount,
+                t.balance_before,
+                t.balance_after,
+                t.status,
+                t.narration,
+                t.created_at,
+                t.updated_at,
+                t.company_ref_id,
+                t.retailer_ref_id,
+                t.distributor_ref_id,
+                t.super_distributor_ref_id,
+                t.regional_manager_ref_id,
+                {ret_code_expr},
+                {ret_name_expr} AS resolved_retailer_name,
+                {comp_name_expr} AS resolved_company_name,
+                {legal_name_expr} AS resolved_legal_name,
+                {comp_code_expr} AS resolved_company_code,
+                {logo_expr} AS resolved_logo_url,
+                {dist_name_expr} AS resolved_dist_name,
+                {sd_name_expr} AS resolved_sd_name,
+                {rm_name_expr} AS resolved_rm_name
+            FROM transactions t
+            {' '.join(join_clauses)}
+            WHERE t.txn_id IN (:txn_id, :base_txn_id, :rev_txn_id, :comm_txn_id, :gst_txn_id, :tds_txn_id, :rev_comm_txn_id, :rev_gst_txn_id)
+               OR t.ref_id IN (:txn_id, :base_txn_id, :rev_txn_id, :comm_txn_id, :gst_txn_id, :tds_txn_id, :rev_comm_txn_id, :rev_gst_txn_id)
+            ORDER BY t.created_at ASC, t.transactions_ref_id ASC;
+        """), {
+            "txn_id": clean_input_id,
+            "base_txn_id": base_lookup_id,
+            "rev_txn_id": f"REV-{base_lookup_id}",
+            "comm_txn_id": f"COMM-{base_lookup_id}",
+            "gst_txn_id": f"GST-{base_lookup_id}",
+            "tds_txn_id": f"TDS-{base_lookup_id}",
+            "rev_comm_txn_id": f"REV-COMM-{base_lookup_id}",
+            "rev_gst_txn_id": f"REV-GST-{base_lookup_id}",
+        })
+        rows = [dict(r._mapping) for r in res.fetchall()]
 
     # Fallback Tier 0: Check payin_transactions
-    if not rows:
+    if not rows and await _table_exists(db, "payin_transactions"):
         try:
-            pt_fallback_res = await db.execute(text("""
+            has_pv = await _table_exists(db, "payin_vendors")
+            has_ppm = await _table_exists(db, "payin_payment_modes")
+            has_pct = await _table_exists(db, "payin_card_types")
+            has_wl = await _table_exists(db, "wallet_ledger")
+            pt_joins = []
+            if has_pv:
+                pt_joins.append("LEFT JOIN payin_vendors pv ON pv.payin_vendor_ref_id = pt.payin_vendor_ref_id")
+            if has_ppm:
+                pt_joins.append("LEFT JOIN payin_payment_modes ppm ON ppm.payin_payment_mode_ref_id = pt.pay_mode_ref_id")
+            if has_pct:
+                pt_joins.append("LEFT JOIN payin_card_types pct ON pct.payin_card_type_ref_id = pt.card_type_ref_id")
+            if has_retailer:
+                pt_joins.append("LEFT JOIN retailer r ON r.retailer_ref_id = pt.retailer_ref_id")
+            if has_company:
+                pt_joins.append("LEFT JOIN company comp ON comp.company_ref_id = pt.company_ref_id")
+            if has_cb and has_company:
+                pt_joins.append("LEFT JOIN company_branding cb ON cb.company_id = comp.public_id")
+
+            pt_fallback_res = await db.execute(text(f"""
                 SELECT 
                     pt.tid as transaction_number,
                     pt.provider_ref_id as ref_id,
@@ -986,37 +1472,32 @@ async def get_transaction_dynamic_details(
                     pt.company_ref_id,
                     pt.created_at,
                     pt.completed_at,
-                    pv.vendor_name,
-                    pv.vendor_code,
-                    ppm.pay_mode_name,
-                    pct.card_type_name,
-                    r.retailer_code,
-                    COALESCE(r.store_name, r.owner_name) AS resolved_retailer_name,
-                    COALESCE(comp.display_name, comp.company_name, comp.legal_name, '') AS resolved_company_name,
-                    COALESCE(comp.legal_name, comp.company_name, '') AS resolved_legal_name,
-                    COALESCE(comp.company_code, '') AS resolved_company_code,
-                    COALESCE(cb.logo_url, '/branding/logo.png') AS resolved_logo_url
-                FROM public.payin_transactions pt
-                LEFT JOIN public.payin_vendors pv ON pv.payin_vendor_ref_id = pt.payin_vendor_ref_id
-                LEFT JOIN public.payin_payment_modes ppm ON ppm.payin_payment_mode_ref_id = pt.pay_mode_ref_id
-                LEFT JOIN public.payin_card_types pct ON pct.payin_card_type_ref_id = pt.card_type_ref_id
-                LEFT JOIN public.retailer r ON r.retailer_ref_id = pt.retailer_ref_id
-                LEFT JOIN public.company comp ON comp.company_ref_id = pt.company_ref_id
-                LEFT JOIN public.company_branding cb ON cb.company_id = comp.public_id
+                    {"pv.vendor_name, pv.vendor_code" if has_pv else "NULL AS vendor_name, NULL AS vendor_code"},
+                    {"ppm.pay_mode_name" if has_ppm else "NULL AS pay_mode_name"},
+                    {"pct.card_type_name" if has_pct else "NULL AS card_type_name"},
+                    {"r.retailer_code, COALESCE(r.store_name, r.owner_name)" if has_retailer else "NULL AS retailer_code, 'Retailer'"} AS resolved_retailer_name,
+                    {"COALESCE(comp.display_name, comp.company_name, comp.legal_name, '')" if has_company else "''"} AS resolved_company_name,
+                    {"COALESCE(comp.legal_name, comp.company_name, '')" if has_company else "''"} AS resolved_legal_name,
+                    {"COALESCE(comp.company_code, '')" if has_company else "''"} AS resolved_company_code,
+                    {"COALESCE(cb.logo_url, '/branding/logo.png')" if (has_cb and has_company) else "'/branding/logo.png'"} AS resolved_logo_url
+                FROM payin_transactions pt
+                {' '.join(pt_joins)}
                 WHERE pt.tid = :txn_id OR pt.ledger_txn_id = :txn_id OR pt.provider_ref_id = :txn_id OR pt.merchant_ref_id = :txn_id
                 ORDER BY pt.payin_transactions_ref_id DESC LIMIT 1;
-            """), {"txn_id": txn_id.strip()})
+            """), {"txn_id": clean_input_id})
             pt_fb_row = pt_fallback_res.fetchone()
             if pt_fb_row:
                 p = dict(pt_fb_row._mapping)
                 credit_amt = Decimal(str(p.get("retailer_credit") or p.get("txn_amount") or 0))
-                wl_res = await db.execute(text("""
-                    SELECT balance_before, balance_after 
-                    FROM public.wallet_ledger 
-                    WHERE reference_id = :tid 
-                    ORDER BY id DESC LIMIT 1;
-                """), {"tid": p.get("transaction_number")})
-                wl_row = wl_res.fetchone()
+                wl_row = None
+                if has_wl:
+                    wl_res = await db.execute(text("""
+                        SELECT balance_before, balance_after 
+                        FROM wallet_ledger 
+                        WHERE reference_id = :tid 
+                        ORDER BY id DESC LIMIT 1;
+                    """), {"tid": p.get("transaction_number")})
+                    wl_row = wl_res.fetchone()
                 w_before = Decimal(str(wl_row.balance_before)) if wl_row and wl_row.balance_before is not None else Decimal("0.00")
                 w_after = Decimal(str(wl_row.balance_after)) if wl_row and wl_row.balance_after is not None else w_before + credit_amt
                 base_dt = p.get("completed_at") or p.get("created_at") or datetime.now(timezone.utc)
@@ -1046,38 +1527,52 @@ async def get_transaction_dynamic_details(
             logger.warning(f"Error checking payin fallback for {txn_id}: {e}")
 
     # Fallback Tier 1: Check enterprise_payout_transactions
-    if not rows:
-        ept_res = await db.execute(text("""
-            SELECT 
-                ept.transaction_number, ept.vendor_ref, ept.utr_number, ept.rrn,
-                ept.mode, ept.status, ept.status_description as error_message, ept.vendor_name,
-                ept.amount, ept.charges, ept.commission, ept.gst_amount, ept.tds_amount, ept.net_debit,
-                ept.wallet_before, ept.wallet_after,
-                r.retailer_ref_id, comp.company_ref_id, r.tenant_ref_id, ept.initiated_at, ept.completed_at, ept.created_date, ept.updated_date,
-                r.retailer_code,
-                COALESCE(r.store_name, r.owner_name) AS resolved_retailer_name,
-                COALESCE(comp.display_name, comp.company_name, comp.legal_name, '') AS resolved_company_name,
-                COALESCE(comp.legal_name, comp.company_name, '') AS resolved_legal_name,
-                COALESCE(comp.company_code, '') AS resolved_company_code,
-                COALESCE(cb.logo_url, '/branding/logo.png') AS resolved_logo_url,
-                COALESCE(b.full_name, bm.account_holder_name, bba.account_holder_name) as beneficiary_name,
-                COALESCE(bba.account_number, bm.account_number) as account_number,
-                COALESCE(bba.bank_name, bm.bank_name) as bank_name,
-                COALESCE(bba.ifsc_code, bm.ifsc_code) as ifsc_code,
-                COALESCE(c.full_name, c.first_name) as customer_name,
-                c.mobile_number as customer_mobile
-            FROM public.enterprise_payout_transactions ept
-            LEFT JOIN public.retailer r ON r.public_id = ept.retailer_id
-            LEFT JOIN public.company comp ON comp.public_id = ept.company_id
-            LEFT JOIN public.company_branding cb ON cb.company_id = comp.public_id
-            LEFT JOIN public.customer c ON c.public_id = ept.customer_id
-            LEFT JOIN public.beneficiary b ON b.public_id = ept.beneficiary_id
-            LEFT JOIN public.beneficiary_master bm ON bm.public_id = ept.beneficiary_id
-            LEFT JOIN public.beneficiary_bank_account bba ON bba.beneficiary_id = ept.beneficiary_id
-            WHERE ept.transaction_number = :txn_id OR ept.vendor_ref = :txn_id OR ept.utr_number = :txn_id
-            ORDER BY ept.id DESC LIMIT 1;
-        """), {"txn_id": txn_id.strip()})
-        ept_row = ept_res.fetchone()
+    if not rows and await _table_exists(db, "enterprise_payout_transactions"):
+        try:
+            has_cust = await _table_exists(db, "customer")
+            has_ben = await _table_exists(db, "beneficiary")
+            has_bm = await _table_exists(db, "beneficiary_master")
+            has_bba = await _table_exists(db, "beneficiary_bank_account")
+            ept_joins = []
+            if has_retailer:
+                ept_joins.append("LEFT JOIN retailer r ON r.public_id = ept.retailer_id")
+            if has_company:
+                ept_joins.append("LEFT JOIN company comp ON comp.public_id = ept.company_id")
+            if has_cb and has_company:
+                ept_joins.append("LEFT JOIN company_branding cb ON cb.company_id = comp.public_id")
+            if has_cust:
+                ept_joins.append("LEFT JOIN customer c ON c.public_id = ept.customer_id")
+            if has_ben:
+                ept_joins.append("LEFT JOIN beneficiary b ON b.public_id = ept.beneficiary_id")
+            if has_bm:
+                ept_joins.append("LEFT JOIN beneficiary_master bm ON bm.public_id = ept.beneficiary_id")
+            if has_bba:
+                ept_joins.append("LEFT JOIN beneficiary_bank_account bba ON bba.beneficiary_id = ept.beneficiary_id")
+
+            ept_res = await db.execute(text(f"""
+                SELECT 
+                    ept.transaction_number, ept.vendor_ref, ept.utr_number, ept.rrn,
+                    ept.mode, ept.status, ept.status_description as error_message, ept.vendor_name,
+                    ept.amount, ept.charges, ept.commission, ept.gst_amount, ept.tds_amount, ept.net_debit,
+                    ept.wallet_before, ept.wallet_after,
+                    {"r.retailer_ref_id, r.tenant_ref_id, r.retailer_code, COALESCE(r.store_name, r.owner_name)" if has_retailer else "NULL AS retailer_ref_id, NULL AS tenant_ref_id, NULL AS retailer_code, 'Retailer'"} AS resolved_retailer_name,
+                    {"comp.company_ref_id, COALESCE(comp.display_name, comp.company_name, comp.legal_name, '')" if has_company else "NULL AS company_ref_id, ''"} AS resolved_company_name,
+                    {"COALESCE(comp.legal_name, comp.company_name, '')" if has_company else "''"} AS resolved_legal_name,
+                    {"COALESCE(comp.company_code, '')" if has_company else "''"} AS resolved_company_code,
+                    {"COALESCE(cb.logo_url, '/branding/logo.png')" if (has_cb and has_company) else "'/branding/logo.png'"} AS resolved_logo_url,
+                    ept.initiated_at, ept.completed_at, ept.created_date, ept.updated_date,
+                    {("b.full_name" if has_ben else "NULL")} as _b_name,
+                    {("bm.account_holder_name" if has_bm else "NULL")} as _bm_name,
+                    {("bba.account_holder_name" if has_bba else "NULL")} as _bba_name
+                FROM enterprise_payout_transactions ept
+                {' '.join(ept_joins)}
+                WHERE ept.transaction_number = :txn_id OR ept.vendor_ref = :txn_id OR ept.utr_number = :txn_id
+                ORDER BY ept.id DESC LIMIT 1;
+            """), {"txn_id": clean_input_id})
+            ept_row = ept_res.fetchone()
+        except Exception as e:
+            logger.warning(f"Error checking enterprise_payout_transactions fallback for {txn_id}: {e}")
+            ept_row = None
         if ept_row:
             p = dict(ept_row._mapping)
             p_amt = Decimal(str(p.get("amount") or 0))
@@ -1164,26 +1659,33 @@ async def get_transaction_dynamic_details(
             rows = synth_rows
 
     # Fallback Tier 2: Check payout_transaction
-    if not rows:
-        pt_direct = await db.execute(text("""
-            SELECT 
-                pt.transaction_number, pt.gateway_reference, pt.bank_reference, pt.utr_number, pt.rrn,
-                pt.mode, pt.status, pt.error_code, pt.error_message, pt.api_response_code, pt.vendor_name, pt.vendor_response,
-                pt.retailer_ref_id, pt.company_ref_id, pt.tenant_ref_id, pt.created_date, pt.updated_date,
-                r.retailer_code,
-                COALESCE(r.store_name, r.owner_name) AS resolved_retailer_name,
-                COALESCE(comp.display_name, comp.company_name, comp.legal_name, '') AS resolved_company_name,
-                COALESCE(comp.legal_name, comp.company_name, '') AS resolved_legal_name,
-                COALESCE(comp.company_code, '') AS resolved_company_code,
-                COALESCE(cb.logo_url, '/branding/logo.png') AS resolved_logo_url
-            FROM public.payout_transaction pt
-            LEFT JOIN public.retailer r ON (r.retailer_ref_id = pt.retailer_ref_id OR r.public_id = pt.retailer_id)
-            LEFT JOIN public.company comp ON (comp.company_ref_id = pt.company_ref_id OR comp.public_id = pt.company_id)
-            LEFT JOIN public.company_branding cb ON cb.company_id = comp.public_id
-            WHERE (pt.transaction_number = :txn_id OR pt.gateway_reference = :txn_id OR pt.bank_reference = :txn_id OR pt.utr_number = :txn_id)
-            ORDER BY pt.id DESC LIMIT 1;
-        """), {"txn_id": txn_id.strip()})
-        pt_direct_row = pt_direct.fetchone()
+    if not rows and await _table_exists(db, "payout_transaction"):
+        try:
+            pt2_joins = []
+            if has_retailer:
+                pt2_joins.append("LEFT JOIN retailer r ON (r.retailer_ref_id = pt.retailer_ref_id OR r.public_id = pt.retailer_id)")
+            if has_company:
+                pt2_joins.append("LEFT JOIN company comp ON (comp.company_ref_id = pt.company_ref_id OR comp.public_id = pt.company_id)")
+            if has_cb and has_company:
+                pt2_joins.append("LEFT JOIN company_branding cb ON cb.company_id = comp.public_id")
+            pt_direct = await db.execute(text(f"""
+                SELECT 
+                    pt.transaction_number, pt.gateway_reference, pt.bank_reference, pt.utr_number, pt.rrn,
+                    pt.mode, pt.status, pt.error_code, pt.error_message, pt.api_response_code, pt.vendor_name, pt.vendor_response,
+                    pt.retailer_ref_id, pt.company_ref_id, pt.tenant_ref_id, pt.created_date, pt.updated_date,
+                    {"r.retailer_code, COALESCE(r.store_name, r.owner_name)" if has_retailer else "NULL AS retailer_code, 'Retailer'"} AS resolved_retailer_name,
+                    {"COALESCE(comp.display_name, comp.company_name, comp.legal_name, '')" if has_company else "''"} AS resolved_company_name,
+                    {"COALESCE(comp.legal_name, comp.company_name, '')" if has_company else "''"} AS resolved_legal_name,
+                    {"COALESCE(comp.company_code, '')" if has_company else "''"} AS resolved_company_code,
+                    {"COALESCE(cb.logo_url, '/branding/logo.png')" if (has_cb and has_company) else "'/branding/logo.png'"} AS resolved_logo_url
+                FROM payout_transaction pt
+                {' '.join(pt2_joins)}
+                WHERE (pt.transaction_number = :txn_id OR pt.gateway_reference = :txn_id OR pt.bank_reference = :txn_id OR pt.utr_number = :txn_id)
+                ORDER BY pt.id DESC LIMIT 1;
+            """), {"txn_id": clean_input_id})
+            pt_direct_row = pt_direct.fetchone()
+        except Exception:
+            pt_direct_row = None
         if pt_direct_row:
             p_map = dict(pt_direct_row._mapping)
             rows = [{
@@ -1209,15 +1711,15 @@ async def get_transaction_dynamic_details(
             }]
 
     # Fallback Tier 3: Check dmt_transaction
-    if not rows:
+    if not rows and await _table_exists(db, "dmt_transaction"):
         try:
             dmt_direct = await db.execute(text("""
                 SELECT dt.transaction_number, dt.reference_number, dt.rrn,
                        dt.status, dt.created_date, dt.updated_date, dt.retailer_ref_id, dt.company_ref_id
-                FROM public.dmt_transaction dt
+                FROM dmt_transaction dt
                 WHERE dt.transaction_number = :txn_id OR dt.reference_number = :txn_id OR dt.rrn = :txn_id
                 LIMIT 1;
-            """), {"txn_id": txn_id.strip()})
+            """), {"txn_id": clean_input_id})
             dmt_direct_row = dmt_direct.fetchone()
             if dmt_direct_row:
                 d_map = dict(dmt_direct_row._mapping)
@@ -1247,24 +1749,28 @@ async def get_transaction_dynamic_details(
             pass
 
     # Fallback Tier 4: Check mobile_recharge_transactions
-    if not rows:
+    if not rows and await _table_exists(db, "mobile_recharge_transactions"):
         try:
-            mr_fb = await db.execute(text("""
+            mr_joins = []
+            if has_retailer:
+                mr_joins.append("LEFT JOIN retailer r ON r.retailer_ref_id = mrt.user_ref_id")
+            if has_company:
+                mr_joins.append("LEFT JOIN company comp ON comp.company_ref_id = mrt.cmp_ref_id")
+            if has_cb and has_company:
+                mr_joins.append("LEFT JOIN company_branding cb ON cb.company_id = comp.public_id")
+            mr_fb = await db.execute(text(f"""
                 SELECT mrt.order_id, mrt.service_mode, mrt.operator_code, mrt.operator_name,
-                       mrt.masked_mobile, mrt.recharge_amount, mrt.service_fee, mrt.gst_amount,
+                       mrt.mobile_number, mrt.masked_mobile, mrt.recharge_amount, mrt.service_fee, mrt.gst_amount,
                        mrt.total_debit_amount, mrt.opening_balance, mrt.closing_balance,
                        mrt.status, mrt.status_message, mrt.reversal_txn_id, mrt.reversal_status,
                        mrt.created_at, mrt.updated_at, mrt.user_ref_id, mrt.cmp_ref_id,
-                       r.retailer_code,
-                       COALESCE(r.store_name, r.owner_name, 'Retailer') AS resolved_retailer_name,
-                       COALESCE(comp.display_name, comp.company_name, comp.legal_name, '') AS resolved_company_name,
-                       COALESCE(comp.legal_name, comp.company_name, '') AS resolved_legal_name,
-                       COALESCE(comp.company_code, '') AS resolved_company_code,
-                       COALESCE(cb.logo_url, '/branding/logo.png') AS resolved_logo_url
-                FROM public.mobile_recharge_transactions mrt
-                LEFT JOIN public.retailer r ON r.retailer_ref_id = mrt.user_ref_id
-                LEFT JOIN public.company comp ON comp.company_ref_id = mrt.cmp_ref_id
-                LEFT JOIN public.company_branding cb ON cb.company_id = comp.public_id
+                       {"r.retailer_code, COALESCE(r.store_name, r.owner_name, 'Retailer')" if has_retailer else "NULL AS retailer_code, 'Retailer'"} AS resolved_retailer_name,
+                       {"COALESCE(comp.display_name, comp.company_name, comp.legal_name, '')" if has_company else "''"} AS resolved_company_name,
+                       {"COALESCE(comp.legal_name, comp.company_name, '')" if has_company else "''"} AS resolved_legal_name,
+                       {"COALESCE(comp.company_code, '')" if has_company else "''"} AS resolved_company_code,
+                       {"COALESCE(cb.logo_url, '/branding/logo.png')" if (has_cb and has_company) else "'/branding/logo.png'"} AS resolved_logo_url
+                FROM mobile_recharge_transactions mrt
+                {' '.join(mr_joins)}
                 WHERE mrt.order_id = :base_txn_id
                    OR mrt.operator_ref = :txn_id
                    OR mrt.vendor_txn_id = :txn_id
@@ -1290,7 +1796,7 @@ async def get_transaction_dynamic_details(
                     "balance_before": Decimal(str(mr_m.get("opening_balance") or 0)),
                     "balance_after": Decimal(str(mr_m.get("closing_balance") or 0)),
                     "status": mr_m.get("status") or "SUCCESS",
-                    "narration": f"Mobile {str(mr_m.get('service_mode') or 'PREPAID').title()} – {mr_m.get('operator_name')} ({mr_m.get('masked_mobile')}) – TID: {mr_m.get('order_id')}",
+                    "narration": f"Mobile {str(mr_m.get('service_mode') or 'PREPAID').title()} – {mr_m.get('operator_name')} ({mr_m.get('mobile_number') or mr_m.get('masked_mobile')}) – TID: {mr_m.get('order_id')}",
                     "created_at": mr_m.get("created_at"),
                     "updated_at": mr_m.get("updated_at"),
                     "retailer_ref_id": mr_m.get("user_ref_id"),
@@ -1306,24 +1812,28 @@ async def get_transaction_dynamic_details(
             pass
 
     # Fallback Tier 5: Check bbps_transactions (Unified Utility & CC BBPS)
-    if not rows:
+    if not rows and await _table_exists(db, "bbps_transactions"):
         try:
-            bp_fb = await db.execute(text("""
+            bp_joins = []
+            if has_retailer:
+                bp_joins.append("LEFT JOIN retailer r ON r.retailer_ref_id = bt.user_ref_id")
+            if has_company:
+                bp_joins.append("LEFT JOIN company comp ON comp.company_ref_id = bt.company_ref_id")
+            if has_cb and has_company:
+                bp_joins.append("LEFT JOIN company_branding cb ON cb.company_id = comp.public_id AND cb.is_active = TRUE")
+            bp_fb = await db.execute(text(f"""
                 SELECT bt.order_id, bt.category_name, bt.service_name, bt.biller_id, bt.biller_name,
                        bt.masked_identifier, bt.customer_name, bt.bill_number, bt.bill_amount,
                        bt.service_charge, bt.gst_amount, bt.total_debit, bt.wallet_balance_before,
                        bt.wallet_balance_after, bt.bbps_status, bt.status_message, bt.reversal_txn_id,
                        bt.reversal_status, bt.created_at, bt.updated_at, bt.user_ref_id, bt.company_ref_id,
-                       r.retailer_code,
-                       COALESCE(r.store_name, r.owner_name, bt.user_name, 'Retailer') AS resolved_retailer_name,
-                       COALESCE(comp.display_name, comp.company_name, comp.legal_name, '') AS resolved_company_name,
-                       COALESCE(comp.legal_name, comp.company_name, '') AS resolved_legal_name,
-                       COALESCE(comp.company_code, '') AS resolved_company_code,
-                       COALESCE(cb.logo_url, '/branding/logo.png') AS resolved_logo_url
-                FROM public.bbps_transactions bt
-                LEFT JOIN public.retailer r ON r.retailer_ref_id = bt.user_ref_id
-                LEFT JOIN public.company comp ON comp.company_ref_id = bt.company_ref_id
-                LEFT JOIN public.company_branding cb ON cb.company_id = comp.public_id AND cb.is_active = TRUE
+                       {"r.retailer_code, COALESCE(r.store_name, r.owner_name, bt.user_name, 'Retailer')" if has_retailer else "NULL AS retailer_code, COALESCE(bt.user_name, 'Retailer')"} AS resolved_retailer_name,
+                       {"COALESCE(comp.display_name, comp.company_name, comp.legal_name, '')" if has_company else "''"} AS resolved_company_name,
+                       {"COALESCE(comp.legal_name, comp.company_name, '')" if has_company else "''"} AS resolved_legal_name,
+                       {"COALESCE(comp.company_code, '')" if has_company else "''"} AS resolved_company_code,
+                       {"COALESCE(cb.logo_url, '/branding/logo.png')" if (has_cb and has_company) else "'/branding/logo.png'"} AS resolved_logo_url
+                FROM bbps_transactions bt
+                {' '.join(bp_joins)}
                 WHERE bt.order_id = :base_txn_id
                    OR bt.bbps_operator_id = :txn_id
                    OR bt.bbps_txn_id = :txn_id
@@ -1355,6 +1865,144 @@ async def get_transaction_dynamic_details(
                     "resolved_legal_name": bm.get("resolved_legal_name"),
                     "resolved_company_code": bm.get("resolved_company_code"),
                     "resolved_logo_url": bm.get("resolved_logo_url"),
+                }]
+        except Exception as e:
+            logger.warning(f"Error checking bbps_transactions fallback for {txn_id}: {e}")
+
+    # Fallback Tier 6: Check isolated Test Mode wallet ledger (mobile_recharge_mock_wallet_ledger)
+    if not rows and await _table_exists(db, "mobile_recharge_mock_wallet_ledger"):
+        try:
+            ml_joins = []
+            if has_retailer:
+                ml_joins.append("LEFT JOIN retailer r ON (r.retailer_ref_id = ml.user_ref_id OR r.public_id = ml.retailer_uuid)")
+            if has_company:
+                ml_joins.append("LEFT JOIN company comp ON comp.company_ref_id = ml.cmp_ref_id")
+            if has_cb and has_company:
+                ml_joins.append("LEFT JOIN company_branding cb ON cb.company_id = comp.public_id")
+            ml_fb = await db.execute(text(f"""
+                SELECT
+                    ml.mobile_recharge_mock_wallet_ledger_ref_id,
+                    ml.txn_id,
+                    ml.order_id,
+                    ml.entry_type,
+                    ml.service_name,
+                    ml.amount,
+                    ml.principal_amount,
+                    ml.service_fee,
+                    ml.gst_amount,
+                    ml.commission_amount,
+                    ml.balance_before,
+                    ml.balance_after,
+                    ml.mock_scenario,
+                    ml.narration,
+                    ml.created_at,
+                    ml.user_ref_id,
+                    ml.cmp_ref_id,
+                    {"r.retailer_code, COALESCE(r.store_name, r.owner_name, 'Retailer')" if has_retailer else "NULL AS retailer_code, 'Retailer'"} AS resolved_retailer_name,
+                    {"COALESCE(comp.display_name, comp.company_name, comp.legal_name, '')" if has_company else "''"} AS resolved_company_name,
+                    {"COALESCE(comp.legal_name, comp.company_name, '')" if has_company else "''"} AS resolved_legal_name,
+                    {"COALESCE(comp.company_code, '')" if has_company else "''"} AS resolved_company_code,
+                    {"COALESCE(cb.logo_url, '/branding/logo.png')" if (has_cb and has_company) else "'/branding/logo.png'"} AS resolved_logo_url
+                FROM mobile_recharge_mock_wallet_ledger ml
+                {' '.join(ml_joins)}
+                WHERE ml.txn_id = :clean_id OR ml.order_id = :base_id OR ml.order_id = :clean_id
+                ORDER BY ml.created_at ASC, ml.mobile_recharge_mock_wallet_ledger_ref_id ASC;
+            """), {"clean_id": clean_input_id, "base_id": base_lookup_id})
+            ml_rows = [dict(x._mapping) for x in ml_fb.fetchall()]
+            if ml_rows:
+                rows = []
+                for mm in ml_rows:
+                    scen = str(mm.get("mock_scenario") or "SUCCESS").strip().upper()
+                    m_status = (
+                        "FAILED"
+                        if scen in ("FAILED", "FAIL", "ERROR", "TIMEOUT", "INSUFFICIENT_BALANCE")
+                        else "PENDING"
+                        if scen in ("PENDING", "PROCESSING")
+                        else "REVERSED"
+                        if scen in ("REVERSED", "REVERSAL")
+                        else "SUCCESS"
+                    )
+                    rows.append({
+                        "txn_id": mm.get("txn_id"),
+                        "ref_id": mm.get("order_id") or mm.get("txn_id"),
+                        "service_name": mm.get("service_name") or "TEST_TXN",
+                        "wallet_type": "TEST_WALLET",
+                        "entry_type": mm.get("entry_type") or "DEBIT",
+                        "amount": Decimal(str(mm.get("amount") or 0)),
+                        "principal_amount": Decimal(str(mm.get("principal_amount") or 0)),
+                        "service_fee": Decimal(str(mm.get("service_fee") or 0)),
+                        "gst_amount": Decimal(str(mm.get("gst_amount") or 0)),
+                        "commission_amount": Decimal(str(mm.get("commission_amount") or 0)),
+                        "mock_scenario": scen,
+                        "balance_before": Decimal(str(mm.get("balance_before") or 0)),
+                        "balance_after": Decimal(str(mm.get("balance_after") or 0)),
+                        "status": m_status,
+                        "narration": mm.get("narration") or f"[TEST MODE] {mm.get('service_name')}",
+                        "created_at": mm.get("created_at"),
+                        "updated_at": mm.get("created_at"),
+                        "retailer_ref_id": mm.get("user_ref_id"),
+                        "company_ref_id": mm.get("cmp_ref_id"),
+                        "retailer_code": mm.get("retailer_code"),
+                        "resolved_retailer_name": mm.get("resolved_retailer_name"),
+                        "resolved_company_name": mm.get("resolved_company_name"),
+                        "resolved_legal_name": mm.get("resolved_legal_name"),
+                        "resolved_company_code": mm.get("resolved_company_code"),
+                        "resolved_logo_url": mm.get("resolved_logo_url"),
+                    })
+        except Exception as e:
+            logger.warning(f"Error checking mock wallet ledger fallback for {txn_id}: {e}")
+
+    # Fallback Tier 7: Check bbps_cc_transactions
+    if not rows and await _table_exists(db, "bbps_cc_transactions"):
+        try:
+            cc_joins = []
+            if has_retailer:
+                cc_joins.append("LEFT JOIN retailer r ON r.retailer_ref_id = cc.retailer_ref_id")
+            if has_company:
+                cc_joins.append("LEFT JOIN company comp ON comp.company_ref_id = cc.company_ref_id")
+            if has_cb and has_company:
+                cc_joins.append("LEFT JOIN company_branding cb ON cb.company_id = comp.public_id")
+            cc_fb = await db.execute(text(f"""
+                SELECT
+                    cc.order_id, cc.bbps_txn_id, cc.biller_name, cc.masked_card_number,
+                    cc.bill_amount, cc.service_charge, cc.gst_amount, cc.total_debit,
+                    cc.wallet_balance_before, cc.wallet_balance_after, cc.bbps_status,
+                    cc.status_message, cc.created_at, cc.updated_at,
+                    cc.retailer_ref_id, cc.company_ref_id, cc.retailer_code,
+                    {"COALESCE(cc.retailer_name, r.store_name, r.owner_name, 'Retailer')" if has_retailer else "COALESCE(cc.retailer_name, 'Retailer')"} AS resolved_retailer_name,
+                    {"COALESCE(comp.display_name, comp.company_name, comp.legal_name, '')" if has_company else "''"} AS resolved_company_name,
+                    {"COALESCE(comp.legal_name, comp.company_name, '')" if has_company else "''"} AS resolved_legal_name,
+                    {"COALESCE(comp.company_code, '')" if has_company else "''"} AS resolved_company_code,
+                    {"COALESCE(cb.logo_url, '/branding/logo.png')" if (has_cb and has_company) else "'/branding/logo.png'"} AS resolved_logo_url
+                FROM bbps_cc_transactions cc
+                {' '.join(cc_joins)}
+                WHERE cc.order_id = :clean_id OR cc.order_id = :base_id OR cc.bbps_txn_id = :clean_id OR cc.wallet_debit_txn_id = :clean_id
+                ORDER BY cc.bbps_cc_txn_ref_id DESC LIMIT 1;
+            """), {"clean_id": clean_input_id, "base_id": base_lookup_id})
+            cc_row = cc_fb.fetchone()
+            if cc_row:
+                cm = dict(cc_row._mapping)
+                rows = [{
+                    "txn_id": cm.get("order_id"),
+                    "ref_id": cm.get("bbps_txn_id") or cm.get("order_id"),
+                    "service_name": "CREDIT_CARD",
+                    "wallet_type": "MAIN",
+                    "entry_type": "DEBIT",
+                    "amount": Decimal(str(cm.get("total_debit") or cm.get("bill_amount") or 0)),
+                    "balance_before": Decimal(str(cm.get("wallet_balance_before") or 0)),
+                    "balance_after": Decimal(str(cm.get("wallet_balance_after") or 0)),
+                    "status": cm.get("bbps_status") or "PENDING",
+                    "narration": cm.get("status_message") or f"Credit Card Payment – {cm.get('biller_name') or 'Card'} {cm.get('masked_card_number') or ''}",
+                    "created_at": cm.get("created_at"),
+                    "updated_at": cm.get("updated_at"),
+                    "retailer_ref_id": cm.get("retailer_ref_id"),
+                    "company_ref_id": cm.get("company_ref_id"),
+                    "retailer_code": cm.get("retailer_code"),
+                    "resolved_retailer_name": cm.get("resolved_retailer_name"),
+                    "resolved_company_name": cm.get("resolved_company_name"),
+                    "resolved_legal_name": cm.get("resolved_legal_name"),
+                    "resolved_company_code": cm.get("resolved_company_code"),
+                    "resolved_logo_url": cm.get("resolved_logo_url"),
                 }]
         except Exception:
             pass
@@ -1532,26 +2180,37 @@ async def get_transaction_dynamic_details(
     vendor_api_response_val = None
 
     # Service Table: PAYIN
-    if "PAYIN" in service_code:
+    if "PAYIN" in service_code and await _table_exists(db, "payin_transactions"):
         try:
-            pt_res = await db.execute(text("""
+            has_pv = await _table_exists(db, "payin_vendors")
+            has_ppm = await _table_exists(db, "payin_payment_modes")
+            has_pct = await _table_exists(db, "payin_card_types")
+            has_pst = await _table_exists(db, "payin_service_types")
+            pt_joins = []
+            if has_pv:
+                pt_joins.append("LEFT JOIN payin_vendors pv ON pv.payin_vendor_ref_id = pt.payin_vendor_ref_id")
+            if has_ppm:
+                pt_joins.append("LEFT JOIN payin_payment_modes ppm ON ppm.payin_payment_mode_ref_id = pt.pay_mode_ref_id")
+            if has_pct:
+                pt_joins.append("LEFT JOIN payin_card_types pct ON pct.payin_card_type_ref_id = pt.card_type_ref_id")
+            if has_pst:
+                pt_joins.append("LEFT JOIN payin_service_types pst ON pst.payin_service_type_ref_id = pt.svc_type_ref_id")
+
+            pt_res = await db.execute(text(f"""
                 SELECT pt.*,
-                       pv.vendor_code, pv.vendor_name,
-                       ppm.pay_mode_code, ppm.pay_mode_name,
-                       pct.card_type_code, pct.card_type_name,
-                       pst.svc_code, pst.svc_name
-                FROM public.payin_transactions pt
-                LEFT JOIN public.payin_vendors pv ON pv.payin_vendor_ref_id = pt.payin_vendor_ref_id
-                LEFT JOIN public.payin_payment_modes ppm ON ppm.payin_payment_mode_ref_id = pt.pay_mode_ref_id
-                LEFT JOIN public.payin_card_types pct ON pct.payin_card_type_ref_id = pt.card_type_ref_id
-                LEFT JOIN public.payin_service_types pst ON pst.payin_service_type_ref_id = pt.svc_type_ref_id
+                       {"pv.vendor_code, pv.vendor_name" if has_pv else "NULL AS vendor_code, NULL AS vendor_name"},
+                       {"ppm.pay_mode_code, ppm.pay_mode_name" if has_ppm else "NULL AS pay_mode_code, NULL AS pay_mode_name"},
+                       {"pct.card_type_code, pct.card_type_name" if has_pct else "NULL AS card_type_code, NULL AS card_type_name"},
+                       {"pst.svc_code, pst.svc_name" if has_pst else "NULL AS svc_code, NULL AS svc_name"}
+                FROM payin_transactions pt
+                {' '.join(pt_joins)}
                 WHERE (pt.tid = :txn_id OR pt.ledger_txn_id = :txn_id OR pt.provider_ref_id = :txn_id OR pt.merchant_ref_id = :txn_id)
                   AND (CAST(:retailer_ref_id AS BIGINT) IS NULL OR pt.retailer_ref_id = CAST(:retailer_ref_id AS BIGINT))
                   AND (CAST(:company_ref_id AS BIGINT) IS NULL OR pt.company_ref_id = CAST(:company_ref_id AS BIGINT))
                 ORDER BY pt.payin_transactions_ref_id DESC
                 LIMIT 1;
             """), {
-                "txn_id": txn_id.strip(),
+                "txn_id": clean_input_id,
                 "retailer_ref_id": auth_ctx.retailer_ref_id if auth_ctx.user_type == "RETAILER" else None,
                 "company_ref_id": auth_ctx.company_ref_id if auth_ctx.company_ref_id else None,
             })
@@ -1612,94 +2271,94 @@ async def get_transaction_dynamic_details(
     # Service Table: PAYOUT
     elif "PAYOUT" in service_code:
         try:
-            # Tier 1: Check public.payout_transaction with ordering and scoping
-            pt_res = await db.execute(text("""
-                SELECT pt.transaction_number, pt.gateway_reference, pt.bank_reference, pt.utr_number, pt.rrn,
-                       pt.mode, pt.status, pt.error_code, pt.error_message, pt.api_response_code, pt.vendor_name, pt.vendor_response,
-                       COALESCE(bm.account_holder_name, bba.account_holder_name) as beneficiary_name,
-                       COALESCE(bm.account_number, bba.account_number) as account_number,
-                       COALESCE(bm.bank_name, bba.bank_name) as bank_name,
-                       COALESCE(bm.ifsc_code, bba.ifsc_code) as ifsc_code,
-                       COALESCE(bm.branch_name, bba.branch_name) as branch_name,
-                       COALESCE(c.full_name, c.first_name) as customer_name,
-                       c.mobile_number as customer_mobile,
-                       comp.display_name as company_name,
-                       cb.logo_url as company_logo
-                FROM public.payout_transaction pt
-                LEFT JOIN public.beneficiary_master bm ON bm.beneficiary_master_ref_id = pt.beneficiary_master_ref_id
-                LEFT JOIN public.beneficiary_bank_account bba ON bba.beneficiary_master_ref_id = pt.beneficiary_master_ref_id
-                LEFT JOIN public.customer c ON c.customer_ref_id = pt.customer_ref_id
-                LEFT JOIN public.company comp ON comp.company_ref_id = pt.company_ref_id
-                LEFT JOIN public.company_branding cb ON cb.company_id = comp.public_id
-                WHERE (pt.transaction_number = :txn_id OR pt.gateway_reference = :txn_id OR pt.bank_reference = :txn_id OR pt.utr_number = :txn_id)
-                  AND (CAST(:retailer_ref_id AS BIGINT) IS NULL OR pt.retailer_ref_id = CAST(:retailer_ref_id AS BIGINT))
-                  AND (CAST(:company_ref_id AS BIGINT) IS NULL OR pt.company_ref_id = CAST(:company_ref_id AS BIGINT))
-                ORDER BY (pt.beneficiary_master_ref_id IS NOT NULL) DESC, (c.customer_ref_id IS NOT NULL) DESC, pt.id DESC
-                LIMIT 1;
-            """), {
-                "txn_id": txn_id.strip(),
-                "retailer_ref_id": auth_ctx.retailer_ref_id if auth_ctx.user_type == "RETAILER" else None,
-                "company_ref_id": auth_ctx.company_ref_id if auth_ctx.company_ref_id else None,
-            })
-            pt_row = pt_res.fetchone()
+            pt_row = None
+            has_cust = await _table_exists(db, "customer")
+            has_bm = await _table_exists(db, "beneficiary_master")
+            has_bba = await _table_exists(db, "beneficiary_bank_account")
+            has_ben = await _table_exists(db, "beneficiary")
 
-            # Tier 2: Check public.payout_workflow_transactions if Tier 1 returned nothing
-            if not pt_row:
-                pt_res = await db.execute(text("""
-                    SELECT pwt.transaction_number, pwt.reference_number, pwt.utr_number, pwt.mode, pwt.status, pwt.failure_reason as error_message, NULL as vendor_name, NULL as vendor_response,
-                           COALESCE(bm.account_holder_name, bba.account_holder_name) as beneficiary_name,
-                           COALESCE(bm.account_number, bba.account_number) as account_number,
-                           COALESCE(bm.bank_name, bba.bank_name) as bank_name,
-                           COALESCE(bm.ifsc_code, bba.ifsc_code) as ifsc_code,
-                           COALESCE(bm.branch_name, bba.branch_name) as branch_name,
-                           COALESCE(c.full_name, c.first_name) as customer_name,
-                           c.mobile_number as customer_mobile,
-                           NULL as company_name, NULL as company_logo
-                    FROM public.payout_workflow_transactions pwt
-                    LEFT JOIN public.beneficiary_master bm ON bm.beneficiary_master_ref_id = pwt.beneficiary_master_ref_id
-                    LEFT JOIN public.beneficiary_bank_account bba ON bba.beneficiary_master_ref_id = pwt.beneficiary_master_ref_id
-                    LEFT JOIN public.customer c ON c.customer_ref_id = pwt.customer_ref_id
-                    WHERE pwt.transaction_number = :txn_id OR pwt.reference_number = :txn_id OR pwt.utr_number = :txn_id
-                    ORDER BY (bm.beneficiary_master_ref_id IS NOT NULL) DESC, pwt.id DESC
+            # Tier 1: Check payout_transaction with ordering and scoping
+            if await _table_exists(db, "payout_transaction"):
+                pt_res = await db.execute(text(f"""
+                    SELECT pt.transaction_number, pt.gateway_reference, pt.bank_reference, pt.utr_number, pt.rrn,
+                           pt.mode, pt.status, pt.error_code, pt.error_message, pt.api_response_code, pt.vendor_name, pt.vendor_response,
+                           {"COALESCE(bm.account_holder_name, bba.account_holder_name)" if (has_bm and has_bba) else "NULL"} as beneficiary_name,
+                           {"COALESCE(bm.account_number, bba.account_number)" if (has_bm and has_bba) else "NULL"} as account_number,
+                           {"COALESCE(bm.bank_name, bba.bank_name)" if (has_bm and has_bba) else "NULL"} as bank_name,
+                           {"COALESCE(bm.ifsc_code, bba.ifsc_code)" if (has_bm and has_bba) else "NULL"} as ifsc_code,
+                           {"COALESCE(bm.branch_name, bba.branch_name)" if (has_bm and has_bba) else "NULL"} as branch_name,
+                           {"COALESCE(c.full_name, c.first_name)" if has_cust else "NULL"} as customer_name,
+                           {"c.mobile_number" if has_cust else "NULL"} as customer_mobile,
+                           {"comp.display_name" if has_company else "NULL"} as company_name,
+                           {"cb.logo_url" if (has_cb and has_company) else "NULL"} as company_logo
+                    FROM payout_transaction pt
+                    {"LEFT JOIN beneficiary_master bm ON bm.beneficiary_master_ref_id = pt.beneficiary_master_ref_id" if has_bm else ""}
+                    {"LEFT JOIN beneficiary_bank_account bba ON bba.beneficiary_master_ref_id = pt.beneficiary_master_ref_id" if has_bba else ""}
+                    {"LEFT JOIN customer c ON c.customer_ref_id = pt.customer_ref_id" if has_cust else ""}
+                    {"LEFT JOIN company comp ON comp.company_ref_id = pt.company_ref_id" if has_company else ""}
+                    {"LEFT JOIN company_branding cb ON cb.company_id = comp.public_id" if (has_cb and has_company) else ""}
+                    WHERE (pt.transaction_number = :txn_id OR pt.gateway_reference = :txn_id OR pt.bank_reference = :txn_id OR pt.utr_number = :txn_id)
+                      AND (CAST(:retailer_ref_id AS BIGINT) IS NULL OR pt.retailer_ref_id = CAST(:retailer_ref_id AS BIGINT))
+                      AND (CAST(:company_ref_id AS BIGINT) IS NULL OR pt.company_ref_id = CAST(:company_ref_id AS BIGINT))
+                    ORDER BY pt.id DESC
                     LIMIT 1;
-                """), {"txn_id": txn_id.strip()})
+                """), {
+                    "txn_id": clean_input_id,
+                    "retailer_ref_id": auth_ctx.retailer_ref_id if auth_ctx.user_type == "RETAILER" else None,
+                    "company_ref_id": auth_ctx.company_ref_id if auth_ctx.company_ref_id else None,
+                })
                 pt_row = pt_res.fetchone()
 
-            # Tier 3: Check public.enterprise_payout_transactions
-            if not pt_row:
-                pt_res = await db.execute(text("""
+            # Tier 2: Check payout_workflow_transactions if Tier 1 returned nothing
+            if not pt_row and await _table_exists(db, "payout_workflow_transactions"):
+                pt_res = await db.execute(text(f"""
+                    SELECT pwt.transaction_number, pwt.reference_number, pwt.utr_number, pwt.mode, pwt.status, pwt.failure_reason as error_message, NULL as vendor_name, NULL as vendor_response,
+                           {"COALESCE(bm.account_holder_name, bba.account_holder_name)" if (has_bm and has_bba) else "NULL"} as beneficiary_name,
+                           {"COALESCE(bm.account_number, bba.account_number)" if (has_bm and has_bba) else "NULL"} as account_number,
+                           {"COALESCE(bm.bank_name, bba.bank_name)" if (has_bm and has_bba) else "NULL"} as bank_name,
+                           {"COALESCE(bm.ifsc_code, bba.ifsc_code)" if (has_bm and has_bba) else "NULL"} as ifsc_code,
+                           {"COALESCE(bm.branch_name, bba.branch_name)" if (has_bm and has_bba) else "NULL"} as branch_name,
+                           {"COALESCE(c.full_name, c.first_name)" if has_cust else "NULL"} as customer_name,
+                           {"c.mobile_number" if has_cust else "NULL"} as customer_mobile,
+                           NULL as company_name, NULL as company_logo
+                    FROM payout_workflow_transactions pwt
+                    {"LEFT JOIN beneficiary_master bm ON bm.beneficiary_master_ref_id = pwt.beneficiary_master_ref_id" if has_bm else ""}
+                    {"LEFT JOIN beneficiary_bank_account bba ON bba.beneficiary_master_ref_id = pwt.beneficiary_master_ref_id" if has_bba else ""}
+                    {"LEFT JOIN customer c ON c.customer_ref_id = pwt.customer_ref_id" if has_cust else ""}
+                    WHERE pwt.transaction_number = :txn_id OR pwt.reference_number = :txn_id OR pwt.utr_number = :txn_id
+                    ORDER BY pwt.id DESC
+                    LIMIT 1;
+                """), {"txn_id": clean_input_id})
+                pt_row = pt_res.fetchone()
+
+            # Tier 3: Check enterprise_payout_transactions
+            if not pt_row and await _table_exists(db, "enterprise_payout_transactions"):
+                pt_res = await db.execute(text(f"""
                     SELECT ept.transaction_number, ept.vendor_ref, ept.utr_number, ept.rrn, ept.mode, ept.status, ept.status_description as error_message, ept.vendor_name, NULL as vendor_response,
-                           COALESCE(b.full_name, bm.account_holder_name, bba.account_holder_name) as beneficiary_name,
-                           COALESCE(bba.account_number, bm.account_number) as account_number,
-                           COALESCE(bba.bank_name, bm.bank_name) as bank_name,
-                           COALESCE(bba.ifsc_code, bm.ifsc_code) as ifsc_code,
-                           COALESCE(bm.branch_name, bba.branch_name) as branch_name,
-                           COALESCE(c.full_name, c.first_name) as customer_name,
-                           c.mobile_number as customer_mobile,
-                           comp.display_name as company_name, cb.logo_url as company_logo
-                    FROM public.enterprise_payout_transactions ept
-                    LEFT JOIN public.retailer r ON r.public_id = ept.retailer_id
-                    LEFT JOIN public.company comp ON comp.public_id = ept.company_id
-                    LEFT JOIN public.company_branding cb ON cb.company_id = comp.public_id
-                    LEFT JOIN public.customer c ON c.public_id = ept.customer_id
-                    LEFT JOIN public.beneficiary b ON b.public_id = ept.beneficiary_id
-                    LEFT JOIN public.beneficiary_master bm ON bm.public_id = ept.beneficiary_id
-                    LEFT JOIN public.beneficiary_bank_account bba ON bba.beneficiary_id = ept.beneficiary_id
+                           NULL as beneficiary_name, NULL as account_number, NULL as bank_name, NULL as ifsc_code, NULL as branch_name,
+                           {"COALESCE(c.full_name, c.first_name)" if has_cust else "NULL"} as customer_name,
+                           {"c.mobile_number" if has_cust else "NULL"} as customer_mobile,
+                           {"comp.display_name" if has_company else "NULL"} as company_name,
+                           {"cb.logo_url" if (has_cb and has_company) else "NULL"} as company_logo
+                    FROM enterprise_payout_transactions ept
+                    {"LEFT JOIN company comp ON comp.public_id = ept.company_id" if has_company else ""}
+                    {"LEFT JOIN company_branding cb ON cb.company_id = comp.public_id" if (has_cb and has_company) else ""}
+                    {"LEFT JOIN customer c ON c.public_id = ept.customer_id" if has_cust else ""}
                     WHERE ept.transaction_number = :txn_id OR ept.vendor_ref = :txn_id OR ept.utr_number = :txn_id
                     ORDER BY ept.id DESC
                     LIMIT 1;
-                """), {"txn_id": txn_id.strip()})
+                """), {"txn_id": clean_input_id})
                 pt_row = pt_res.fetchone()
 
-            # Tier 4: Check public.payout_instruction
-            if not pt_row:
+            # Tier 4: Check payout_instruction
+            if not pt_row and await _table_exists(db, "payout_instruction"):
                 pt_res = await db.execute(text("""
                     SELECT pi.payout_reference as transaction_number, pi.bank_account_number as account_number, pi.ifsc as ifsc_code, pi.payout_method as mode, pi.utr_number, pi.status, NULL as vendor_name, NULL as vendor_response, NULL as error_message,
                            NULL as beneficiary_name, NULL as bank_name, NULL as branch_name, NULL as customer_name, NULL as customer_mobile, NULL as company_name, NULL as company_logo
-                    FROM public.payout_instruction pi
+                    FROM payout_instruction pi
                     WHERE pi.payout_reference = :txn_id
                     LIMIT 1;
-                """), {"txn_id": txn_id.strip()})
+                """), {"txn_id": clean_input_id})
                 pt_row = pt_res.fetchone()
 
             if pt_row:
@@ -1743,18 +2402,51 @@ async def get_transaction_dynamic_details(
         except Exception as e:
             logger.warning(f"Error loading payout details for {txn_id}: {e}")
 
-    # Service Table: DMT
-    elif "DMT" in service_code:
+    # Service Table: CREDIT CARD (BBPS_CC)
+    elif ("CREDIT_CARD" in service_code or "CC_BILL" in service_code) and await _table_exists(db, "bbps_cc_transactions"):
         try:
-            dmt_res = await db.execute(text("""
+            cc_res = await db.execute(text("""
+                SELECT cc.order_id, cc.bbps_txn_id, cc.biller_name, cc.masked_card_number,
+                       cc.bill_amount, cc.service_charge, cc.gst_amount, cc.total_debit,
+                       cc.bbps_status, cc.status_message
+                FROM bbps_cc_transactions cc
+                WHERE cc.order_id = :base_txn_id OR cc.order_id = :txn_id OR cc.bbps_txn_id = :txn_id OR cc.wallet_debit_txn_id = :txn_id
+                ORDER BY cc.bbps_cc_txn_ref_id DESC
+                LIMIT 1;
+            """), {"base_txn_id": base_lookup_id, "txn_id": clean_input_id})
+            cc_row = cc_res.fetchone()
+            if cc_row:
+                cc_dict = dict(cc_row._mapping)
+                service_details = {
+                    "biller_name": cc_dict.get("biller_name"),
+                    "masked_card_number": cc_dict.get("masked_card_number"),
+                    "bbps_txn_id": cc_dict.get("bbps_txn_id"),
+                    "bill_amount": round_curr(cc_dict.get("bill_amount")),
+                    "service_charge": round_curr(cc_dict.get("service_charge")),
+                    "gst_amount": round_curr(cc_dict.get("gst_amount")),
+                    "total_debit": round_curr(cc_dict.get("total_debit")),
+                    "provider_ref": cc_dict.get("bbps_txn_id"),
+                    "failure_reason": cc_dict.get("status_message") if str(cc_dict.get("bbps_status") or "").upper() in ("FAILED", "REVERSED") else None,
+                }
+                if cc_dict.get("bbps_txn_id"):
+                    processing_info["utr"] = cc_dict.get("bbps_txn_id")
+                processing_info["gateway"] = "BBPS Credit Card"
+        except Exception as e:
+            logger.warning(f"Error loading credit card details for {txn_id}: {e}")
+
+    # Service Table: DMT
+    elif "DMT" in service_code and await _table_exists(db, "dmt_transaction"):
+        try:
+            has_cust = await _table_exists(db, "customer")
+            dmt_res = await db.execute(text(f"""
                 SELECT dt.transaction_number, dt.reference_number, dt.rrn, dt.utr, dt.service_type, dt.transaction_mode,
                        dt.bank_account_number, dt.bank_ifsc, dt.bank_name, dt.beneficiary_name, dt.purpose,
-                       c.full_name as sender_name, c.mobile_number as sender_mobile
-                FROM public.dmt_transaction dt
-                LEFT JOIN public.customer c ON c.customer_ref_id = dt.customer_ref_id
+                       {"c.full_name" if has_cust else "NULL"} as sender_name, {"c.mobile_number" if has_cust else "NULL"} as sender_mobile
+                FROM dmt_transaction dt
+                {"LEFT JOIN customer c ON c.customer_ref_id = dt.customer_ref_id" if has_cust else ""}
                 WHERE dt.transaction_number = :txn_id OR dt.reference_number = :txn_id OR dt.rrn = :txn_id
                 LIMIT 1;
-            """), {"txn_id": txn_id.strip()})
+            """), {"txn_id": clean_input_id})
             dmt_row = dmt_res.fetchone()
             if dmt_row:
                 dt_dict = dict(dmt_row._mapping)
@@ -1780,16 +2472,17 @@ async def get_transaction_dynamic_details(
             logger.warning(f"Error loading DMT details for {txn_id}: {e}")
 
     # Service Table: AEPS
-    elif "AEPS" in service_code:
+    elif "AEPS" in service_code and await _table_exists(db, "aeps_transaction"):
         try:
-            aeps_res = await db.execute(text("""
+            has_cust = await _table_exists(db, "customer")
+            aeps_res = await db.execute(text(f"""
                 SELECT at.transaction_number, at.rrn, at.stan, at.masked_aadhaar, at.bank_name, at.terminal_id, at.response_code, at.response_message,
-                       c.full_name as customer_name, c.mobile_number as customer_mobile
-                FROM public.aeps_transaction at
-                LEFT JOIN public.customer c ON c.customer_ref_id = at.customer_ref_id
+                       {"c.full_name" if has_cust else "NULL"} as customer_name, {"c.mobile_number" if has_cust else "NULL"} as customer_mobile
+                FROM aeps_transaction at
+                {"LEFT JOIN customer c ON c.customer_ref_id = at.customer_ref_id" if has_cust else ""}
                 WHERE at.transaction_number = :txn_id OR at.rrn = :txn_id
                 LIMIT 1;
-            """), {"txn_id": txn_id.strip()})
+            """), {"txn_id": clean_input_id})
             aeps_row = aeps_res.fetchone()
             if aeps_row:
                 at_dict = dict(aeps_row._mapping)
@@ -1811,14 +2504,14 @@ async def get_transaction_dynamic_details(
             logger.warning(f"Error loading AEPS details for {txn_id}: {e}")
 
     # Service Table: TOPUP
-    elif "TOPUP" in service_code:
+    elif "TOPUP" in service_code and await _table_exists(db, "topup_requests"):
         try:
             topup_res = await db.execute(text("""
                 SELECT tr.topup_request_id, tr.requested_amount, tr.approved_amount, tr.payment_reference, tr.payment_method, tr.payment_date, tr.status, tr.retailer_remarks, tr.admin_notes
-                FROM public.topup_requests tr
-                WHERE tr.topup_request_id::text = :txn_id OR tr.payment_reference = :txn_id OR tr.transaction_reference = :txn_id
+                FROM topup_requests tr
+                WHERE CAST(tr.topup_request_id AS VARCHAR) = :txn_id OR tr.payment_reference = :txn_id OR tr.transaction_reference = :txn_id
                 LIMIT 1;
-            """), {"txn_id": txn_id.strip()})
+            """), {"txn_id": clean_input_id})
             topup_row = topup_res.fetchone()
             if topup_row:
                 tr_dict = dict(topup_row._mapping)
@@ -1835,14 +2528,14 @@ async def get_transaction_dynamic_details(
             logger.warning(f"Error loading Topup details for {txn_id}: {e}")
 
     # Service Table: SETTLEMENT
-    elif "SETTLEMENT" in service_code:
+    elif "SETTLEMENT" in service_code and await _table_exists(db, "settlement_transaction"):
         try:
             st_res = await db.execute(text("""
                 SELECT st.settlement_number, st.batch_number, st.reference_number, st.settlement_date, st.gross_amount, st.net_amount, st.status
-                FROM public.settlement_transaction st
+                FROM settlement_transaction st
                 WHERE st.settlement_number = :txn_id OR st.reference_number = :txn_id
                 LIMIT 1;
-            """), {"txn_id": txn_id.strip()})
+            """), {"txn_id": clean_input_id})
             st_row = st_res.fetchone()
             if st_row:
                 st_dict = dict(st_row._mapping)
@@ -1858,13 +2551,17 @@ async def get_transaction_dynamic_details(
 
     # Service Table: MOBILE RECHARGE (PREPAID / POSTPAID)
     elif (
-        "RECHARGE" in service_code
-        or "PREPAID" in service_code
-        or "POSTPAID" in service_code
-        or base_lookup_id.upper().startswith("MR")
+        (
+            "RECHARGE" in service_code
+            or "PREPAID" in service_code
+            or "POSTPAID" in service_code
+            or base_lookup_id.upper().startswith("MR")
+        )
+        and await _table_exists(db, "mobile_recharge_transactions")
     ):
         try:
-            mr_res = await db.execute(text("""
+            has_mro = await _table_exists(db, "mobile_recharge_operators")
+            mr_res = await db.execute(text(f"""
                 SELECT mrt.order_id, mrt.service_mode, mrt.mobile_number, mrt.masked_mobile,
                        mrt.consumer_name, mrt.bill_validation_id, mrt.operator_code, mrt.operator_name, mrt.circle_name,
                        mrt.plan_category, mrt.plan_validity, mrt.plan_description,
@@ -1872,12 +2569,12 @@ async def get_transaction_dynamic_details(
                        mrt.total_debit_amount, mrt.operator_ref, mrt.vendor_txn_id,
                        mrt.status, mrt.status_message, mrt.reversal_txn_id, mrt.reversal_status,
                        mrt.reversal_amount, mrt.opening_balance, mrt.closing_balance,
-                       mro.logo_url
-                FROM public.mobile_recharge_transactions mrt
-                LEFT JOIN public.mobile_recharge_operators mro
+                       {"mro.logo_url" if has_mro else "NULL"} AS logo_url
+                FROM mobile_recharge_transactions mrt
+                {'''LEFT JOIN mobile_recharge_operators mro
                   ON mro.cmp_ref_id = mrt.cmp_ref_id
                  AND mro.operator_code = mrt.operator_code
-                 AND mro.service_mode = mrt.service_mode
+                 AND mro.service_mode = mrt.service_mode''' if has_mro else ""}
                 WHERE mrt.order_id = :base_txn_id
                    OR mrt.operator_ref = :txn_id
                    OR mrt.vendor_txn_id = :txn_id
@@ -1898,13 +2595,15 @@ async def get_transaction_dynamic_details(
                     and str(mr.get("reversal_status") or "").upper() == "REVERSED"
                     and mr.get("reversal_txn_id")
                 )
+                plain_mr_mobile = mr.get("mobile_number") or mr.get("masked_mobile")
                 service_details = {
                     "service_mode": mode_str,
                     "operator_name": mr.get("operator_name"),
                     "operator_code": mr.get("operator_code"),
                     "operator_logo": mr.get("logo_url"),
                     "circle_name": mr.get("circle_name"),
-                    "masked_mobile": mr.get("masked_mobile"),
+                    "mobile_number": plain_mr_mobile,
+                    "masked_mobile": plain_mr_mobile,
                     "consumer_name": mr.get("consumer_name"),
                     "bill_validation_id": mr.get("bill_validation_id"),
                     "operator_ref": mr.get("operator_ref"),
@@ -1925,8 +2624,11 @@ async def get_transaction_dynamic_details(
                 }
                 if mr.get("consumer_name"):
                     customer_info["customer"] = mr.get("consumer_name")
-                if mr.get("masked_mobile"):
-                    customer_info["customer_mobile"] = mr.get("masked_mobile")
+                if plain_mr_mobile:
+                    customer_info["customer_mobile"] = plain_mr_mobile
+                    for le in ledger_entries:
+                        if le.get("narration") and "XXXXXX" in str(le["narration"]):
+                            le["narration"] = re.sub(r"\(X+\d*\)", f"({plain_mr_mobile})", str(le["narration"]))
                 if mr.get("operator_ref"):
                     processing_info["utr"] = mr.get("operator_ref")
                 if mr.get("vendor_txn_id"):
@@ -1948,7 +2650,7 @@ async def get_transaction_dynamic_details(
                        bt.bill_number, bt.bill_date, bt.due_date, bt.bill_amount, bt.service_charge,
                        bt.gst_amount, bt.total_debit, bt.bbps_operator_id, bt.bbps_txn_id,
                        bt.bbps_status, bt.status_message, bt.reversal_txn_id, bt.reversal_status
-                FROM public.bbps_transactions bt
+                FROM bbps_transactions bt
                 WHERE bt.order_id = :base_txn_id
                    OR bt.bbps_operator_id = :txn_id
                    OR bt.bbps_txn_id = :txn_id
@@ -1994,6 +2696,13 @@ async def get_transaction_dynamic_details(
                     reversal_ref_found = reversal_ref_found or bm.get("reversal_txn_id")
         except Exception as e:
             logger.warning(f"Error loading BBPS details for {txn_id}: {e}")
+
+    if str(primary.get("wallet_type") or "").upper() == "TEST_WALLET":
+        service_details.setdefault("execution_mode", "TEST_MODE")
+        service_details.setdefault("wallet_type", "TEST_WALLET")
+        if primary.get("mock_scenario"):
+            service_details.setdefault("mock_scenario", primary.get("mock_scenario"))
+        processing_info["gateway"] = processing_info.get("gateway") if processing_info.get("gateway") not in (None, "SYSTEM") else "MOCK_SANDBOX"
 
     # Clean empty values from service_details
     service_details = {k: v for k, v in service_details.items() if v is not None and str(v).strip() != ""}
@@ -2150,6 +2859,9 @@ async def get_transaction_dynamic_details(
             if service_details.get("failure_reason"):
                 service_details["failure_reason"] = sanitize_vendor_text_for_retailer(service_details.get("failure_reason"))
             comments = sanitize_vendor_text_for_retailer(comments)
+
+    if service_details.get("mobile_number") and comments and "XXXXXX" in str(comments):
+        comments = re.sub(r"\(X+\d*\)", f"({service_details['mobile_number']})", str(comments))
 
     vendor_obj = None
     if is_admin_or_crm:
