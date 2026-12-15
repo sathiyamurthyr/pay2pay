@@ -12,6 +12,8 @@ Enforces:
    the topup request and credits user wallet with complete ledger traceability.
 """
 
+import base64
+import binascii
 import re
 import uuid
 import logging
@@ -186,12 +188,126 @@ class UnisusPayService:
 
     @classmethod
     def _clean_base64(cls, raw: str) -> str:
-        """Strips data:image/...;base64, prefix if present."""
+        """Strips data:image/...;base64, prefix and whitespace if present."""
         if not raw:
             return ""
-        if ";base64," in raw:
-            return raw.split(";base64,")[1].strip()
-        return raw.strip()
+        val = str(raw).strip()
+        if ";base64," in val:
+            val = val.split(";base64,", 1)[1].strip()
+        return re.sub(r"\s+", "", val)
+
+    @classmethod
+    def _detect_image_mime_from_bytes(cls, decoded: bytes) -> Optional[str]:
+        if decoded.startswith(b"\x89PNG\r\n\x1a\n"):
+            return "image/png"
+        if decoded.startswith(b"\xff\xd8\xff"):
+            return "image/jpeg"
+        if decoded.startswith((b"GIF87a", b"GIF89a")):
+            return "image/gif"
+        if decoded.startswith(b"RIFF") and decoded[8:12] == b"WEBP":
+            return "image/webp"
+        head = decoded[:256].lstrip().lower()
+        if head.startswith(b"<svg") or (head.startswith(b"<?xml") and b"<svg" in decoded[:1024].lower()):
+            return "image/svg+xml"
+        # Reject obvious HTML/JSON/text error responses masquerading as base64
+        if head.startswith((b"<!doctype", b"<html", b"{", b"[", b"qr down", b"error")):
+            return None
+        return "image/png"
+
+    @classmethod
+    def _normalize_qr_image(cls, raw: Optional[str]) -> Tuple[str, str, Optional[str]]:
+        """
+        Normalizes partner QR image payload across base64, data URI, raw SVG, and HTTP(S) URLs.
+        Returns (stored_value, renderable_url_or_empty, detected_mime_or_none).
+        """
+        raw_s = str(raw or "").strip()
+        if not raw_s:
+            return "", "", None
+
+        lower = raw_s.lower()
+        if lower in ("null", "none", "undefined", "n/a", "na", "qr down", "down", "unavailable", "disabled", "error"):
+            return "", "", None
+
+        if lower.startswith(("http://", "https://")) or (raw_s.startswith("/") and not raw_s.startswith("//")):
+            return raw_s, raw_s, "text/uri-list"
+
+        # Raw SVG markup
+        if lower.startswith("<svg") or (lower.startswith("<?xml") and "<svg" in lower[:1024]):
+            svg_b64 = base64.b64encode(raw_s.encode("utf-8")).decode("ascii")
+            data_url = f"data:image/svg+xml;base64,{svg_b64}"
+            return data_url, data_url, "image/svg+xml"
+
+        # Data URI
+        if lower.startswith("data:"):
+            header, sep, body = raw_s.partition(",")
+            if not sep or not body.strip():
+                return "", "", None
+            header_l = header.lower()
+            if not header_l.startswith("data:image/"):
+                return "", "", None
+            mime = header_l[5:].split(";", 1)[0].strip() or "image/png"
+            if ";base64" not in header_l:
+                return raw_s, raw_s, mime
+            cleaned = re.sub(r"\s+", "", body)
+            if not cleaned:
+                return "", "", None
+            padded = cleaned + ("=" * ((-len(cleaned)) % 4))
+            try:
+                decoded = base64.b64decode(padded, validate=True)
+            except (binascii.Error, ValueError):
+                return "", "", None
+            if not decoded:
+                return "", "", None
+            detected_mime = cls._detect_image_mime_from_bytes(decoded)
+            if not detected_mime:
+                return "", "", None
+            final_mime = mime if mime in ("image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp", "image/svg+xml") else detected_mime
+            if final_mime == "image/jpg":
+                final_mime = "image/jpeg"
+            data_url = f"data:{final_mime};base64,{cleaned}"
+            # Keep PNG as raw base64 for DB backwards-compatibility; preserve prefix for non-PNG
+            stored = cleaned if final_mime == "image/png" else data_url
+            return stored, data_url, final_mime
+
+        # Plain base64 string
+        cleaned = re.sub(r"\s+", "", raw_s)
+        if len(cleaned) < 4:
+            return "", "", None
+        padded = cleaned + ("=" * ((-len(cleaned)) % 4))
+        try:
+            decoded = base64.b64decode(padded, validate=True)
+        except (binascii.Error, ValueError):
+            return "", "", None
+        if not decoded:
+            return "", "", None
+        detected_mime = cls._detect_image_mime_from_bytes(decoded)
+        if not detected_mime:
+            return "", "", None
+        data_url = f"data:{detected_mime};base64,{cleaned}"
+        stored = cleaned if detected_mime == "image/png" else data_url
+        return stored, data_url, detected_mime
+
+    @classmethod
+    def _is_qr_down(
+        cls,
+        title: Optional[str],
+        qr_status: Optional[str] = None,
+        is_active: Any = True,
+        has_valid_image: bool = True,
+    ) -> Tuple[bool, Optional[str]]:
+        if is_active is False or str(is_active).strip().lower() in ("false", "0", "no"):
+            return True, "Partner marked this QR terminal as inactive."
+        st = str(qr_status or "").strip().upper()
+        if st in ("DOWN", "INACTIVE", "DISABLED", "OFFLINE", "MAINTENANCE", "UNAVAILABLE"):
+            return True, f"Partner reported terminal status: {st}."
+        t_clean = re.sub(r"\s+", " ", str(title or "").strip())
+        if re.search(r"\bqr\s*down\b|^down$|\bservice\s*down\b|\bunavailable\b|\bmaintenance\b|\bdisabled\b", t_clean, re.I):
+            if not has_valid_image:
+                return True, f"Partner reported '{t_clean}' with no active QR image."
+            return True, f"Partner reported this QR terminal as '{t_clean}'."
+        if not has_valid_image:
+            return True, "QR image payload is missing or invalid."
+        return False, None
 
     @classmethod
     async def get_valid_token(cls, db: Optional[AsyncSession] = None, force_refresh: bool = False) -> str:
@@ -213,6 +329,7 @@ class UnisusPayService:
                 close_session = True
 
             try:
+                await cls.ensure_tables(session_to_use)
                 stmt = select(UnisusPayConfigModel).where(
                     UnisusPayConfigModel.service_name == "UNISUSPAY",
                     UnisusPayConfigModel.is_active == True
@@ -294,6 +411,28 @@ class UnisusPayService:
                     await session_to_use.close()
 
     @classmethod
+    async def _get_active_config(cls, db: Optional[AsyncSession] = None) -> Optional[UnisusPayConfigModel]:
+        session_to_use = db
+        close_session = False
+        if session_to_use is None:
+            session_to_use = AsyncSessionLocal()
+            close_session = True
+        try:
+            await cls.ensure_tables(session_to_use)
+            res = await session_to_use.execute(
+                select(UnisusPayConfigModel).where(
+                    UnisusPayConfigModel.service_name == "UNISUSPAY",
+                    UnisusPayConfigModel.is_active == True,
+                )
+            )
+            return res.scalars().first()
+        except Exception:
+            return None
+        finally:
+            if close_session:
+                await session_to_use.close()
+
+    @classmethod
     async def _make_api_request(
         cls,
         endpoint: str,
@@ -303,21 +442,32 @@ class UnisusPayService:
         """
         Executes authenticated API request with automatic 401 re-authentication.
         """
+        config = await cls._get_active_config(db=db)
+        base_url = (config.base_url if (config and config.base_url) else cls.BASE_URL).rstrip("/")
+        web_code = (config.web_code if (config and config.web_code) else cls.WEB_CODE)
+
         token = await cls.get_valid_token(db=db, force_refresh=False)
-        url = f"{cls.BASE_URL}{endpoint}"
+        url = f"{base_url}{endpoint}"
 
         headers = {
             "Content-Type": "application/json",
-            "web_code": cls.WEB_CODE,
-            "web-code": cls.WEB_CODE,
+            "web_code": web_code,
+            "web-code": web_code,
             "Authorization": f"Bearer {token}"
         }
 
         async with httpx.AsyncClient(timeout=30.0) as client:
             resp = await client.post(url, json=payload or {}, headers=headers)
 
+            is_json_401 = False
+            try:
+                if resp.headers.get("content-type", "").startswith("application/json"):
+                    is_json_401 = resp.json().get("code") == 401
+            except Exception:
+                is_json_401 = False
+
             # Check if 401 occurred -> Re-authenticate ONCE and retry
-            if resp.status_code == 401 or (resp.headers.get("content-type", "").startswith("application/json") and resp.json().get("code") == 401):
+            if resp.status_code == 401 or is_json_401:
                 logger.warning("[UnisusPay] Received 401 Unauthorized. Refreshing token and retrying request...")
                 token = await cls.get_valid_token(db=db, force_refresh=True)
                 headers["Authorization"] = f"Bearer {token}"
@@ -336,6 +486,7 @@ class UnisusPayService:
         Queries partner balance via POST /api/apiclient/balance-check.
         Response shape: {"code":200,"data":{"balance":12500.5},"msg":"Balance Retrived Successfully"}
         """
+        await cls.ensure_tables(db) if db is not None else None
         res = await cls._make_api_request("/balance-check", db=db)
         code = res.get("code")
         if code != 200:
@@ -351,6 +502,7 @@ class UnisusPayService:
             close_session = True
 
         try:
+            await cls.ensure_tables(session_to_use)
             stmt = update(UnisusPayConfigModel).where(
                 UnisusPayConfigModel.service_name == "UNISUSPAY"
             ).values(
@@ -364,6 +516,40 @@ class UnisusPayService:
                 await session_to_use.close()
 
         return balance
+
+    @classmethod
+    async def get_balance_with_fallback(cls, db: AsyncSession) -> Dict[str, Any]:
+        """
+        Queries live partner balance, falling back gracefully to cached DB balance
+        if the partner API is unreachable or rejects the request (e.g. IP whitelist / 401 / timeout).
+        """
+        await cls.ensure_tables(db)
+        try:
+            balance = await cls.get_balance(db=db)
+            return {
+                "balance": balance,
+                "is_cached": False,
+                "partner_available": True,
+                "partner_error": None,
+                "last_balance_check_at": datetime.now(timezone.utc).isoformat(),
+            }
+        except Exception as exc:
+            logger.warning(f"[UnisusPay] Live balance check unavailable, serving cached fallback: {exc}")
+            cfg = (
+                await db.execute(
+                    select(UnisusPayConfigModel).where(UnisusPayConfigModel.service_name == "UNISUSPAY")
+                )
+            ).scalars().first()
+            cached_bal = float(cfg.wallet_balance) if (cfg and cfg.wallet_balance is not None) else None
+            return {
+                "balance": cached_bal,
+                "is_cached": True,
+                "partner_available": False,
+                "partner_error": str(exc),
+                "last_balance_check_at": (
+                    cfg.last_balance_check_at.isoformat() if (cfg and cfg.last_balance_check_at) else None
+                ),
+            }
 
     MAX_QR_SYNC_PER_DAY = 3
 
@@ -383,12 +569,18 @@ class UnisusPayService:
         ).scalars().first()
         today = cls._today_ist_str()
         used = int(cfg.qr_sync_count_today or 0) if (cfg and cfg.qr_sync_date == today) else 0
+        qrs = await cls.get_active_qrs_for_sathus(db)
+        active_count = sum(1 for q in qrs if q.get("is_available"))
+        down_count = sum(1 for q in qrs if not q.get("is_available"))
         return {
             "sync_date": today,
             "used_today": used,
             "daily_limit": cls.MAX_QR_SYNC_PER_DAY,
             "remaining_today": max(0, cls.MAX_QR_SYNC_PER_DAY - used),
             "last_qr_sync_at": cfg.last_qr_sync_at.isoformat() if (cfg and cfg.last_qr_sync_at) else None,
+            "active_qr_count": active_count,
+            "down_qr_count": down_count,
+            "partner_qr_down": active_count == 0 and down_count > 0,
         }
 
     @classmethod
@@ -396,6 +588,7 @@ class UnisusPayService:
         """
         Fetches QR code list from POST /api/apiclient/qr-code (Admin only, max 3x/day)
         and replaces locally stored QRs per integration guide instructions.
+        Does NOT burn daily quota when partner API fails or returns QR DOWN / empty results.
         """
         await cls.ensure_tables(db)
         status_info = await cls.get_qr_sync_status(db)
@@ -404,20 +597,6 @@ class UnisusPayService:
                 f"Daily QR generation limit reached ({cls.MAX_QR_SYNC_PER_DAY}/{cls.MAX_QR_SYNC_PER_DAY} per day). "
                 "Existing stored QR codes remain active for retailers."
             )
-
-        today = cls._today_ist_str()
-        cfg = (
-            await db.execute(
-                select(UnisusPayConfigModel).where(UnisusPayConfigModel.service_name == "UNISUSPAY")
-            )
-        ).scalars().first()
-        if not cfg:
-            cfg = UnisusPayConfigModel(service_name="UNISUSPAY")
-            db.add(cfg)
-            await db.flush()
-        cfg.qr_sync_count_today = (int(cfg.qr_sync_count_today or 0) + 1) if cfg.qr_sync_date == today else 1
-        cfg.qr_sync_date = today
-        await db.commit()
 
         res = await cls._make_api_request("/qr-code", db=db)
         code = res.get("code")
@@ -433,12 +612,64 @@ class UnisusPayService:
         is_default_qr = bool(data.get("is_default_qr", False))
         qrs = data.get("qrs") or []
 
-        return await cls.replace_stored_qrs(
+        saved = await cls.replace_stored_qrs(
             qrs=qrs,
             is_default_qr=is_default_qr,
             unisus_user_id=None,
             db=db
         )
+
+        # Only consume daily quota when at least one live/usable QR terminal was delivered
+        if any(item.get("is_available") for item in saved):
+            today = cls._today_ist_str()
+            cfg = (
+                await db.execute(
+                    select(UnisusPayConfigModel).where(UnisusPayConfigModel.service_name == "UNISUSPAY")
+                )
+            ).scalars().first()
+            if not cfg:
+                cfg = UnisusPayConfigModel(service_name="UNISUSPAY")
+                db.add(cfg)
+                await db.flush()
+            cfg.qr_sync_count_today = (int(cfg.qr_sync_count_today or 0) + 1) if cfg.qr_sync_date == today else 1
+            cfg.qr_sync_date = today
+            await db.commit()
+
+        return saved
+
+    @classmethod
+    def _serialize_qr_values(
+        cls,
+        *,
+        qr_id: str,
+        title: str,
+        raw_image: Optional[str],
+        is_default_qr: bool,
+        qr_status: Optional[str] = None,
+        is_active: Any = True,
+        updated_date: Optional[datetime] = None,
+    ) -> Dict[str, Any]:
+        stored_val, data_url, mime_type = cls._normalize_qr_image(raw_image)
+        is_down, status_reason = cls._is_qr_down(
+            title=title,
+            qr_status=qr_status,
+            is_active=is_active,
+            has_valid_image=bool(data_url),
+        )
+        effective_data_url = "" if is_down else data_url
+        effective_stored = "" if not data_url else stored_val
+        return {
+            "qr_id": qr_id,
+            "title": title,
+            "qr_image_base64": effective_stored,
+            "qr_data_url": effective_data_url,
+            "mime_type": mime_type,
+            "is_default_qr": bool(is_default_qr),
+            "is_available": not is_down and bool(effective_data_url),
+            "status": "DOWN" if is_down else "ACTIVE",
+            "status_reason": status_reason,
+            "updated_date": updated_date.isoformat() if updated_date else None,
+        }
 
     @classmethod
     async def replace_stored_qrs(
@@ -462,30 +693,43 @@ class UnisusPayService:
 
         saved_list = []
         for q in qrs:
-            qr_id = str(q.get("qr_id") or "").strip()
+            qr_id = str(q.get("qr_id") or q.get("id") or q.get("_id") or "").strip()
             if not qr_id:
                 continue
 
-            title = str(q.get("title") or "Primary Collection QR").strip()
-            qr_b64 = cls._clean_base64(str(q.get("qr_image_base64") or ""))
+            title = str(q.get("title") or q.get("name") or q.get("qr_title") or "Primary Collection QR").strip()
+            raw_img = (
+                q.get("qr_image_base64")
+                or q.get("qr_image")
+                or q.get("image_base64")
+                or q.get("image")
+                or q.get("qr_data_url")
+                or q.get("qr_url")
+                or q.get("image_url")
+                or q.get("qr_code")
+                or ""
+            )
+            serialized = cls._serialize_qr_values(
+                qr_id=qr_id,
+                title=title,
+                raw_image=str(raw_img),
+                is_default_qr=bool(q.get("is_default_qr", is_default_qr)),
+                qr_status=q.get("status") or q.get("qr_status"),
+                is_active=q.get("is_active", True),
+            )
 
             qr_entity = UnisusPayQrCodeModel(
                 tenant_id=DEFAULT_TENANT_ID,
                 company_id=SATHUS_COMPANY_ID,
                 qr_id=qr_id,
                 title=title,
-                qr_image_base64=qr_b64,
-                is_default_qr=is_default_qr,
+                qr_image_base64=serialized["qr_image_base64"],
+                is_default_qr=serialized["is_default_qr"],
                 unisus_user_id=unisus_user_id,
                 is_active=True
             )
             db.add(qr_entity)
-            saved_list.append({
-                "qr_id": qr_id,
-                "title": title,
-                "qr_image_base64": qr_b64,
-                "is_default_qr": is_default_qr
-            })
+            saved_list.append(serialized)
 
         # Update last sync timestamp in config
         await db.execute(
@@ -499,9 +743,10 @@ class UnisusPayService:
     @classmethod
     async def get_active_qrs_for_sathus(cls, db: AsyncSession) -> List[Dict[str, Any]]:
         """
-        Retrieves active Unisus Pay collection QRs for Sathus Company.
-        If none are in DB, attempts a live sync from /qr-code.
+        Retrieves locally stored Unisus Pay collection QRs for Sathus Company.
+        Normalizes image payloads and marks partner 'QR DOWN' or invalid images cleanly.
         """
+        await cls.ensure_tables(db)
         stmt = select(UnisusPayQrCodeModel).where(
             UnisusPayQrCodeModel.company_id == SATHUS_COMPANY_ID,
             UnisusPayQrCodeModel.is_active == True
@@ -513,16 +758,17 @@ class UnisusPayService:
         if not records:
             return []
 
-        result = []
-        for r in records:
-            result.append({
-                "qr_id": r.qr_id,
-                "title": r.title,
-                "qr_image_base64": r.qr_image_base64,
-                "qr_data_url": f"data:image/png;base64,{r.qr_image_base64}",
-                "is_default_qr": r.is_default_qr
-            })
-        return result
+        return [
+            cls._serialize_qr_values(
+                qr_id=r.qr_id,
+                title=r.title,
+                raw_image=r.qr_image_base64,
+                is_default_qr=r.is_default_qr,
+                is_active=r.is_active,
+                updated_date=getattr(r, "updated_date", None),
+            )
+            for r in records
+        ]
 
     @classmethod
     async def submit_payment_request(

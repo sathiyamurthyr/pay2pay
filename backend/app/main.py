@@ -4,6 +4,8 @@ from fastapi.responses import JSONResponse
 
 from app.core.database import settings, engine, Base
 from app.core.exceptions import DomainException
+from app.core.security import decode_access_token
+from app.application.dependencies import is_audit_only_principal
 from app.presentation.api.v1 import (
     auth, tenants, companies, users, roles, permissions, audit, settings as sys_settings, profile, dashboard, organization, retailers, machines, settlements, developer, compliance, financial_config, settlement_intake, settlement_processing, wallet_ledger, payouts, reporting, operations, crm, fraud, finance_accounting, bpm, eip, notifications, customer, beneficiary, policy, dmt, aeps, audio, secrets, upload, verification, retailer_services, payout_workflow, ekyc, epic014_beneficiary_router, customer_mpin
 )
@@ -66,6 +68,8 @@ async def startup_db():
                 await asyncio.wait_for(EnterpriseAuthService.ensure_auth_location_schema(seed_db), timeout=5.0)
                 await asyncio.wait_for(MenuFavoriteService.ensure_seeded(seed_db), timeout=5.0)
                 await asyncio.wait_for(DemoPortalService.ensure_demo_vendor_seeded(seed_db), timeout=5.0)
+                from app.application.audit_compliance_service import AuditComplianceService
+                await asyncio.wait_for(AuditComplianceService.ensure_audit_role_seeded(seed_db), timeout=5.0)
         except Exception as seed_err:
             print(f"[STARTUP MENU SEED NOTICE] {seed_err}")
     except asyncio.TimeoutError:
@@ -108,6 +112,68 @@ app.add_middleware(EnterpriseApiLoggingMiddleware)
 
 from app.core.observability import ScalabilityAndRateLimitMiddleware, observability_router
 app.add_middleware(ScalabilityAndRateLimitMiddleware)
+
+
+@app.middleware("http")
+async def enforce_audit_user_isolation(request: Request, call_next):
+    path = request.scope.get("path", "").lower()
+    allowed_prefixes = (
+        "/api/v1/audit-portal",
+        "/audit-portal",
+        "/v1/audit-portal",
+        "/api/audit-portal",
+        "/api/v1/auth/enterprise/logout",
+        "/api/v1/auth/logout",
+        "/api/v1/auth/verify-pin",
+        "/api/v1/auth/pin/verify",
+        "/api/v1/verify-pin",
+        "/api/v1/auth/security/",
+        "/api/v1/session/",
+        "/api/v1/users/me/security-settings",
+        "/api/v1/compliance/audit-logs",
+        "/api/v1/notifications/",
+        "/api/v1/company-branding",
+        "/api/v1/companies/",
+        "/company-branding",
+        "/companies/",
+        "/session/",
+        "/auth/verify-pin",
+        "/api/v1/security/public-key",
+        "/api/v1/public-key",
+        "/security/public-key",
+        "/health",
+        "/api/v1/health",
+    )
+    if not any(path.startswith(p) for p in allowed_prefixes):
+        token = None
+        auth_h = request.headers.get("authorization") or request.headers.get("Authorization") or ""
+        if auth_h.startswith("Bearer "):
+            token = auth_h.split(" ", 1)[1].strip()
+        else:
+            token = (
+                request.cookies.get("p2p_admin_token")
+                or request.cookies.get("p2p_super_admin_token")
+                or request.cookies.get("p2p_retailer_token")
+                or request.cookies.get("p2p_dist_token")
+                or request.cookies.get("p2p_sd_token")
+                or request.cookies.get("p2p_access_token")
+                or request.cookies.get("pay2pay_access_token")
+                or request.cookies.get("p2p_audit_token")
+            )
+        if token:
+            try:
+                payload = decode_access_token(token)
+                if payload and not payload.get("is_expired") and is_audit_only_principal(payload=payload):
+                    return JSONResponse(
+                        status_code=403,
+                        content={
+                            "success": False,
+                            "detail": "Access denied: AUDIT_USER is strictly isolated to the Audit Portal.",
+                        },
+                    )
+            except Exception:
+                pass
+    return await call_next(request)
 
 
 @app.middleware("http")
@@ -660,6 +726,21 @@ app.include_router(mobile_recharge_router.router, prefix="/v1")
 app.include_router(mobile_recharge_router.router, prefix=f"{settings.API_V1_STR}/api/v1")
 app.include_router(mobile_recharge_router.router, prefix="/api")
 app.include_router(mobile_recharge_router.router, prefix="")
+
+from app.presentation.api.v1 import utility_bbps_router
+app.include_router(utility_bbps_router.router, prefix=settings.API_V1_STR)
+app.include_router(utility_bbps_router.router, prefix="/v1")
+app.include_router(utility_bbps_router.router, prefix=f"{settings.API_V1_STR}/api/v1")
+app.include_router(utility_bbps_router.router, prefix="/api")
+app.include_router(utility_bbps_router.router, prefix="")
+
+import app.infrastructure.db.audit_compliance_models as _audit_compliance_models
+from app.presentation.api.v1 import audit_compliance_router
+app.include_router(audit_compliance_router.router, prefix=settings.API_V1_STR)
+app.include_router(audit_compliance_router.router, prefix="/v1")
+app.include_router(audit_compliance_router.router, prefix=f"{settings.API_V1_STR}/api/v1")
+app.include_router(audit_compliance_router.router, prefix="/api")
+app.include_router(audit_compliance_router.router, prefix="")
 app.include_router(observability_router)
 
 @app.get("/health", tags=["Health"])

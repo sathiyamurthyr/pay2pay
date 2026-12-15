@@ -37,11 +37,17 @@ import PrintRoundedIcon from "@mui/icons-material/PrintRounded";
 import SyncRoundedIcon from "@mui/icons-material/SyncRounded";
 import SaveRoundedIcon from "@mui/icons-material/SaveRounded";
 import AccountBalanceWalletRoundedIcon from "@mui/icons-material/AccountBalanceWalletRounded";
+import WarningAmberRoundedIcon from "@mui/icons-material/WarningAmberRounded";
 import apiClient from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useCompanyBranding } from "@/hooks/useCompanyBranding";
 import { AdminPageHeader } from "@/components/admin/AdminPageHeader";
 import AdminQrReceiptReviewPanel from "@/components/near4you/AdminQrReceiptReviewPanel";
+import {
+  isQrTerminalDown,
+  resolveQrImageSrc,
+  type UnisusQrTerminal,
+} from "@/lib/unisus-qr";
 
 const NEAR4YOU_COMPANY_ID = "c1111111-1111-1111-1111-111111111111";
 
@@ -52,11 +58,11 @@ const formatCurrency = (val?: number | null) =>
   })}`;
 
 interface AdminTransaction {
-  id: number;
-  topup_request_id: number;
-  unisus_payment_request_id: number | null;
+  id: string | number;
+  topup_request_id: string | number;
+  unisus_payment_request_id: string | number | null;
   reference_no: string;
-  qr_id: number;
+  qr_id: string | number;
   retailer_ref_id?: number | null;
   retailer_name?: string | null;
   retailer_code?: string | null;
@@ -145,7 +151,7 @@ export function QrPayinWorkspace({ section }: { section: QrPayinSection }) {
   const tab =
     section === "transactions" ? 0 : section === "mdr" ? 1 : section === "terminals" ? 2 : 3;
   const meta = QR_META[section];
-  const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [feedback, setFeedback] = useState<{ type: "success" | "warning" | "error"; text: string } | null>(null);
 
   // Filters & Transactions
   const [retailerFilter, setRetailerFilter] = useState("");
@@ -172,13 +178,21 @@ export function QrPayinWorkspace({ section }: { section: QrPayinSection }) {
   // Balance & QR Sync
   const [partnerBalance, setPartnerBalance] = useState<number | null>(null);
   const [balanceCurrency, setBalanceCurrency] = useState("INR");
-  const [qrs, setQrs] = useState<any[]>([]);
+  const [balancePartnerError, setBalancePartnerError] = useState<string | null>(null);
+  const [balanceIsCached, setBalanceIsCached] = useState(false);
+  const [qrs, setQrs] = useState<UnisusQrTerminal[]>([]);
+  const [partnerQrDown, setPartnerQrDown] = useState(false);
+  const [terminalError, setTerminalError] = useState<string | null>(null);
+  const [brokenQrIds, setBrokenQrIds] = useState<Record<string, boolean>>({});
   const [syncing, setSyncing] = useState(false);
   const [syncStatus, setSyncStatus] = useState<{
     used_today: number;
     daily_limit: number;
     remaining_today: number;
     last_qr_sync_at?: string | null;
+    active_qr_count?: number;
+    down_qr_count?: number;
+    partner_qr_down?: boolean;
   } | null>(null);
 
   const loadTransactions = useCallback(async () => {
@@ -224,18 +238,39 @@ export function QrPayinWorkspace({ section }: { section: QrPayinSection }) {
 
   const loadBalanceAndQrs = useCallback(async () => {
     if (!isNear4You) return;
-    try {
-      const [balRes, qrRes, syncRes] = await Promise.all([
-        apiClient.get("/api/v1/unisus/balance"),
-        apiClient.get("/api/v1/unisus/qrs"),
-        apiClient.get("/api/v1/unisus/admin/qr-sync-status"),
-      ]);
-      setPartnerBalance(balRes.data?.balance ?? null);
-      setBalanceCurrency(balRes.data?.currency || "INR");
-      setQrs(qrRes.data?.data?.qrs || []);
-      setSyncStatus(syncRes.data?.sync_status || null);
-    } catch {
-      // silent fallback
+    setTerminalError(null);
+    const [balResult, qrResult, syncResult] = await Promise.allSettled([
+      apiClient.get("/api/v1/unisus/balance"),
+      apiClient.get("/api/v1/unisus/qrs"),
+      apiClient.get("/api/v1/unisus/admin/qr-sync-status"),
+    ]);
+
+    if (balResult.status === "fulfilled") {
+      const bData = balResult.value.data || {};
+      setPartnerBalance(bData.balance ?? null);
+      setBalanceCurrency(bData.currency || "INR");
+      setBalanceIsCached(Boolean(bData.is_cached));
+      setBalancePartnerError(bData.partner_error || null);
+    } else {
+      const err: any = balResult.reason;
+      setBalancePartnerError(err?.response?.data?.detail || "Unable to fetch partner wallet balance.");
+    }
+
+    if (qrResult.status === "fulfilled") {
+      const qPayload = qrResult.value.data || {};
+      const list: UnisusQrTerminal[] = qPayload.data?.qrs || [];
+      setQrs(list);
+      setBrokenQrIds({});
+      const hasDown = Boolean(qPayload.partner_qr_down ?? qPayload.data?.partner_qr_down) ||
+        list.some((item) => isQrTerminalDown(item));
+      setPartnerQrDown(hasDown);
+    } else {
+      const err: any = qrResult.reason;
+      setTerminalError(err?.response?.data?.detail || "Failed to load QR terminals from API.");
+    }
+
+    if (syncResult.status === "fulfilled") {
+      setSyncStatus(syncResult.value.data?.sync_status || null);
     }
   }, [isNear4You]);
 
@@ -245,7 +280,7 @@ export function QrPayinWorkspace({ section }: { section: QrPayinSection }) {
     loadBalanceAndQrs();
   }, [loadTransactions, loadMdrConfig, loadBalanceAndQrs]);
 
-  const handleOpenStatement = async (txId: number) => {
+  const handleOpenStatement = async (txId: string | number) => {
     try {
       setLoadingStatement(true);
       const res = await apiClient.get(`/api/v1/unisus/admin/transactions/${txId}/statement`);
@@ -289,9 +324,11 @@ export function QrPayinWorkspace({ section }: { section: QrPayinSection }) {
     try {
       setSyncing(true);
       const res = await apiClient.post("/api/v1/unisus/sync-qrs");
+      const data = res.data || {};
+      const isDown = Boolean(data.partner_qr_down) || (data.active_count ?? 0) === 0;
       setFeedback({
-        type: "success",
-        text: `Synced ${res.data?.count ?? 0} QR terminal(s) from UnisusPay.`,
+        type: isDown ? "warning" : "success",
+        text: data.msg || `Synced ${data.count ?? 0} QR terminal(s) from UnisusPay.`,
       });
       await loadBalanceAndQrs();
     } catch (err: any) {
@@ -678,7 +715,7 @@ export function QrPayinWorkspace({ section }: { section: QrPayinSection }) {
                 <AccountBalanceWalletRoundedIcon color="primary" fontSize="large" />
                 <Box>
                   <Typography variant="caption" color="text.secondary">
-                    UnisusPay Partner Wallet Balance
+                    UnisusPay Partner Wallet Balance {balanceIsCached ? "(Cached)" : ""}
                   </Typography>
                   <Typography variant="h6" fontWeight={800}>
                     {partnerBalance !== null ? `${balanceCurrency} ${partnerBalance.toLocaleString("en-IN")}` : "Unavailable"}
@@ -695,6 +732,13 @@ export function QrPayinWorkspace({ section }: { section: QrPayinSection }) {
                   />
                 )}
                 <Button
+                  variant="outlined"
+                  startIcon={<RefreshRoundedIcon />}
+                  onClick={loadBalanceAndQrs}
+                >
+                  Refresh
+                </Button>
+                <Button
                   variant="contained"
                   startIcon={syncing ? <CircularProgress size={18} color="inherit" /> : <SyncRoundedIcon />}
                   disabled={syncing || (syncStatus !== null && syncStatus.remaining_today <= 0)}
@@ -705,7 +749,26 @@ export function QrPayinWorkspace({ section }: { section: QrPayinSection }) {
               </Stack>
             </Stack>
 
-            {qrs.length === 0 && (
+            {terminalError && (
+              <Alert severity="error" sx={{ mb: 2 }}>
+                {terminalError}
+              </Alert>
+            )}
+
+            {balancePartnerError && (
+              <Alert severity="warning" sx={{ mb: 2 }}>
+                Partner wallet check alert: {balancePartnerError}
+              </Alert>
+            )}
+
+            {partnerQrDown && (
+              <Alert severity="warning" sx={{ mb: 2 }}>
+                Partner QR gateway status is currently <strong>QR DOWN</strong> (or returned no valid QR image).
+                Retailer QR collection is automatically paused for downed terminals until UnisusPay restores an active QR. Failed/down syncs do not consume your 3/day quota.
+              </Alert>
+            )}
+
+            {qrs.length === 0 && !terminalError && (
               <Alert severity="info" sx={{ mb: 2 }}>
                 No QR terminals stored in database yet. Click &quot;Generate / Sync QR from UnisusPay&quot; (up to 3 times per day) to fetch and store QR codes for all Near4You retailers.
               </Alert>
@@ -713,25 +776,80 @@ export function QrPayinWorkspace({ section }: { section: QrPayinSection }) {
 
             <Grid container spacing={2.5}>
               {qrs.map((q) => {
-                const src = q.qr_image_base64?.startsWith("data:")
-                  ? q.qr_image_base64
-                  : `data:image/png;base64,${q.qr_image_base64}`;
+                const src = resolveQrImageSrc(q);
+                const isBroken = Boolean(brokenQrIds[q.qr_id]);
+                const isDown = isQrTerminalDown(q, isBroken);
                 return (
                   <Grid key={q.qr_id} size={{ xs: 12, sm: 6, md: 4 }}>
-                    <Card variant="outlined">
+                    <Card
+                      variant="outlined"
+                      sx={{
+                        borderColor: isDown ? "warning.main" : undefined,
+                        bgcolor: isDown ? "#fffbeb" : undefined,
+                      }}
+                    >
                       <CardContent sx={{ textAlign: "center" }}>
-                        <Box
-                          component="img"
-                          src={src}
-                          alt={q.title}
-                          sx={{ width: 160, height: 160, objectFit: "contain", mb: 1 }}
-                        />
+                        <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1.5 }}>
+                          <Chip
+                            size="small"
+                            label={isDown ? "QR DOWN" : "ACTIVE"}
+                            color={isDown ? "error" : "success"}
+                          />
+                          {q.is_default_qr && (
+                            <Chip size="small" label="Default" variant="outlined" />
+                          )}
+                        </Stack>
+
+                        {!isDown && src ? (
+                          <Box
+                            component="img"
+                            src={src}
+                            alt={q.title || `QR #${q.qr_id}`}
+                            onError={() =>
+                              setBrokenQrIds((prev) => ({ ...prev, [q.qr_id]: true }))
+                            }
+                            sx={{ width: 160, height: 160, objectFit: "contain", mb: 1, mx: "auto", display: "block" }}
+                          />
+                        ) : (
+                          <Box
+                            sx={{
+                              width: 160,
+                              height: 160,
+                              mx: "auto",
+                              mb: 1,
+                              borderRadius: 2,
+                              border: "1px dashed",
+                              borderColor: "warning.main",
+                              bgcolor: "#fef3c7",
+                              display: "flex",
+                              flexDirection: "column",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              px: 1.5,
+                              color: "#92400e",
+                            }}
+                          >
+                            <WarningAmberRoundedIcon sx={{ fontSize: 38, mb: 0.75 }} />
+                            <Typography variant="caption" fontWeight={700}>
+                              QR Terminal Unavailable
+                            </Typography>
+                            <Typography variant="caption" sx={{ fontSize: 11, mt: 0.25 }}>
+                              {isBroken ? "Invalid QR image data" : "Partner returned QR DOWN"}
+                            </Typography>
+                          </Box>
+                        )}
+
                         <Typography variant="subtitle2" fontWeight={700}>
                           {q.title || `QR #${q.qr_id}`}
                         </Typography>
-                        <Typography variant="caption" color="text.secondary">
-                          QR ID: {q.qr_id} {q.is_default_qr ? "• Default" : ""}
+                        <Typography variant="caption" color="text.secondary" sx={{ display: "block", fontFamily: "monospace" }}>
+                          QR ID: {q.qr_id}
                         </Typography>
+                        {isDown && q.status_reason && (
+                          <Typography variant="caption" color="warning.dark" sx={{ display: "block", mt: 0.5 }}>
+                            {q.status_reason}
+                          </Typography>
+                        )}
                       </CardContent>
                     </Card>
                   </Grid>

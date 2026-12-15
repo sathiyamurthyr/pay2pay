@@ -21,6 +21,44 @@ from app.infrastructure.db.auth_models import (
     LocationHistoryModel,
 )
 from app.infrastructure.db.models import RetailerModel, RetailerContactModel, AdminUserModel, RetailerWalletModel, CompanyModel, DistributorModel, SuperDistributorModel
+from app.infrastructure.db.session_security_models import UserSecuritySettingsModel
+
+
+async def _clear_workstation_screen_lock(
+    db: AsyncSession,
+    *,
+    user_uuid: Optional[uuid.UUID],
+    retailer: Optional[RetailerModel] = None,
+) -> None:
+    """Clear idle workstation screen-lock flags after a fresh primary authentication."""
+    try:
+        if retailer is not None:
+            if str(getattr(retailer, "status", "") or "").upper() == "LOCKED":
+                retailer.status = "ACTIVE"
+            if getattr(retailer, "mpin_locked", False):
+                retailer.mpin_locked = False
+            if getattr(retailer, "mpin_failed_attempts", 0):
+                retailer.mpin_failed_attempts = 0
+            if getattr(retailer, "mpin_locked_at", None) is not None:
+                retailer.mpin_locked_at = None
+        if user_uuid is not None:
+            sec_rows = (
+                await db.execute(
+                    select(UserSecuritySettingsModel).where(
+                        UserSecuritySettingsModel.user_id == user_uuid
+                    )
+                )
+            ).scalars().all()
+            for sec in sec_rows:
+                sec.locked_until = None
+                sec.failed_attempt_count = 0
+        await db.commit()
+    except Exception as exc:
+        logger.debug(f"[Workstation lock reset notice] {exc}")
+        try:
+            await db.rollback()
+        except Exception:
+            pass
 from app.infrastructure.db.registration_models import RegistrationDraftModel, RegistrationAadhaarModel
 from app.infrastructure.db.verification_models import RetailerVerificationModel
 from app.core.security import verify_password, hash_password, create_access_token, decode_access_token
@@ -937,9 +975,30 @@ async def login_with_password(
         raw_input.upper()
     ]
 
+    expected_company_ref_id = resolve_request_company_ref(request)
+
     # 1. Check if user is an Admin User (admin_user table)
     admin_user = None
     try:
+        admin_order_clauses = []
+        if expected_company_ref_id is not None:
+            admin_order_clauses.append(
+                case(
+                    (AdminUserModel.company_ref_id == expected_company_ref_id, 0),
+                    (AdminUserModel.company_ref_id.is_(None), 1),
+                    else_=2,
+                )
+            )
+        admin_order_clauses.extend([
+            case(
+                (AdminUserModel.username == raw_input, 1),
+                (AdminUserModel.email == raw_input, 2),
+                (AdminUserModel.phone == clean_mobile, 3),
+                (AdminUserModel.user_type == "PLATFORM_ADMIN", 4),
+                else_=5
+            ),
+            AdminUserModel.id.asc(),
+        ])
         a_stmt = select(AdminUserModel).where(
             or_(
                 AdminUserModel.phone.in_(mobile_variants),
@@ -949,16 +1008,7 @@ async def login_with_password(
                 AdminUserModel.email.ilike(raw_input)
             ),
             AdminUserModel.is_deleted == False
-        ).order_by(
-            case(
-                (AdminUserModel.username == raw_input, 1),
-                (AdminUserModel.email == raw_input, 2),
-                (AdminUserModel.phone == clean_mobile, 3),
-                (AdminUserModel.user_type == "PLATFORM_ADMIN", 4),
-                else_=5
-            ),
-            AdminUserModel.id.asc()
-        )
+        ).order_by(*admin_order_clauses)
         a_res = await db.execute(a_stmt)
         admin_user = a_res.scalars().first()
     except Exception as e:
@@ -1010,7 +1060,6 @@ async def login_with_password(
     # 2. Check if user is in auth_user or retailer table strictly scoped to domain company
     existing_retailer = None
     auth_user = None
-    expected_company_ref_id = resolve_request_company_ref(request)
     try:
         r_conds = [
             RetailerContactModel.mobile.in_(mobile_variants),
@@ -1035,9 +1084,18 @@ async def login_with_password(
             _, existing_retailer = r_res
 
         auth_user_conds = [AuthUserModel.mobile_number.in_(mobile_variants)]
+        auth_order = []
         if expected_company_ref_id and not is_admin_portal:
-            auth_user_conds.append(AuthUserModel.company_ref_id == expected_company_ref_id)
+            auth_user_conds.append(
+                or_(
+                    AuthUserModel.company_ref_id == expected_company_ref_id,
+                    AuthUserModel.company_ref_id.is_(None),
+                )
+            )
+            auth_order.append(case((AuthUserModel.company_ref_id == expected_company_ref_id, 0), else_=1))
         auth_user_stmt = select(AuthUserModel).where(*auth_user_conds)
+        if auth_order:
+            auth_user_stmt = auth_user_stmt.order_by(*auth_order)
         auth_user = (await db.execute(auth_user_stmt)).scalars().first()
         if auth_user and not existing_retailer:
             ret_conds = [RetailerModel.public_id == auth_user.user_id]
@@ -1050,16 +1108,34 @@ async def login_with_password(
 
     auth_role = (getattr(auth_user, "role", "") or "").strip().upper() if auth_user else ""
 
+    is_explicit_common = (
+        req_portal in ("COMMON", "ALL", "UNIFIED")
+        or (
+            not req_portal
+            and (
+                "login." in host_header
+                or "login." in origin_header
+                or "login." in referer_header
+                or referer_header.rstrip("/").endswith("/login")
+            )
+        )
+    )
+
     is_retailer_portal = (
         req_portal in ("RETAILER", "MERCHANT")
         or "retailer." in origin_header
         or "retailer." in referer_header
         or "/retailer" in referer_header
         or "retailer." in host_header
-        or ":4001" in host_header
-        or ":3060" in host_header
-        or ("smspay.store" in host_header and not is_admin_portal and not is_distributor_portal and not is_super_distributor_portal)
-        or ("near4you.store" in host_header and not is_admin_portal and not is_distributor_portal and not is_super_distributor_portal)
+        or (not is_explicit_common and ":4001" in host_header)
+        or (not is_explicit_common and ":3060" in host_header)
+        or (
+            not is_explicit_common
+            and not is_admin_portal
+            and not is_distributor_portal
+            and not is_super_distributor_portal
+            and ("smspay.store" in host_header or "near4you.store" in host_header)
+        )
     )
 
     is_common_portal = (
@@ -1598,6 +1674,25 @@ async def login_with_password(
 
     # A. Check Admin Password Match strictly against database hash ONLY when on Admin Portal
     if is_admin_portal and admin_user is not None and admin_user.hashed_password:
+        admin_ut_pre = (getattr(admin_user, "user_type", "") or "").strip().upper()
+        try:
+            role_q = await db.execute(
+                select(RoleModel.code)
+                .join(UserRoleModel, UserRoleModel.role_id == RoleModel.id)
+                .where(UserRoleModel.user_id == admin_user.id)
+            )
+            admin_roles_pre = {str(c).strip().upper() for c in role_q.scalars().all() if c}
+        except Exception:
+            admin_roles_pre = set()
+        is_audit_only_account = (
+            admin_ut_pre == "AUDIT_USER"
+            or ("AUDIT_USER" in admin_roles_pre and not admin_roles_pre.intersection({"ADMIN", "PLATFORM_ADMIN", "SUPER_ADMIN"}))
+        )
+        if is_audit_only_account and req_portal != "AUDIT":
+            raise HTTPException(
+                status_code=403,
+                detail="Access denied: Audit users must sign in exclusively through the dedicated Audit Portal (/audit/login)."
+            )
         try:
             if dynamic_verify_password(payload.password, admin_user.hashed_password):
                 is_valid_pass = True
@@ -1657,7 +1752,38 @@ async def login_with_password(
             except Exception:
                 is_valid_pass = False
 
-        # 3. If password_hash is missing, NULL, empty, or an old default -> PASSWORD_SETUP_REQUIRED
+        # 3. Fallback for Admin credentials on Common/Admin login BEFORE retailer setup prompt
+        # (blocks AUDIT_USER and strictly isolates pure Retailer portals)
+        if not is_valid_pass and ((not is_retailer_portal and not existing_retailer) or is_common_portal):
+            if admin_user and admin_user.hashed_password:
+                adm_ut_fb = (getattr(admin_user, "user_type", "") or "").strip().upper()
+                try:
+                    fb_roles_q = await db.execute(
+                        select(RoleModel.code)
+                        .join(UserRoleModel, UserRoleModel.role_id == RoleModel.id)
+                        .where(UserRoleModel.user_id == admin_user.id)
+                    )
+                    fb_roles = {str(c).strip().upper() for c in fb_roles_q.scalars().all() if c}
+                except Exception:
+                    fb_roles = set()
+                is_fb_audit_only = (
+                    adm_ut_fb == "AUDIT_USER"
+                    or ("AUDIT_USER" in fb_roles and not fb_roles.intersection({"ADMIN", "PLATFORM_ADMIN", "SUPER_ADMIN"}))
+                )
+                if is_fb_audit_only and req_portal != "AUDIT":
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Access denied: Audit users must sign in exclusively through the dedicated Audit Portal (/audit/login)."
+                    )
+                try:
+                    if dynamic_verify_password(payload.password, admin_user.hashed_password):
+                        is_valid_pass = True
+                        is_admin = True
+                        is_retailer_portal = False
+                except Exception:
+                    pass
+
+        # 4. If password_hash is missing, NULL, empty, or an old default -> PASSWORD_SETUP_REQUIRED
         if not is_valid_pass and (existing_retailer or auth_user):
             if not stored_hash or is_insecure_or_missing_hash(stored_hash):
                 return {
@@ -1673,17 +1799,6 @@ async def login_with_password(
                         "redirect_url": f"/forgot-password?setup=true&mobile={clean_mobile}"
                     }
                 }
-
-        # 4. Fallback for Admin credentials ONLY when NOT on retailer portal and user is NOT a retailer
-        if not is_valid_pass and not is_retailer_portal and not existing_retailer:
-            if admin_user and admin_user.hashed_password:
-                try:
-                    if dynamic_verify_password(payload.password, admin_user.hashed_password):
-                        is_valid_pass = True
-                        is_admin = True
-                        is_retailer_portal = False
-                except Exception:
-                    pass
 
         # 5. Fail-closed: record failed attempt and raise 401
         if not is_valid_pass:
@@ -1788,11 +1903,15 @@ async def login_with_password(
                     )
                 is_super = False
                 admin_ut = (getattr(admin_user, "user_type", None) or "").strip().upper()
-                db_role_codes = [
-                    str(ur.role.code).upper()
-                    for ur in (getattr(admin_user, "user_roles", None) or [])
-                    if getattr(ur, "role", None) and getattr(ur.role, "code", None)
-                ]
+                try:
+                    adm_role_q = await db.execute(
+                        select(RoleModel.code)
+                        .join(UserRoleModel, UserRoleModel.role_id == RoleModel.id)
+                        .where(UserRoleModel.user_id == admin_user.id)
+                    )
+                    db_role_codes = [str(c).upper() for c in adm_role_q.scalars().all() if c]
+                except Exception:
+                    db_role_codes = []
                 preserved_roles = [r for r in ([admin_ut] if admin_ut and admin_ut != "SUPER_ADMIN" else []) + db_role_codes if r and r != "SUPER_ADMIN"]
                 user_roles = list(dict.fromkeys(preserved_roles)) or ["ADMIN"]
                 auth_role_name = user_roles[0]
@@ -2012,6 +2131,13 @@ async def login_with_password(
             destination = "ACCOUNT_UNDER_REVIEW"
             redirect_url = "/retailer/account-under-review"
             onboarding_status = "UNDER_REVIEW"
+
+        if existing_retailer is not None or ret_public_id:
+            await _clear_workstation_screen_lock(
+                db,
+                user_uuid=uuid.UUID(ret_public_id) if ret_public_id else None,
+                retailer=existing_retailer,
+            )
 
         login_event_id_str = None
         try:
@@ -2412,6 +2538,13 @@ async def verify_login_otp(
         rem_session = getattr(payload, "remember_me", True) if getattr(payload, "remember_me", None) is not None else True
         trust_dev = getattr(payload, "trust_device", False) or False
         trust_d = getattr(payload, "trust_days", 30) or 30
+
+        if retailer_record is not None or subject_id:
+            await _clear_workstation_screen_lock(
+                db,
+                user_uuid=uuid.UUID(subject_id) if subject_id else None,
+                retailer=retailer_record,
+            )
 
         login_event_id_str = None
         try:
@@ -3450,7 +3583,7 @@ async def enterprise_logout(request: Request, response: Response, db: AsyncSessi
         "p2p_token", "pay2pay_token",
         "p2p_access_token", "pay2pay_access_token", "pay2pay_auth_token",
         "p2p_sales_token", "pay2pay_sales_token",
-        "p2p_retailer_token", "p2p_dist_token", "p2p_sd_token", "p2p_admin_token",
+        "p2p_retailer_token", "p2p_dist_token", "p2p_sd_token", "p2p_admin_token", "p2p_super_admin_token", "p2p_audit_token",
         "p2p_user_role", "pay2pay_user_role", "pay2pay_active_role",
         "p2p_user_type_ref_id", "pay2pay_user_type_ref_id",
         "p2p_active_role", "p2p_active_destination",
@@ -3572,6 +3705,13 @@ async def verify_biometric_login(
     trace_id = f"TRACE-{uuid.uuid4().hex[:12].upper()}"
     client_ip = EnterpriseAuthService.resolve_client_ip(request)
     user_agent = request.headers.get("user-agent")
+
+    if retailer_record is not None or subject_id:
+        await _clear_workstation_screen_lock(
+            db,
+            user_uuid=uuid.UUID(subject_id) if subject_id else None,
+            retailer=retailer_record,
+        )
 
     bio_login_event_id_str = None
     try:

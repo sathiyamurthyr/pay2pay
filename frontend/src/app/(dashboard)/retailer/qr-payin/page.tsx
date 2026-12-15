@@ -38,17 +38,18 @@ import CheckCircleRoundedIcon from "@mui/icons-material/CheckCircleRounded";
 import PendingActionsRoundedIcon from "@mui/icons-material/PendingActionsRounded";
 import ErrorOutlineRoundedIcon from "@mui/icons-material/ErrorOutlineRounded";
 import SendRoundedIcon from "@mui/icons-material/SendRounded";
+import WarningAmberRoundedIcon from "@mui/icons-material/WarningAmberRounded";
 import apiClient from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useCompanyBranding } from "@/hooks/useCompanyBranding";
 import QrReceiptOcrPanel from "@/components/near4you/QrReceiptOcrPanel";
+import {
+  isQrTerminalDown,
+  resolveQrImageSrc,
+  type UnisusQrTerminal,
+} from "@/lib/unisus-qr";
 
-interface UnisusQr {
-  qr_id: string;
-  title: string;
-  qr_image_base64: string;
-  is_default_qr?: boolean;
-}
+type UnisusQr = UnisusQrTerminal;
 
 interface MdrPreview {
   gross_amount: number;
@@ -114,6 +115,8 @@ export default function Near4YouQrPayinPage() {
   const [qrs, setQrs] = useState<UnisusQr[]>([]);
   const [selectedQrId, setSelectedQrId] = useState<string>("");
   const [loadingQrs, setLoadingQrs] = useState(false);
+  const [partnerQrDown, setPartnerQrDown] = useState(false);
+  const [brokenQrIds, setBrokenQrIds] = useState<Record<string, boolean>>({});
 
   const [amount, setAmount] = useState<string>("");
   const [referenceNo, setReferenceNo] = useState<string>("");
@@ -144,11 +147,18 @@ export default function Near4YouQrPayinPage() {
     try {
       setLoadingQrs(true);
       const res = await apiClient.get("/api/v1/unisus/qrs");
-      const qrList: UnisusQr[] = res.data?.data?.qrs || [];
-      setQrs(qrList);
-      if (qrList.length > 0) {
-        const def = qrList.find((q) => q.is_default_qr) || qrList[0];
+      const rawList: UnisusQr[] = res.data?.data?.qrs || [];
+      const usableList = rawList.filter((q) => !isQrTerminalDown(q));
+      const isDown = Boolean(res.data?.partner_qr_down ?? res.data?.data?.partner_qr_down) ||
+        (rawList.length > 0 && usableList.length === 0);
+      setPartnerQrDown(isDown);
+      setQrs(usableList);
+      setBrokenQrIds({});
+      if (usableList.length > 0) {
+        const def = usableList.find((q) => q.is_default_qr) || usableList[0];
         setSelectedQrId(String(def.qr_id));
+      } else {
+        setSelectedQrId("");
       }
     } catch (err: any) {
       setFeedback({
@@ -217,10 +227,9 @@ export default function Near4YouQrPayinPage() {
   );
 
   const qrImageSrc = useMemo(() => {
-    if (!activeQr?.qr_image_base64) return "";
-    if (activeQr.qr_image_base64.startsWith("data:")) return activeQr.qr_image_base64;
-    return `data:image/png;base64,${activeQr.qr_image_base64}`;
-  }, [activeQr]);
+    if (!activeQr || brokenQrIds[activeQr.qr_id]) return "";
+    return resolveQrImageSrc(activeQr);
+  }, [activeQr, brokenQrIds]);
 
   const handleDownloadQr = () => {
     if (!qrImageSrc) return;
@@ -448,6 +457,11 @@ export default function Near4YouQrPayinPage() {
                       component="img"
                       src={qrImageSrc}
                       alt={activeQr?.title || "Near4You Payment QR"}
+                      onError={() => {
+                        if (activeQr?.qr_id) {
+                          setBrokenQrIds((prev) => ({ ...prev, [activeQr.qr_id]: true }));
+                        }
+                      }}
                       sx={{
                         width: 220,
                         height: 220,
@@ -471,6 +485,16 @@ export default function Near4YouQrPayinPage() {
                       Download QR
                     </Button>
                   </>
+                ) : partnerQrDown ? (
+                  <Stack spacing={1} alignItems="center" sx={{ textAlign: "center", px: 2 }}>
+                    <WarningAmberRoundedIcon color="warning" sx={{ fontSize: 40 }} />
+                    <Typography variant="subtitle2" fontWeight={700} color="warning.dark">
+                      Partner QR Gateway Temporarily Down
+                    </Typography>
+                    <Typography variant="body2" color="text.secondary">
+                      UnisusPay reported QR terminal status as QR DOWN. Please wait a few minutes or contact Near4You Admin.
+                    </Typography>
+                  </Stack>
                 ) : (
                   <Typography variant="body2" color="text.secondary">
                     No active QR terminal available. Contact Near4You Admin.

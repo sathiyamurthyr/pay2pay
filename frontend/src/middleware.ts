@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 
-export type UserPortalRole = "RETAILER" | "DIST" | "SD" | "ADMIN" | "SUPER_ADMIN";
+export type UserPortalRole = "RETAILER" | "DIST" | "SD" | "ADMIN" | "SUPER_ADMIN" | "AUDIT";
 
 export interface PortalConfig {
   portal: UserPortalRole;
@@ -41,12 +41,21 @@ export const PORTAL_CONFIGS: Record<UserPortalRole, PortalConfig> = {
     dashboard: "/super-admin/dashboard",
     login: "/super-admin/login",
   },
+  AUDIT: {
+    portal: "AUDIT",
+    prefix: "/audit",
+    dashboard: "/audit/dashboard",
+    login: "/audit/login",
+  },
 };
 
 export function normalizeUserRole(rawRole?: string | null): UserPortalRole {
   if (!rawRole) return "RETAILER";
   const upper = rawRole.trim().toUpperCase();
 
+  if (upper === "AUDIT_USER" || upper === "AUDIT") {
+    return "AUDIT";
+  }
   if (upper === "SUPER_ADMIN" || upper === "SUPERADMIN" || upper === "SUPER-ADMIN") {
     return "SUPER_ADMIN";
   }
@@ -173,7 +182,7 @@ export function middleware(request: NextRequest) {
     const res = NextResponse.redirect(new URL(`${defaultLogin}?logout=true`, request.url));
     const allCookieNames = [
       "p2p_token", "pay2pay_token", "p2p_access_token", "pay2pay_access_token", "pay2pay_auth_token",
-      "p2p_sales_token", "pay2pay_sales_token", "p2p_retailer_token", "p2p_dist_token", "p2p_sd_token", "p2p_admin_token", "p2p_super_admin_token",
+      "p2p_sales_token", "pay2pay_sales_token", "p2p_retailer_token", "p2p_dist_token", "p2p_sd_token", "p2p_admin_token", "p2p_super_admin_token", "p2p_audit_token",
       "p2p_user_role", "pay2pay_user_role", "p2p_user_type_ref_id", "pay2pay_user_type_ref_id",
       "p2p_user_role_4001", "p2p_user_role_4002", "p2p_user_role_4003",
       "p2p_active_role", "p2p_active_destination", "p2p_destination", "p2p_account_access",
@@ -278,6 +287,8 @@ export function middleware(request: NextRequest) {
   } else {
     // Generic fallback (e.g. port 3000 or production domain without port)
     const rawCandidate =
+      (pathname.startsWith("/audit") ? request.cookies.get("p2p_audit_token")?.value : undefined) ||
+      request.cookies.get("p2p_audit_token")?.value ||
       request.cookies.get("p2p_token")?.value ||
       request.cookies.get("pay2pay_token")?.value ||
       request.cookies.get("p2p_access_token")?.value ||
@@ -314,10 +325,21 @@ export function middleware(request: NextRequest) {
       } else if (numId === 2) resolvedRole = "RETAILER";
       else if (numId === 3) resolvedRole = "DIST";
       else if (numId === 4) resolvedRole = "SD";
+      else if (numId === 5) resolvedRole = "AUDIT";
       else resolvedRole = normalizeUserRole(jwtRole || cookieRole);
     } else {
       resolvedRole = normalizeUserRole(jwtRole || cookieRole);
     }
+  }
+
+  // If on an /audit route with an Audit token, ensure resolvedRole stays AUDIT (or ADMIN/SUPER_ADMIN)
+  const auditCookieToken = request.cookies.get("p2p_audit_token")?.value;
+  if (pathname.startsWith("/audit") && auditCookieToken && isTokenValid(auditCookieToken)) {
+    token = auditCookieToken;
+    isAuthenticated = true;
+    const ac = getJwtClaims(auditCookieToken);
+    const acRole = normalizeUserRole(Array.isArray(ac?.roles) ? ac.roles[0] : ac?.role);
+    resolvedRole = acRole === "SUPER_ADMIN" ? "SUPER_ADMIN" : acRole === "ADMIN" ? "ADMIN" : "AUDIT";
   }
 
   const portalConfig = forcedPortal || resolvePortalRoute(resolvedRole);
@@ -419,7 +441,8 @@ export function middleware(request: NextRequest) {
     pathname === "/dist/login" ||
     pathname === "/sd/login" ||
     pathname === "/admin/login" ||
-    pathname === "/super-admin/login";
+    pathname === "/super-admin/login" ||
+    pathname === "/audit/login";
 
   const isPublicRoute =
     isReceiptRoute ||
@@ -459,7 +482,7 @@ export function middleware(request: NextRequest) {
     }
     const allCookieNames = [
       "p2p_token", "pay2pay_token", "p2p_access_token", "pay2pay_access_token", "pay2pay_auth_token",
-      "p2p_sales_token", "pay2pay_sales_token", "p2p_retailer_token", "p2p_dist_token", "p2p_sd_token", "p2p_admin_token", "p2p_super_admin_token",
+      "p2p_sales_token", "pay2pay_sales_token", "p2p_retailer_token", "p2p_dist_token", "p2p_sd_token", "p2p_admin_token", "p2p_super_admin_token", "p2p_audit_token",
       "p2p_user_role", "pay2pay_user_role", "p2p_user_type_ref_id", "pay2pay_user_type_ref_id",
       "p2p_user_role_4001", "p2p_user_role_4002", "p2p_user_role_4003",
       "p2p_active_role", "p2p_active_destination", "p2p_destination", "p2p_account_access",
@@ -483,8 +506,12 @@ export function middleware(request: NextRequest) {
   if (isLoginRoute) {
     if (isAuthenticated && !isLogoutQuery) {
       return applySecurityHeaders(
-        NextResponse.redirect(new URL(portalConfig.dashboard, request.url))
+        NextResponse.redirect(new URL(pathname === "/audit/login" ? "/audit/dashboard" : portalConfig.dashboard, request.url))
       );
+    }
+    // Always allow dedicated /audit/login directly
+    if (pathname === "/audit/login") {
+      return applySecurityHeaders(NextResponse.next());
     }
     // If unauthenticated and on a dedicated port:
     if (forcedPortal) {
@@ -516,12 +543,19 @@ export function middleware(request: NextRequest) {
 
   // 2. Unauthenticated user accessing ANY protected route -> Fail-closed redirect
   if (!isAuthenticated) {
-    const loginTarget = forcedPortal ? forcedPortal.login : "/login";
+    const loginTarget = pathname.startsWith("/audit") ? "/audit/login" : (forcedPortal ? forcedPortal.login : "/login");
     const loginUrl = new URL(loginTarget, request.url);
     if (pathname !== "/" && pathname !== "/dashboard" && pathname !== "/retailer-dashboard" && pathname !== "/admin-dashboard") {
       loginUrl.searchParams.set("redirect", pathname);
     }
     return applySecurityHeaders(NextResponse.redirect(loginUrl));
+  }
+
+  // Dedicated AUDIT_USER boundary: strictly deny access to ALL non-/audit/* routes (including shared paths)
+  if (resolvedRole === "AUDIT" && !pathname.startsWith("/audit") && pathname !== "/logout" && pathname !== "/403") {
+    return applySecurityHeaders(
+      NextResponse.redirect(new URL(PORTAL_CONFIGS.AUDIT.dashboard, request.url))
+    );
   }
 
   // 3. Authenticated Root/Dashboard aliases -> redirect to canonical portal dashboard
@@ -540,6 +574,11 @@ export function middleware(request: NextRequest) {
   // 4. Role-based and Port-based prefix boundary checks
   const allPrefixes = Object.values(PORTAL_CONFIGS).map((c) => c.prefix);
   const targetPrefix = allPrefixes.find((prefix) => pathname.startsWith(prefix));
+
+  // Allow Admin & Super Admin to access the Audit Portal (/audit/*)
+  if (pathname.startsWith("/audit") && (resolvedRole === "AUDIT" || resolvedRole === "ADMIN" || resolvedRole === "SUPER_ADMIN")) {
+    return applySecurityHeaders(NextResponse.next());
+  }
 
   if (forcedPortal) {
     // Retailer only (Port 4001 or retailer host)

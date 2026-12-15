@@ -40,10 +40,22 @@ async def get_current_token_payload(
         else:
             req_path = request.url.path.lower()
             req_host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").lower()
+            is_audit_req = req_path.startswith("/audit") or req_path.startswith("/api/v1/audit-portal")
             is_admin_req = req_path.startswith("/admin") or req_path.startswith("/api/v1/admin") or "admin." in req_host
             is_super_admin_req = req_path.startswith("/super-admin") or req_path.startswith("/api/v1/super-admin") or "super-admin." in req_host or "superadmin." in req_host
 
-            if is_super_admin_req:
+            if is_audit_req:
+                token = (
+                    request.cookies.get("p2p_audit_token")
+                    or request.cookies.get("p2p_admin_token")
+                    or request.cookies.get("p2p_super_admin_token")
+                    or request.cookies.get("p2p_access_token")
+                    or request.cookies.get("pay2pay_access_token")
+                    or request.cookies.get("access_token")
+                    or request.cookies.get("token")
+                    or request.cookies.get("p2p_token")
+                )
+            elif is_super_admin_req:
                 token = (
                     request.cookies.get("p2p_super_admin_token")
                     or request.cookies.get("p2p_admin_token")
@@ -321,7 +333,7 @@ async def get_current_user(
     if payload.get("roles") or payload.get("sub"):
         token_roles = [str(r).upper() for r in (payload.get("roles") or [])]
         is_admin = any(r in ("ADMIN", "SUPER_ADMIN", "PLATFORM_ADMIN", "COMPLIANCE_OFFICER") for r in token_roles)
-        user_type_val = "PLATFORM_ADMIN" if is_admin else "RETAILER"
+        user_type_val = "AUDIT_USER" if "AUDIT_USER" in token_roles else ("PLATFORM_ADMIN" if is_admin else "RETAILER")
         return AdminUserModel(
             id=1,
             public_id=user_uuid,
@@ -339,6 +351,18 @@ async def get_current_user(
     raise UnauthorizedException("User not found or account is inactive")
 
 
+def is_audit_only_principal(payload: Optional[dict] = None, user: Optional[Any] = None) -> bool:
+    """Returns True if the caller holds an isolated AUDIT_USER session without operational admin elevation."""
+    roles = {str(r).strip().upper() for r in ((payload or {}).get("roles") or [])}
+    ut = (getattr(user, "user_type", "") or (payload or {}).get("user_type") or "").strip().upper()
+    if (payload or {}).get("audit_portal_only") is True or (payload or {}).get("user_type_ref_id") == 5:
+        if not roles.intersection({"ADMIN", "PLATFORM_ADMIN", "SUPER_ADMIN"}):
+            return True
+    if ut == "AUDIT_USER" or ("AUDIT_USER" in roles and not roles.intersection({"ADMIN", "PLATFORM_ADMIN", "SUPER_ADMIN"})):
+        return True
+    return False
+
+
 class PermissionChecker:
     def __init__(self, required_permission: str):
         self.required_permission = required_permission
@@ -348,8 +372,10 @@ class PermissionChecker:
         current_user: AdminUserModel = Depends(get_current_user),
         db: AsyncSession = Depends(get_db)
     ) -> bool:
-        # Platform Admin / Super Admin bypass check
         user_type = (getattr(current_user, "user_type", "") or "").upper()
+        if user_type == "AUDIT_USER":
+            raise ForbiddenException("Audit Users cannot access operational admin permissions.")
+        # Platform Admin / Super Admin bypass check
         if user_type in ("PLATFORM_ADMIN", "SUPER_ADMIN", "ADMIN"):
             return True
 
@@ -395,6 +421,8 @@ async def require_admin_user(
         "SETTLEMENT_MGR", "REGIONAL_MANAGER", "CRM", "CRM_EXECUTIVE", "CRM_MANAGER",
     }
     user_type = (getattr(current_user, "user_type", "") or "").upper()
+    if user_type == "AUDIT_USER":
+        raise ForbiddenException("Forbidden: Audit Users are restricted to the Audit Portal.")
     is_admin = user_type in allowed_admin_roles
     if not is_admin:
         has_admin_role = any(
@@ -419,6 +447,8 @@ class RoleChecker:
         self,
         payload: dict = Depends(get_current_token_payload)
     ) -> dict:
+        if is_audit_only_principal(payload=payload):
+            raise ForbiddenException("Forbidden: Audit Users cannot access operational endpoints.")
         user_roles = [str(r).strip().upper() for r in (payload.get("roles") or [])]
         user_type_ref = payload.get("user_type_ref_id")
 

@@ -1,0 +1,404 @@
+import os
+import sys
+import uuid
+from decimal import Decimal
+from typing import Any, Dict, List
+from unittest.mock import AsyncMock, patch
+
+import httpx
+import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.compiler import compiles
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
+@compiles(JSONB, "sqlite")
+def _compile_jsonb_sqlite(type_, compiler, **kw):
+    return "JSON"
+
+from app.main import app
+from app.core.database import Base, get_db
+from app.core.security import create_access_token
+from app.application.wallet_balance_service import WalletAdjustmentResult
+from app.infrastructure.db.models import (
+    CompanyModel,
+    RetailerContactModel,
+    RetailerModel,
+    RetailerWalletModel,
+    TenantModel,
+)
+from app.infrastructure.db.bbps_models import (
+    BbpsReversalHistoryModel,
+    BbpsTransactionModel,
+    BbpsVendorModel,
+)
+
+
+@pytest.fixture
+async def utility_db():
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    session_maker = async_sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)
+
+    async def override_get_db():
+        async with session_maker() as s:
+            yield s
+
+    app.dependency_overrides[get_db] = override_get_db
+
+    t1 = uuid.UUID("93538c98-0b19-493c-a247-4cdb02a46c68")
+    t2 = uuid.UUID("fa480c2d-2725-43bd-a7ba-6fc60a89a1cb")
+    c1 = uuid.UUID("c1111111-1111-1111-1111-111111111111")
+    c2 = uuid.UUID("c2222222-2222-2222-2222-222222222222")
+    r1a = uuid.uuid4()
+    r1b = uuid.uuid4()
+    r2a = uuid.uuid4()
+
+    async with session_maker() as db:
+        db.add_all([
+            TenantModel(public_id=t1, tenant_id=t1, tenant_ref_id=1, name="Near4You Tenant", code="T1", status="ACTIVE"),
+            TenantModel(public_id=t2, tenant_id=t2, tenant_ref_id=2, name="SMSPay Tenant", code="T2", status="ACTIVE"),
+            CompanyModel(public_id=c1, tenant_id=t1, tenant_code="T1", company_ref_id=1, company_code="NEAR4YOU", company_name="Near4You", legal_name="Sathus Technology Pvt Ltd", status="ACTIVE"),
+            CompanyModel(public_id=c2, tenant_id=t2, company_id=c2, tenant_code="T2", company_ref_id=2, company_code="SMSPAY", company_name="SMSPay", legal_name="Inspel Technologies Pvt Ltd", status="ACTIVE"),
+            RetailerModel(public_id=r1a, tenant_id=t1, company_id=c1, tenant_ref_id=1, company_ref_id=1, retailer_ref_id=101, retailer_code="N4Y-101", store_name="Alpha Utilities", legal_name="Alpha Utilities", owner_name="Arun", status="ACTIVE", is_active=True, is_deleted=False),
+            RetailerModel(public_id=r1b, tenant_id=t1, company_id=c1, tenant_ref_id=1, company_ref_id=1, retailer_ref_id=102, retailer_code="N4Y-102", store_name="Beta Store", legal_name="Beta Store", owner_name="Bala", status="ACTIVE", is_active=True, is_deleted=False),
+            RetailerModel(public_id=r2a, tenant_id=t2, company_id=c2, tenant_ref_id=2, company_ref_id=2, retailer_ref_id=201, retailer_code="SMS-201", store_name="SMSPay Outlet", legal_name="SMSPay Outlet", owner_name="Vikram", status="ACTIVE", is_active=True, is_deleted=False),
+            RetailerContactModel(public_id=uuid.uuid4(), tenant_id=t1, company_id=c1, retailer_id=r1a, primary_contact="Arun", mobile="9888811101", email="r1a@near4you.store", is_deleted=False),
+            RetailerContactModel(public_id=uuid.uuid4(), tenant_id=t1, company_id=c1, retailer_id=r1b, primary_contact="Bala", mobile="9888811102", email="r1b@near4you.store", is_deleted=False),
+            RetailerContactModel(public_id=uuid.uuid4(), tenant_id=t2, company_id=c2, retailer_id=r2a, primary_contact="Vikram", mobile="9888822201", email="r2a@smspay.store", is_deleted=False),
+            RetailerWalletModel(public_id=uuid.uuid4(), tenant_id=t1, company_id=c1, retailer_id=r1a, wallet_balance=25000.0),
+            RetailerWalletModel(public_id=uuid.uuid4(), tenant_id=t1, company_id=c1, retailer_id=r1b, wallet_balance=10000.0),
+            RetailerWalletModel(public_id=uuid.uuid4(), tenant_id=t2, company_id=c2, retailer_id=r2a, wallet_balance=15000.0),
+            BbpsVendorModel(company_ref_id=1, vendor_code="EARTHLYPATH", vendor_name="EarthlyPath Utility", base_url="https://api.Earthlypath.com/api", authorised_key="TEST-AUTH-KEY-1", token_key="TEST-TOKEN-1", priority=1, is_active=True),
+            BbpsVendorModel(company_ref_id=2, vendor_code="EARTHLYPATH", vendor_name="EarthlyPath Utility", base_url="https://api.Earthlypath.com/api", authorised_key="TEST-AUTH-KEY-2", token_key="TEST-TOKEN-2", priority=1, is_active=True),
+        ])
+        await db.commit()
+
+    yield {
+        "session_maker": session_maker,
+        "tok_r1a": create_access_token(subject=str(r1a), tenant_id=str(t1), company_id=str(c1), roles=["RETAILER"], company_ref_id=1, tenant_ref_id=1, user_type="RETAILER", user_type_ref_id=2, user_ref_id=101, retailer_ref_id=101, retailer_code="N4Y-101", email="r1a@near4you.store"),
+        "tok_r1b": create_access_token(subject=str(r1b), tenant_id=str(t1), company_id=str(c1), roles=["RETAILER"], company_ref_id=1, tenant_ref_id=1, user_type="RETAILER", user_type_ref_id=2, user_ref_id=102, retailer_ref_id=102, retailer_code="N4Y-102", email="r1b@near4you.store"),
+        "tok_r2a": create_access_token(subject=str(r2a), tenant_id=str(t2), company_id=str(c2), roles=["RETAILER"], company_ref_id=2, tenant_ref_id=2, user_type="RETAILER", user_type_ref_id=2, user_ref_id=201, retailer_ref_id=201, retailer_code="SMS-201", email="r2a@smspay.store"),
+        "tok_audit": create_access_token(subject=str(uuid.uuid4()), tenant_id=str(t1), company_id=str(c1), roles=["AUDIT_USER"], company_ref_id=1, tenant_ref_id=1, user_type="AUDIT_USER", user_type_ref_id=5, audit_portal_only=True, email="aud@near4you.store"),
+        "r1a": r1a,
+        "r1b": r1b,
+        "r2a": r2a,
+    }
+
+    app.dependency_overrides.clear()
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_unified_utility_services_all_categories_lifecycle_reports_and_isolation(utility_db):
+    session_maker = utility_db["session_maker"]
+    provider_calls: List[tuple] = []
+
+    async def fake_wallet_update(db: AsyncSession, dto):
+        ret = (
+            await db.execute(select(RetailerWalletModel).where(RetailerWalletModel.retailer_id == uuid.UUID(str(dto.user_id))))
+        ).scalars().first()
+        bal_before = float(ret.wallet_balance)
+        amt = float(dto.amount)
+        if dto.entry_type == "DEBIT":
+            if bal_before < amt:
+                return WalletAdjustmentResult(
+                    success=False,
+                    txn_id=dto.txn_id or "FAIL",
+                    entry_type="DEBIT",
+                    amount=amt,
+                    payout_amount=float(dto.payout_amount or amt),
+                    charge_amount=float(dto.charge_amount or 0),
+                    gst_amount=float(dto.gst_amount or 0),
+                    balance_before=bal_before,
+                    balance_after=bal_before,
+                    status="FAILED",
+                    error_message="Insufficient wallet balance",
+                    service_name=dto.service_name or "BBPS",
+                    wallet_type="MAIN",
+                    user_ref_id=dto.user_ref_id,
+                    user_type_ref_id=dto.user_type_ref_id,
+                    user_code=dto.retailer_code,
+                    user_name=dto.actor_name,
+                    narration=dto.narration,
+                    timestamp="2026-12-15T00:00:00Z",
+                )
+            ret.wallet_balance = bal_before - amt
+        else:
+            ret.wallet_balance = bal_before + amt
+        return WalletAdjustmentResult(
+            success=True,
+            txn_id=f"WTXN-{uuid.uuid4().hex[:8].upper()}",
+            entry_type=dto.entry_type,
+            amount=amt,
+            payout_amount=float(dto.payout_amount or amt),
+            charge_amount=float(dto.charge_amount or 0),
+            gst_amount=float(dto.gst_amount or 0),
+            balance_before=bal_before,
+            balance_after=float(ret.wallet_balance),
+            status="SUCCESS",
+            service_name=dto.service_name or "BBPS",
+            wallet_type="MAIN",
+            user_ref_id=dto.user_ref_id,
+            user_type_ref_id=dto.user_type_ref_id,
+            user_code=dto.retailer_code,
+            user_name=dto.actor_name,
+            narration=dto.narration,
+            timestamp="2026-12-15T00:00:00Z",
+        )
+
+    async def fake_earthlypath_post(creds, endpoint: str, payload: Dict[str, Any]):
+        provider_calls.append((endpoint, dict(payload)))
+        cno = str(payload.get("consumerNo") or "")
+
+        if endpoint in ("/BbpsBillFetch", "/FastagBillFetch", "/InsuranceBillFetch", "/GasBillFetch", "/DoPostpaidBillFetch"):
+            if cno == "NOTFOUND999":
+                return {"statusCode": "ERR", "status": "Failed", "statusMsg": "Bill not found for consumer.", "dataContent": None}
+            if cno == "TIMEOUT999":
+                raise httpx.ReadTimeout("Simulated gateway timeout")
+            return {
+                "statusCode": "1",
+                "status": "TXN",
+                "statusMsg": "Bill Fetched Successfully..!",
+                "dataContent": {
+                    "billValidationId": f"VAL-{endpoint.strip('/')}-{cno}",
+                    "consumerNo": cno,
+                    "consumerName": f"Verified {endpoint.strip('/')}",
+                    "billDate": "01-Dec-2026",
+                    "dueDate": "20-Dec-2026",
+                    "billAmount": "500.00",
+                    "billNumber": f"BN-{cno[-4:]}",
+                },
+            }
+
+        if endpoint == "/PlanFetchApi":
+            return {
+                "statusCode": "TXN",
+                "status": True,
+                "dataContent": {"records": {"South Super Value": [{"Rs": "350", "Validity": "30 days", "Desc": "HD Pack"}]}},
+            }
+
+        if endpoint == "/BbpsCheckStatus":
+            oid = str(payload.get("OrderId") or "")
+            if provider_calls[-1][1].get("OrderId") == oid:
+                # Pending flow checked here turns to Failed (triggering reversal) unless tagged _OK
+                return {
+                    "statusCode": "TXN",
+                    "status": "Success",
+                    "statusMsg": "Provider reversed pending transaction",
+                    "dataContent": {"agentId": oid, "TransactionId": f"EPT-{oid[-6:]}", "OperatorId": f"OP-{oid[-6:]}", "status": "Failed", "Amount": 500},
+                }
+
+        # Pay endpoints
+        if cno == "PENDING999":
+            return {"statusCode": "TUP", "status": "Transaction Pending", "statusMsg": "Transaction Pending", "dataContent": None}
+        if cno == "FAIL999":
+            return {"statusCode": "ERR", "status": "Failed", "statusMsg": "Biller declined transaction", "dataContent": {"OrderId": payload.get("orderId"), "Status": "Failed"}}
+        return {
+            "statusCode": "TXN",
+            "status": "Success",
+            "statusMsg": "Bill Paid Successfully..!",
+            "dataContent": {"OrderId": payload.get("orderId"), "Status": "Success", "OperatorId": f"OP-{str(payload.get('orderId'))[-6:]}"},
+        }
+
+    with (
+        patch("app.application.wallet_balance_service.WalletBalanceAdjustmentService.execute_wallet_balance_update", side_effect=fake_wallet_update),
+        patch("app.application.earthlypath_recharge_client.EarthlyPathRechargeClient.post", side_effect=fake_earthlypath_post),
+    ):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            h1a = {"Authorization": f"Bearer {utility_db['tok_r1a']}"}
+            h1b = {"Authorization": f"Bearer {utility_db['tok_r1b']}"}
+            h2a = {"Authorization": f"Bearer {utility_db['tok_r2a']}"}
+            haud = {"Authorization": f"Bearer {utility_db['tok_audit']}"}
+
+            # 0. AUDIT_USER blocked
+            assert (await client.get("/api/v1/bbps/utility/catalog", headers=haud)).status_code == 403
+
+            # 1. Catalog & API Coverage Matrix
+            cat_res = await client.get("/api/v1/bbps/utility/catalog", headers=h1a)
+            assert cat_res.status_code == 200
+            cat_data = cat_res.json()
+            enabled_codes = {c["category_code"] for c in cat_data["categories"]}
+            assert enabled_codes == {"ELECTRICITY", "FASTAG", "INSURANCE", "GAS", "LPG", "POSTPAID", "DTH"}
+            missing_codes = {u["category_code"] for u in cat_data["unsupported_categories"]}
+            assert {"EDUCATION", "WATER", "BROADBAND", "LANDLINE", "CABLE_TV", "MUNICIPAL_TAX", "LOAN_REPAYMENT", "HOUSING_SOCIETY", "GENERAL_HEALTH_INSURANCE"}.issubset(missing_codes)
+
+            # 2. Input validation + stripping irrelevant fields
+            bad_ins = await client.post(
+                "/api/v1/bbps/utility/fetch-bill",
+                headers=h1a,
+                json={"category_code": "INSURANCE", "biller_id": "119", "inputs": {"consumerNo": "POL12345"}},
+            )
+            assert bad_ins.status_code == 400  # Missing DOB & Mobile
+
+            # Timeout and Bill-Not-Found handling
+            tmo_res = await client.post(
+                "/api/v1/bbps/utility/fetch-bill",
+                headers=h1a,
+                json={"category_code": "ELECTRICITY", "biller_id": "38", "inputs": {"consumerNo": "TIMEOUT999", "consumerMobileNo": "9888811101"}},
+            )
+            assert tmo_res.status_code == 422
+
+            # Wallet must NOT be debited when fetching bill
+            nf_res = await client.post(
+                "/api/v1/bbps/utility/fetch-bill",
+                headers=h1a,
+                json={"category_code": "ELECTRICITY", "biller_id": "38", "inputs": {"consumerNo": "NOTFOUND999", "consumerMobileNo": "9888811101"}},
+            )
+            assert nf_res.status_code == 422
+
+            # 3. End-to-End across ALL 7 supported categories
+            cases = [
+                ("ELECTRICITY", "38", {"consumerNo": "EB1002003", "consumerMobileNo": "9888811101", "irrelevantField": "MUST_NOT_SEND"}, "/BbpsBillFetch", "/BbpsBillPayment"),
+                ("FASTAG", "198", {"consumerNo": "tn01ab1234", "consumerMobileNo": "9888811101"}, "/FastagBillFetch", "/FastagBillPayment"),
+                ("INSURANCE", "119", {"consumerNo": "LIC889900", "dob": "1992-05-14", "consumerMobileNo": "9888811101", "email": "arun@example.com"}, "/InsuranceBillFetch", "/InsuranceBillPayment"),
+                ("GAS", "108", {"consumerNo": "IGL778899", "consumerMobileNo": "9888811101"}, "/GasBillFetch", "/GasBillPay"),
+                ("LPG", "116", {"consumerNo": "HPG123456", "consumerMobileNo": "9888811101"}, "/GasBillFetch", "/GasBillPay"),
+                ("POSTPAID", "157", {"consumerNo": "9876543210"}, "/DoPostpaidBillFetch", "/DoPostpaidBillPayment"),
+                ("DTH", "187", {"consumerNo": "1029384756", "directAmount": "350"}, None, "/DoRecharge"),
+            ]
+
+            order_ids: List[str] = []
+            for cat, op, inp, expected_fetch_ep, expected_pay_ep in cases:
+                if cat == "DTH":
+                    plan_r = await client.post("/api/v1/bbps/utility/dth/plans", headers=h1a, json={"biller_id": op, "circle_id": "20"})
+                    assert plan_r.status_code == 200
+                    assert len(plan_r.json()["plans"]) == 1
+
+                f_res = await client.post(
+                    "/api/v1/bbps/utility/fetch-bill",
+                    headers=h1a,
+                    json={"category_code": cat, "biller_id": op, "inputs": inp},
+                )
+                assert f_res.status_code == 200, f"{cat} fetch failed: {f_res.text}"
+                bill = f_res.json()["bill"]
+                assert bill["bbps_status"] == "FETCHED"
+                assert bill["wallet_debit_status"] == "NOT_STARTED"
+                oid = bill["order_id"]
+                order_ids.append(oid)
+
+                if expected_fetch_ep:
+                    ep_called, sent_body = provider_calls[-1]
+                    assert ep_called == expected_fetch_ep
+                    assert "irrelevantField" not in sent_body
+
+                # Isolation check BEFORE pay: r1b & r2a CANNOT pay r1a's order
+                assert (await client.post("/api/v1/bbps/utility/pay", headers=h1b, json={"order_id": oid, "idempotency_key": f"bad-{oid}"})).status_code == 404
+                assert (await client.post("/api/v1/bbps/utility/pay", headers=h2a, json={"order_id": oid, "idempotency_key": f"bad2-{oid}"})).status_code == 404
+
+                idemp = f"IDEMP-{cat}-{oid}"
+                p_res = await client.post(
+                    "/api/v1/bbps/utility/pay",
+                    headers=h1a,
+                    json={"order_id": oid, "idempotency_key": idemp},
+                )
+                assert p_res.status_code == 200, f"{cat} pay failed: {p_res.text}"
+                txn = p_res.json()["transaction"]
+                assert txn["bbps_status"] == "SUCCESS"
+                assert txn["wallet_debit_status"] == "SUCCESS"
+                ep_pay, _ = provider_calls[-1]
+                assert ep_pay == expected_pay_ep
+
+                # Duplicate idempotency key replay must NOT debit again
+                dup_res = await client.post(
+                    "/api/v1/bbps/utility/pay",
+                    headers=h1a,
+                    json={"order_id": oid, "idempotency_key": idemp},
+                )
+                assert dup_res.status_code == 200
+                assert dup_res.json()["transaction"]["is_idempotent"] is True
+
+            # Wallet balance check after 6x500 + 1x350 = 3350 debited -> 25000 - 3350 = 21650
+            async with session_maker() as db:
+                w1 = (await db.execute(select(RetailerWalletModel).where(RetailerWalletModel.retailer_id == utility_db["r1a"]))).scalars().first()
+                assert float(w1.wallet_balance) == pytest.approx(21650.0)
+
+            # 4. Pending (TUP) -> Check Status -> Failed -> Exact Reversal
+            pf = await client.post(
+                "/api/v1/bbps/utility/fetch-bill",
+                headers=h1a,
+                json={"category_code": "ELECTRICITY", "biller_id": "38", "inputs": {"consumerNo": "PENDING999", "consumerMobileNo": "9888811101"}},
+            )
+            p_oid = pf.json()["bill"]["order_id"]
+            pp = await client.post("/api/v1/bbps/utility/pay", headers=h1a, json={"order_id": p_oid, "idempotency_key": f"p-{p_oid}"})
+            assert pp.status_code == 200
+            assert pp.json()["transaction"]["bbps_status"] == "PENDING"
+            assert pp.json()["transaction"]["reversal_status"] == "NONE"
+
+            st_sync = await client.post(f"/api/v1/bbps/utility/status/{p_oid}", headers=h1a)
+            assert st_sync.status_code == 200
+            st_txn = st_sync.json()["transaction"]
+            assert st_txn["bbps_status"] == "FAILED"
+            assert st_txn["reversal_status"] == "REVERSED"
+
+            # Direct failure (ERR) -> immediate reversal
+            ff = await client.post(
+                "/api/v1/bbps/utility/fetch-bill",
+                headers=h1a,
+                json={"category_code": "GAS", "biller_id": "108", "inputs": {"consumerNo": "FAIL999", "consumerMobileNo": "9888811101"}},
+            )
+            f_oid = ff.json()["bill"]["order_id"]
+            fp = await client.post("/api/v1/bbps/utility/pay", headers=h1a, json={"order_id": f_oid, "idempotency_key": f"f-{f_oid}"})
+            assert fp.json()["transaction"]["reversal_status"] == "REVERSED"
+
+            async with session_maker() as db:
+                w1 = (await db.execute(select(RetailerWalletModel).where(RetailerWalletModel.retailer_id == utility_db["r1a"]))).scalars().first()
+                # Both failed/reversed txns credited back -> still 21650.0!
+                assert float(w1.wallet_balance) == pytest.approx(21650.0)
+                revs = (await db.execute(select(BbpsReversalHistoryModel))).scalars().all()
+                assert len(revs) == 2
+
+            # 5. Report, Isolation, Detail & Exports (CSV + XLSX)
+            rep1a = await client.get("/api/v1/bbps/utility/transactions", headers=h1a)
+            assert rep1a.status_code == 200
+            rep_d = rep1a.json()
+            assert rep_d["summary"]["successful"] == 7
+            assert rep_d["summary"]["reversed"] == 2
+            assert rep_d["summary"]["total_bill_amount"] == pytest.approx(3350.0)
+
+            # Retailer 1B and Company 2 Retailer 2A see ZERO of Retailer 1A's rows (even if passing query overrides)
+            assert (await client.get("/api/v1/bbps/utility/transactions?company_ref_id=1&user_ref_id=101", headers=h1b)).json()["count"] == 0
+            assert (await client.get("/api/v1/bbps/utility/transactions?company_ref_id=1&user_ref_id=101", headers=h2a)).json()["count"] == 0
+            assert (await client.get(f"/api/v1/bbps/utility/transactions/{order_ids[0]}", headers=h1b)).status_code == 404
+            assert (await client.get(f"/api/v1/bbps/utility/transactions/{order_ids[0]}", headers=h2a)).status_code == 404
+            assert (await client.post(f"/api/v1/bbps/utility/status/{order_ids[0]}", headers=h2a)).status_code in (403, 404)
+
+            # Untrusted identity fields inside fetch inputs must be ignored & stripped
+            sec_f = await client.post(
+                "/api/v1/bbps/utility/fetch-bill",
+                headers=h1a,
+                json={
+                    "category_code": "ELECTRICITY",
+                    "biller_id": "38",
+                    "inputs": {
+                        "consumerNo": "ELEC10099",
+                        "consumerMobileNo": "9888811101",
+                        "company_ref_id": 2,
+                        "user_ref_id": 201,
+                    },
+                },
+            )
+            assert sec_f.status_code == 200
+            sec_oid = sec_f.json()["bill"]["order_id"]
+            # Must still belong strictly to Company 1 / Retailer 101, invisible to Company 2
+            assert (await client.get(f"/api/v1/bbps/utility/transactions/{sec_oid}", headers=h2a)).status_code == 404
+            assert (await client.post("/api/v1/bbps/utility/pay", headers=h2a, json={"order_id": sec_oid, "idempotency_key": f"sec-{sec_oid}"})).status_code in (403, 404)
+
+            # Detail & Exports
+            det = await client.get(f"/api/v1/bbps/utility/transactions/{order_ids[0]}", headers=h1a)
+            assert det.status_code == 200
+            assert len(det.json()["transaction"]["fetch_history"]) == 1
+            assert len(det.json()["transaction"]["payment_history"]) == 1
+
+            csv_res = await client.get("/api/v1/bbps/utility/reports/export?fmt=csv", headers=h1a)
+            assert csv_res.status_code == 200
+            assert "Transaction ID" in csv_res.text
+
+            xlsx_res = await client.get("/api/v1/bbps/utility/reports/export?fmt=xlsx", headers=h1a)
+            assert xlsx_res.status_code == 200
+            assert xlsx_res.content[:2] == b"PK"
