@@ -124,8 +124,20 @@ async def enforce_audit_user_isolation(request: Request, call_next):
         "/api/audit-portal",
         "/api/v1/auth/enterprise/logout",
         "/api/v1/auth/logout",
+        "/api/v1/auth/verify-pin",
+        "/api/v1/auth/pin/verify",
+        "/api/v1/verify-pin",
+        "/api/v1/auth/security/",
+        "/api/v1/session/",
+        "/api/v1/users/me/security-settings",
+        "/api/v1/compliance/audit-logs",
+        "/api/v1/notifications/",
         "/api/v1/company-branding",
+        "/api/v1/companies/",
         "/company-branding",
+        "/companies/",
+        "/session/",
+        "/auth/verify-pin",
         "/api/v1/security/public-key",
         "/api/v1/public-key",
         "/security/public-key",
@@ -142,9 +154,11 @@ async def enforce_audit_user_isolation(request: Request, call_next):
                 request.cookies.get("p2p_admin_token")
                 or request.cookies.get("p2p_super_admin_token")
                 or request.cookies.get("p2p_retailer_token")
-                or request.cookies.get("p2p_audit_token")
+                or request.cookies.get("p2p_dist_token")
+                or request.cookies.get("p2p_sd_token")
                 or request.cookies.get("p2p_access_token")
                 or request.cookies.get("pay2pay_access_token")
+                or request.cookies.get("p2p_audit_token")
             )
         if token:
             try:

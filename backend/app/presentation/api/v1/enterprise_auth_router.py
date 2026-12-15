@@ -21,6 +21,44 @@ from app.infrastructure.db.auth_models import (
     LocationHistoryModel,
 )
 from app.infrastructure.db.models import RetailerModel, RetailerContactModel, AdminUserModel, RetailerWalletModel, CompanyModel, DistributorModel, SuperDistributorModel
+from app.infrastructure.db.session_security_models import UserSecuritySettingsModel
+
+
+async def _clear_workstation_screen_lock(
+    db: AsyncSession,
+    *,
+    user_uuid: Optional[uuid.UUID],
+    retailer: Optional[RetailerModel] = None,
+) -> None:
+    """Clear idle workstation screen-lock flags after a fresh primary authentication."""
+    try:
+        if retailer is not None:
+            if str(getattr(retailer, "status", "") or "").upper() == "LOCKED":
+                retailer.status = "ACTIVE"
+            if getattr(retailer, "mpin_locked", False):
+                retailer.mpin_locked = False
+            if getattr(retailer, "mpin_failed_attempts", 0):
+                retailer.mpin_failed_attempts = 0
+            if getattr(retailer, "mpin_locked_at", None) is not None:
+                retailer.mpin_locked_at = None
+        if user_uuid is not None:
+            sec_rows = (
+                await db.execute(
+                    select(UserSecuritySettingsModel).where(
+                        UserSecuritySettingsModel.user_id == user_uuid
+                    )
+                )
+            ).scalars().all()
+            for sec in sec_rows:
+                sec.locked_until = None
+                sec.failed_attempt_count = 0
+        await db.commit()
+    except Exception as exc:
+        logger.debug(f"[Workstation lock reset notice] {exc}")
+        try:
+            await db.rollback()
+        except Exception:
+            pass
 from app.infrastructure.db.registration_models import RegistrationDraftModel, RegistrationAadhaarModel
 from app.infrastructure.db.verification_models import RetailerVerificationModel
 from app.core.security import verify_password, hash_password, create_access_token, decode_access_token
@@ -2094,6 +2132,13 @@ async def login_with_password(
             redirect_url = "/retailer/account-under-review"
             onboarding_status = "UNDER_REVIEW"
 
+        if existing_retailer is not None or ret_public_id:
+            await _clear_workstation_screen_lock(
+                db,
+                user_uuid=uuid.UUID(ret_public_id) if ret_public_id else None,
+                retailer=existing_retailer,
+            )
+
         login_event_id_str = None
         try:
             login_event = await EnterpriseAuthService.record_login_event(
@@ -2493,6 +2538,13 @@ async def verify_login_otp(
         rem_session = getattr(payload, "remember_me", True) if getattr(payload, "remember_me", None) is not None else True
         trust_dev = getattr(payload, "trust_device", False) or False
         trust_d = getattr(payload, "trust_days", 30) or 30
+
+        if retailer_record is not None or subject_id:
+            await _clear_workstation_screen_lock(
+                db,
+                user_uuid=uuid.UUID(subject_id) if subject_id else None,
+                retailer=retailer_record,
+            )
 
         login_event_id_str = None
         try:
@@ -3653,6 +3705,13 @@ async def verify_biometric_login(
     trace_id = f"TRACE-{uuid.uuid4().hex[:12].upper()}"
     client_ip = EnterpriseAuthService.resolve_client_ip(request)
     user_agent = request.headers.get("user-agent")
+
+    if retailer_record is not None or subject_id:
+        await _clear_workstation_screen_lock(
+            db,
+            user_uuid=uuid.UUID(subject_id) if subject_id else None,
+            retailer=retailer_record,
+        )
 
     bio_login_event_id_str = None
     try:
