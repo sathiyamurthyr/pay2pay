@@ -116,6 +116,11 @@ async def approve_company(
     Platform Admin Approval for Company Onboarding Request.
     """
     company = await CompanyManagementService.approve_company(db, company_id, req, current_user)
+    try:
+        from app.core.domain_resolver import invalidate_domain_cache
+        await invalidate_domain_cache(company_ref_id=int(getattr(company, "company_ref_id", 0) or 0) or None)
+    except Exception:
+        pass
     return await CompanyManagementService.get_company_details(db, company.public_id)
 
 
@@ -131,4 +136,9 @@ async def change_company_status(
     Change company status (ACTIVE, SUSPENDED, BLOCKED, CLOSED, ARCHIVED).
     """
     company = await CompanyManagementService.change_company_status(db, company_id, req, current_user)
+    try:
+        from app.core.domain_resolver import invalidate_domain_cache
+        await invalidate_domain_cache(company_ref_id=int(getattr(company, "company_ref_id", 0) or 0) or None)
+    except Exception:
+        pass
     return await CompanyManagementService.get_company_details(db, company.public_id)

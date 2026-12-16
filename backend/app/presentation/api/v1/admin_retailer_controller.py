@@ -486,6 +486,37 @@ async def update_retailer_status_controller(
 
             await db.commit()
 
+            # Immediately invalidate cached user auth/identity & revoke active sessions when disabled
+            if r_obj:
+                try:
+                    from app.core.redis_cache import CentralizedCacheManager
+                    from app.infrastructure.db.models import UserSessionModel
+                    revoked_jtis = []
+                    if not is_active_val:
+                        sess_rows = (
+                            await db.execute(
+                                select(UserSessionModel.token_jti).where(
+                                    UserSessionModel.user_id == r_obj.public_id,
+                                    UserSessionModel.is_revoked == False,
+                                )
+                            )
+                        ).scalars().all()
+                        revoked_jtis = [str(j) for j in sess_rows if j]
+                        if revoked_jtis:
+                            await db.execute(
+                                update(UserSessionModel)
+                                .where(UserSessionModel.token_jti.in_(revoked_jtis))
+                                .values(is_revoked=True)
+                            )
+                            await db.commit()
+                    await CentralizedCacheManager.invalidate_user_auth(
+                        int(getattr(r_obj, "company_ref_id", 0) or 0),
+                        str(r_obj.public_id),
+                        jtis=revoked_jtis,
+                    )
+                except Exception:
+                    pass
+
             # Emit centralized registration/account status notification
             if r_obj:
                 async def _emit_ret_status_notif(ret_rec, st, rsn):
@@ -533,6 +564,26 @@ async def toggle_retailer_services_controller(
     req: RetailerServiceToggleRequest,
     db: AsyncSession = Depends(get_db)
 ):
+    try:
+        from app.core.redis_cache import CentralizedCacheManager
+        from app.application.utility_bbps_service import UtilityBbpsService
+        r_obj = (
+            await db.execute(
+                select(RetailerModel).where(
+                    or_(
+                        RetailerModel.retailer_code == retailer_id,
+                        RetailerModel.public_id == (uuid.UUID(retailer_id) if len(retailer_id) == 36 else None),
+                    )
+                )
+            )
+        ).scalars().first() if retailer_id else None
+        if r_obj:
+            cid = int(getattr(r_obj, "company_ref_id", 0) or 0)
+            await CentralizedCacheManager.invalidate_user_auth(cid, str(r_obj.public_id))
+            if cid > 0:
+                await UtilityBbpsService.invalidate_company_catalog_cache(cid)
+    except Exception:
+        pass
     return {
         "success": True,
         "retailer_id": retailer_id,
@@ -598,6 +649,42 @@ async def revoke_retailer_sessions_controller(
     retailer_id: str,
     db: AsyncSession = Depends(get_db)
 ):
+    try:
+        from app.core.redis_cache import CentralizedCacheManager
+        from app.infrastructure.db.models import UserSessionModel
+        r_obj = (
+            await db.execute(
+                select(RetailerModel).where(
+                    or_(
+                        RetailerModel.retailer_code == retailer_id,
+                        RetailerModel.public_id == (uuid.UUID(retailer_id) if len(retailer_id) == 36 else None),
+                    )
+                )
+            )
+        ).scalars().first() if retailer_id else None
+        if r_obj:
+            jtis = (
+                await db.execute(
+                    select(UserSessionModel.token_jti).where(
+                        UserSessionModel.user_id == r_obj.public_id,
+                        UserSessionModel.is_revoked == False,
+                    )
+                )
+            ).scalars().all()
+            if jtis:
+                await db.execute(
+                    update(UserSessionModel)
+                    .where(UserSessionModel.token_jti.in_(list(jtis)))
+                    .values(is_revoked=True)
+                )
+                await db.commit()
+            await CentralizedCacheManager.invalidate_user_auth(
+                int(getattr(r_obj, "company_ref_id", 0) or 0),
+                str(r_obj.public_id),
+                jtis=[str(j) for j in jtis if j],
+            )
+    except Exception:
+        pass
     return {
         "success": True,
         "retailer_id": retailer_id,

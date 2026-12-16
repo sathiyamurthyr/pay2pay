@@ -378,9 +378,12 @@ test.describe('Unified Utility Bill Payments E2E', () => {
     expect(lastMpinPayload).toBe('1212');
     await expect(statusModal.getByTestId('recharge-status-tid')).toHaveText('N4YUTL20261215001');
 
-    // Verify MPIN never leaked to localStorage / sessionStorage
+    // Verify MPIN and BBPS catalog application data never leaked/cached in localStorage / sessionStorage
     const storageDump = await page.evaluate(() => JSON.stringify({ ls: localStorage, ss: sessionStorage }));
     expect(storageDump).not.toContain('1212');
+    expect(storageDump).not.toContain('sathus_bbps_dir');
+    expect(storageDump).not.toContain('Tamil Nadu Electricity Board');
+    expect(storageDump).not.toContain('input_schema');
 
     // Open shared Receipt Modal via Status Modal -> Print / PDF Download / Share
     await statusModal.getByRole('button', { name: 'View Receipt' }).click();

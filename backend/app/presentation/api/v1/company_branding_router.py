@@ -722,4 +722,11 @@ async def update_company_domains(
         })
 
     await db.commit()
+    try:
+        from app.core.domain_resolver import invalidate_domain_cache
+        await invalidate_domain_cache(company_ref_id=company_ref_id)
+        for d in clean_domains:
+            await invalidate_domain_cache(domain_host=d, company_ref_id=company_ref_id)
+    except Exception:
+        pass
     return {"success": True, "message": "Domains updated successfully.", "domains": clean_domains}

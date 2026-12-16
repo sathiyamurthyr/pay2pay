@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useCompanyBranding } from "@/hooks/useCompanyBranding";
-import { getDomainScope, useRetailerStore } from "@/stores/use-retailer-store";
+import { useRetailerStore } from "@/stores/use-retailer-store";
 import { UtilityReportView } from "@/components/retailer/UtilityReportView";
 import { ConfirmRechargeModal } from "@/components/recharge/ConfirmRechargeModal";
 import { RechargeStatusModal } from "@/components/recharge/RechargeStatusModal";
@@ -92,92 +92,7 @@ function CategoryIcon({ iconKey, className = "w-4 h-4" }: { iconKey?: string; cl
   }
 }
 
-const BBPS_DIR_CACHE_TTL_MS = 20 * 60 * 1000; // 20 minutes directory cache (never stores wallet/txns)
 const INITIAL_VISIBLE_BILLERS = 60;
-
-function getScopedBbpsCacheKey(): string | null {
-  if (typeof window === "undefined") return null;
-  const domainScope = getDomainScope();
-  try {
-    const uStr =
-      localStorage.getItem("p2p_retailer_user") ||
-      localStorage.getItem("user_info") ||
-      localStorage.getItem("user");
-    const u = uStr ? JSON.parse(uStr) : null;
-    const userKey =
-      (u?.public_id || u?.id || u?.retailer_ref_id || u?.retailer_code || localStorage.getItem("p2p_active_retailer_code") || "anon")
-        .toString()
-        .trim();
-    return `sathus_bbps_dir_v2:${domainScope}:${userKey}`;
-  } catch {
-    return `sathus_bbps_dir_v2:${domainScope}:anon`;
-  }
-}
-
-function readScopedBbpsDirectoryCache(): {
-  categories: UtilityCategory[];
-  billers: UtilityBiller[];
-  credentialsConfigured: boolean;
-  mpinConfig: UtilityMpinConfig | null;
-  stale: boolean;
-} | null {
-  const key = getScopedBbpsCacheKey();
-  if (!key || typeof sessionStorage === "undefined") return null;
-  try {
-    const raw = sessionStorage.getItem(key);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (!parsed || !Array.isArray(parsed.categories) || !Array.isArray(parsed.billers)) return null;
-    const ageMs = Date.now() - Number(parsed.savedAt || 0);
-    // Discard completely if > 4 hours old
-    if (ageMs > 4 * 60 * 60 * 1000) {
-      sessionStorage.removeItem(key);
-      return null;
-    }
-    return {
-      categories: parsed.categories,
-      billers: parsed.billers,
-      credentialsConfigured: parsed.credentialsConfigured !== false,
-      mpinConfig: parsed.mpinConfig || null,
-      stale: ageMs > BBPS_DIR_CACHE_TTL_MS,
-    };
-  } catch {
-    return null;
-  }
-}
-
-function writeScopedBbpsDirectoryCache(data: {
-  categories: UtilityCategory[];
-  billers: UtilityBiller[];
-  credentialsConfigured: boolean;
-  mpinConfig: UtilityMpinConfig | null;
-}): void {
-  const key = getScopedBbpsCacheKey();
-  if (!key || typeof sessionStorage === "undefined") return;
-  try {
-    // Strip heavy fields[] before storing in sessionStorage to keep storage tiny & fast
-    const slimBillers = (data.billers || []).map((b) => ({
-      ...b,
-      input_schema: {
-        ...b.input_schema,
-        fields: [],
-        fields_deferred: true,
-      },
-    }));
-    sessionStorage.setItem(
-      key,
-      JSON.stringify({
-        savedAt: Date.now(),
-        categories: data.categories,
-        billers: slimBillers,
-        credentialsConfigured: data.credentialsConfigured,
-        mpinConfig: data.mpinConfig,
-      })
-    );
-  } catch {
-    // Ignore storage quota issues safely
-  }
-}
 
 export default function UtilityBillPaymentsPage() {
   const branding = useCompanyBranding();
@@ -204,7 +119,6 @@ export default function UtilityBillPaymentsPage() {
   const [visibleBillerLimit, setVisibleBillerLimit] = useState<number>(INITIAL_VISIBLE_BILLERS);
   const [selectedBillerId, setSelectedBillerId] = useState<string>("");
 
-  const billerSchemaCacheRef = useRef<Map<string, UtilityBiller>>(new Map());
   const billerAbortRef = useRef<AbortController | null>(null);
 
   // Step 3 & 4: Dynamic Input Form
@@ -252,30 +166,13 @@ export default function UtilityBillPaymentsPage() {
 
   const loadCatalog = useCallback(async (opts?: { forceRefresh?: boolean }) => {
     const force = Boolean(opts?.forceRefresh);
-    const cached = !force ? readScopedBbpsDirectoryCache() : null;
-    if (cached) {
-      setCategories(cached.categories);
-      setBillers(cached.billers);
-      setCredentialsConfigured(cached.credentialsConfigured);
-      if (cached.mpinConfig) setMpinConfig(cached.mpinConfig);
-      const firstCachedCat = cached.categories.find((c) => c.is_enabled);
-      if (firstCachedCat) {
-        setSelectedCategory((prev) => prev || firstCachedCat.category_code);
-      }
-      setLoadingCategories(false);
-      setLoadingBillers(false);
-      setRefreshingDirectory(true);
-      if (cached.stale) {
-        setStaleDirectoryNotice("Refreshing cached biller directory...");
-      }
-    } else {
-      setLoadingCategories(true);
-      setLoadingBillers(true);
-      setStaleDirectoryNotice(null);
-    }
+    setLoadingCategories(true);
+    setLoadingBillers(true);
+    setRefreshingDirectory(force);
+    setStaleDirectoryNotice(null);
 
     try {
-      // Independent parallel calls: lightweight categories (~1.5KB) + slim biller directory (~18KB, no bulky schemas/wallet block)
+      // 100% Server-Side Caching (L1 -> Redis -> PostgreSQL): parallel lightweight category & slim directory API calls
       const catsPromise = utilityBbpsApi.getCatalog({
         include_billers: false,
         include_schemas: false,
@@ -305,11 +202,7 @@ export default function UtilityBillPaymentsPage() {
       const dir = await dirPromise;
       const resolvedCats = (dir.categories && dir.categories.length > 0) ? dir.categories : (catMeta.categories || []);
       setCategories(resolvedCats);
-      setBillers((prev) => {
-        // Preserve already-fetched detailed biller schemas in memory if present
-        const hydrated = billerSchemaCacheRef.current;
-        return (dir.billers || []).map((b) => hydrated.get(`${b.category_code}:${b.biller_id}`) || b);
-      });
+      setBillers(dir.billers || []);
       setCredentialsConfigured(dir.credentials_configured);
       if (dir.mpin_config) setMpinConfig(dir.mpin_config);
       if (dir.wallet_balance !== null && dir.wallet_balance !== undefined) {
@@ -321,22 +214,12 @@ export default function UtilityBillPaymentsPage() {
       }
 
       if (dir.stale) {
-        setStaleDirectoryNotice("Showing cached provider directory while upstream directory refresh recovers.");
+        setStaleDirectoryNotice("Showing server stale-fallback directory while upstream directory refresh recovers.");
       } else {
         setStaleDirectoryNotice(null);
-        writeScopedBbpsDirectoryCache({
-          categories: resolvedCats,
-          billers: dir.billers || [],
-          credentialsConfigured: dir.credentials_configured,
-          mpinConfig: dir.mpin_config || mpinConfig,
-        });
       }
     } catch (err) {
-      if (cached) {
-        setStaleDirectoryNotice("Showing cached biller directory; live refresh failed.");
-      } else {
-        setErrorBanner(extractUtilityError(err, "Unable to load utility services catalog."));
-      }
+      setErrorBanner(extractUtilityError(err, "Unable to load utility services catalog."));
     } finally {
       setLoadingCategories(false);
       setLoadingBillers(false);
@@ -346,8 +229,8 @@ export default function UtilityBillPaymentsPage() {
 
   useEffect(() => {
     void loadCatalog();
-    // Wallet balance loads independently (coalesced with RetailerLayout syncBalance)
-    syncBalance?.();
+    // Wallet balance always loads live & independently (never cached)
+    syncBalance?.(true);
   }, [loadCatalog, syncBalance]);
 
   const activeCategoryObj = useMemo(
@@ -417,22 +300,17 @@ export default function UtilityBillPaymentsPage() {
       return;
     }
 
-    const cacheKey = `${selectedCategory}:${bId}`;
-    const cachedDetailed = billerSchemaCacheRef.current.get(cacheKey);
-    const current = cachedDetailed || billers.find((b) => b.category_code === selectedCategory && b.biller_id === bId);
+    const current = billers.find((b) => b.category_code === selectedCategory && b.biller_id === bId);
     const hasFieldsLoaded =
       Boolean(current?.input_schema?.fields?.length) && !current?.input_schema?.fields_deferred;
 
     if (current && hasFieldsLoaded) {
-      if (cachedDetailed) {
-        setBillers((prev) => prev.map((b) => (b.category_code === selectedCategory && b.biller_id === bId ? cachedDetailed : b)));
-      }
       applyBillerDefaults(current);
       setLoadingBillerDetail(false);
       return;
     }
 
-    // Load detailed biller parameters on demand ONLY after selection (with obsolete-request cancellation)
+    // Load detailed biller parameters from server L1/Redis API on selection (with obsolete-request cancellation)
     const ctrl = new AbortController();
     billerAbortRef.current = ctrl;
     setLoadingBillerDetail(true);
@@ -453,7 +331,6 @@ export default function UtilityBillPaymentsPage() {
         if (res.mpin_config) setMpinConfig(res.mpin_config);
         const detailed = (res.billers || []).find((b) => b.biller_id === bId);
         if (detailed) {
-          billerSchemaCacheRef.current.set(cacheKey, detailed);
           setBillers((prev) =>
             prev.map((b) => (b.category_code === selectedCategory && b.biller_id === bId ? detailed : b))
           );

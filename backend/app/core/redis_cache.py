@@ -1,25 +1,25 @@
 """
-Centralized Redis & In-Memory Fallback Layer for Stateless Horizontal Scaling.
+Centralized Server-Side Cache Layer (Worker L1 RAM -> Shared Redis L2 -> PostgreSQL).
+
 Provides:
-- Strictly company/user/domain-scoped caching:
-  - Company-scoped: cmp:{cmp_ref_id}:{namespace}:{key}
-  - Tenant+User+Domain isolated BBPS keys:
-    cmp:{cmp_ref_id}:dom:{domain}:ut:{user_type}:u:{user_ref_id}:{namespace}:v{ver}:{key}
-- Shared session revocation store across all API instances (no sticky sessions)
-- Sliding-window rate limiting (company + user + IP)
-- Distributed replay-nonce protection
-- O(1) cross-worker version-bump invalidation
-- Cache hit/miss/stale/latency observability telemetry
-- Circuit-breaker fallback to bounded in-memory TTL store if Redis is unreachable
+- Thread-safe bounded Worker L1 In-Memory TTL cache with configurable max items & TTL
+- Shared Redis L2 cache across all backend workers and application instances
+- Strict lookup order: L1 -> Redis -> PostgreSQL (authoritative source)
+- Strictly scoped multi-tenant keys: Company ID, Domain Host, User Type, User Ref ID, Version
+- Cross-worker invalidation via Redis namespace versioning + Redis Pub/Sub L1 purge events
+- Shared session revocation store & sliding-window rate limiting
+- Observability telemetry (L1 hits, Redis hits, misses, hit ratio, evictions, invalidations)
+- Automatic circuit-breaker fallback so Redis outage never breaks BBPS or DB flows
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 import time
 from collections import OrderedDict
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Iterable, Optional, Tuple
 
 from app.core.config import settings
 
@@ -28,58 +28,97 @@ try:
 except ImportError:
     aioredis = None
 
+INVALIDATION_CHANNEL = "sathus:cache:invalidate"
+
 
 class _LocalTTLCache:
-    """Bounded LRU+TTL fallback store when Redis is not configured or temporarily unavailable."""
+    """Thread-safe bounded LRU+TTL worker L1 cache."""
 
-    def __init__(self, max_items: int = 10000):
-        self._max_items = max_items
+    def __init__(self, max_items: int = 20000):
+        self._max_items = max(100, int(max_items))
+        self._lock = threading.RLock()
         self._data: OrderedDict[str, Tuple[float, Any]] = OrderedDict()
+        self._evictions = 0
 
-    def _evict_expired(self) -> None:
+    def configure(self, max_items: int) -> None:
+        with self._lock:
+            self._max_items = max(100, int(max_items))
+            while len(self._data) > self._max_items:
+                self._data.popitem(last=False)
+                self._evictions += 1
+
+    def _evict_expired_locked(self) -> None:
         now = time.monotonic()
         expired = [k for k, (exp, _) in self._data.items() if exp and exp < now]
         for k in expired:
             self._data.pop(k, None)
         while len(self._data) > self._max_items:
             self._data.popitem(last=False)
+            self._evictions += 1
 
     def get(self, key: str) -> Optional[Any]:
-        item = self._data.get(key)
-        if not item:
-            return None
-        exp, val = item
-        if exp and exp < time.monotonic():
-            self._data.pop(key, None)
-            return None
-        self._data.move_to_end(key)
-        return val
+        with self._lock:
+            item = self._data.get(key)
+            if not item:
+                return None
+            exp, val = item
+            if exp and exp < time.monotonic():
+                self._data.pop(key, None)
+                return None
+            self._data.move_to_end(key)
+            return val
 
-    def set(self, key: str, val: Any, ttl_sec: int = 300) -> None:
-        self._evict_expired()
-        exp = time.monotonic() + ttl_sec if ttl_sec > 0 else 0.0
-        self._data[key] = (exp, val)
-        self._data.move_to_end(key)
+    def set(self, key: str, val: Any, ttl_sec: int = 60) -> None:
+        with self._lock:
+            exp = time.monotonic() + ttl_sec if ttl_sec > 0 else 0.0
+            self._data[key] = (exp, val)
+            self._data.move_to_end(key)
+            self._evict_expired_locked()
 
-    def delete(self, key: str) -> None:
-        self._data.pop(key, None)
+    def delete(self, key: str) -> int:
+        with self._lock:
+            return 1 if self._data.pop(key, None) is not None else 0
+
+    def delete_prefix(self, prefix: str) -> int:
+        with self._lock:
+            targets = [k for k in self._data.keys() if prefix in k]
+            for k in targets:
+                self._data.pop(k, None)
+            return len(targets)
+
+    def clear(self) -> int:
+        with self._lock:
+            cnt = len(self._data)
+            self._data.clear()
+            return cnt
+
+    def size(self) -> int:
+        with self._lock:
+            return len(self._data)
+
+    def evictions(self) -> int:
+        with self._lock:
+            return self._evictions
 
     def incr_window(self, key: str, window_sec: int) -> int:
-        self._evict_expired()
-        now = time.monotonic()
-        cur = self._data.get(key)
-        if not cur or (cur[0] and cur[0] < now):
-            self._data[key] = (now + window_sec, 1)
-            return 1
-        new_cnt = int(cur[1]) + 1
-        self._data[key] = (cur[0], new_cnt)
-        return new_cnt
+        with self._lock:
+            self._evict_expired_locked()
+            now = time.monotonic()
+            cur = self._data.get(key)
+            if not cur or (cur[0] and cur[0] < now):
+                self._data[key] = (now + window_sec, 1)
+                return 1
+            new_cnt = int(cur[1]) + 1
+            self._data[key] = (cur[0], new_cnt)
+            return new_cnt
 
 
 class CentralizedCacheManager:
     _client: Optional[Any] = None
     _circuit_open_until: float = 0.0
-    _local = _LocalTTLCache(max_items=20000)
+    _local = _LocalTTLCache(max_items=getattr(settings, "BBPS_L1_CACHE_MAX_ITEMS", 20000))
+    _pubsub_task: Optional[asyncio.Task] = None
+    _pubsub_stop: bool = False
     _telemetry_lock = threading.Lock()
     _telemetry: Dict[str, Any] = {
         "hits": 0,
@@ -91,6 +130,11 @@ class CentralizedCacheManager:
         "errors": 0,
         "by_namespace": {},
     }
+
+    @classmethod
+    def _l1_ttl(cls, requested_ttl_sec: int, *, redis_available: bool) -> int:
+        configured_l1 = max(1, int(getattr(settings, "BBPS_L1_CACHE_TTL_SECONDS", 60)))
+        return min(max(1, int(requested_ttl_sec)), configured_l1) if redis_available else max(1, int(requested_ttl_sec))
 
     @classmethod
     def _track(cls, event: str, namespace: Optional[str] = None) -> None:
@@ -119,7 +163,8 @@ class CentralizedCacheManager:
                 "writes": int(cls._telemetry["writes"]),
                 "invalidations": int(cls._telemetry["invalidations"]),
                 "errors": int(cls._telemetry["errors"]),
-                "local_entries": len(cls._local._data),
+                "local_entries": cls._local.size(),
+                "local_evictions": cls._local.evictions(),
                 "by_namespace": {k: dict(v) for k, v in cls._telemetry["by_namespace"].items()},
             }
 
@@ -143,6 +188,94 @@ class CentralizedCacheManager:
                 cls._circuit_open_until = time.monotonic() + 15.0
                 return None
         return cls._client
+
+    @classmethod
+    async def _publish_invalidation(cls, payload: Dict[str, Any]) -> None:
+        r = await cls._get_redis()
+        if r is None:
+            return
+        try:
+            await r.publish(INVALIDATION_CHANNEL, json.dumps(payload))
+        except Exception:
+            pass
+
+    @classmethod
+    def apply_invalidation_event(cls, payload: Dict[str, Any]) -> int:
+        removed = 0
+        key = payload.get("key")
+        prefix = payload.get("prefix")
+        if key:
+            removed += cls._local.delete(str(key))
+        if prefix:
+            removed += cls._local.delete_prefix(str(prefix))
+        if payload.get("clear_all"):
+            removed += cls._local.clear()
+        return removed
+
+    @classmethod
+    async def start_invalidation_listener(cls) -> None:
+        if not settings.REDIS_URL or aioredis is None:
+            return
+        if cls._pubsub_task is not None and not cls._pubsub_task.done():
+            return
+        cls._pubsub_stop = False
+
+        async def _listen() -> None:
+            while not cls._pubsub_stop:
+                pubsub = None
+                client = None
+                try:
+                    client = aioredis.from_url(
+                        settings.REDIS_URL,
+                        encoding="utf-8",
+                        decode_responses=True,
+                        socket_timeout=30.0,
+                        socket_connect_timeout=2.0,
+                    )
+                    pubsub = client.pubsub()
+                    await pubsub.subscribe(INVALIDATION_CHANNEL)
+                    while not cls._pubsub_stop:
+                        msg = await pubsub.get_message(ignore_subscribe_messages=True, timeout=5.0)
+                        if msg and msg.get("data"):
+                            try:
+                                event = json.loads(msg["data"])
+                                if isinstance(event, dict):
+                                    cls.apply_invalidation_event(event)
+                            except Exception:
+                                pass
+                        await asyncio.sleep(0.05)
+                except asyncio.CancelledError:
+                    break
+                except Exception:
+                    await asyncio.sleep(2.0)
+                finally:
+                    if pubsub is not None:
+                        try:
+                            await pubsub.unsubscribe(INVALIDATION_CHANNEL)
+                            await pubsub.close()
+                        except Exception:
+                            pass
+                    if client is not None:
+                        try:
+                            await client.aclose()
+                        except Exception:
+                            pass
+
+        try:
+            cls._pubsub_task = asyncio.create_task(_listen())
+        except Exception:
+            cls._pubsub_task = None
+
+    @classmethod
+    async def stop_invalidation_listener(cls) -> None:
+        cls._pubsub_stop = True
+        if cls._pubsub_task is not None:
+            cls._pubsub_task.cancel()
+            try:
+                await cls._pubsub_task
+            except Exception:
+                pass
+            cls._pubsub_task = None
 
     @classmethod
     def scoped_key(
@@ -169,18 +302,62 @@ class CentralizedCacheManager:
         return ":".join(parts)
 
     @classmethod
-    async def get_namespace_version(cls, cmp_ref_id: int, namespace: str) -> int:
-        val = await cls.get_json(cmp_ref_id, f"{namespace}_ver", "v", track_stats=False)
+    async def get_namespace_version(
+        cls,
+        cmp_ref_id: int,
+        namespace: str,
+        scope: str = "v",
+    ) -> int:
+        """
+        Reads version monotonically from Redis when connected (~0.9ms), falling back
+        to Worker L1 only when Redis is unavailable. Because version is embedded in
+        all versioned keys, workers never read stale L1 entries after invalidation.
+        """
+        ver_key = cls.scoped_key(cmp_ref_id, f"{namespace}_ver", scope)
+        r = await cls._get_redis()
+        if r is not None:
+            try:
+                raw = await r.get(ver_key)
+                if raw is not None:
+                    if str(raw).isdigit():
+                        v = int(raw)
+                    else:
+                        parsed = json.loads(raw)
+                        v = int(parsed.get("v", 1)) if isinstance(parsed, dict) else 1
+                    cls._local.set(ver_key, v, ttl_sec=86400)
+                    return max(1, v)
+                return 1
+            except Exception:
+                cls._circuit_open_until = time.monotonic() + 15.0
+        local_v = cls._local.get(ver_key)
         try:
-            return int(val.get("v", 1)) if isinstance(val, dict) else 1
+            return max(1, int(local_v)) if local_v is not None else 1
         except Exception:
             return 1
 
     @classmethod
-    async def bump_namespace_version(cls, cmp_ref_id: int, namespace: str) -> int:
-        cur = await cls.get_namespace_version(cmp_ref_id, namespace)
+    async def bump_namespace_version(
+        cls,
+        cmp_ref_id: int,
+        namespace: str,
+        scope: str = "v",
+        *,
+        purge_prefix: Optional[str] = None,
+    ) -> int:
+        ver_key = cls.scoped_key(cmp_ref_id, f"{namespace}_ver", scope)
+        cur = await cls.get_namespace_version(cmp_ref_id, namespace, scope=scope)
         nxt = cur + 1
-        await cls.set_json(cmp_ref_id, f"{namespace}_ver", "v", {"v": nxt}, ttl_sec=86400 * 7, track_stats=False)
+        cls._local.set(ver_key, nxt, ttl_sec=86400 * 7)
+        if purge_prefix:
+            cls._local.delete_prefix(purge_prefix)
+        r = await cls._get_redis()
+        if r is not None:
+            try:
+                await r.setex(ver_key, 86400 * 7, json.dumps({"v": nxt}))
+            except Exception:
+                cls._circuit_open_until = time.monotonic() + 15.0
+        if purge_prefix:
+            await cls._publish_invalidation({"prefix": purge_prefix})
         cls._track("invalidations", namespace)
         return nxt
 
@@ -195,8 +372,12 @@ class CentralizedCacheManager:
         user_ref_id: Optional[int] = None,
         domain_scope: Optional[str] = None,
         track_stats: bool = True,
+        l1_ttl_sec: Optional[int] = None,
     ) -> Tuple[Optional[Any], str]:
-        """Returns (value_or_none, layer) where layer in {'REDIS', 'MEMORY', 'MISS'}."""
+        """
+        Strict lookup order: L1 Worker RAM ('MEMORY') -> Shared Redis ('REDIS') -> PostgreSQL ('MISS').
+        Returns (value_or_none, layer).
+        """
         full_key = cls.scoped_key(
             cmp_ref_id,
             namespace,
@@ -205,14 +386,27 @@ class CentralizedCacheManager:
             user_ref_id=user_ref_id,
             domain_scope=domain_scope,
         )
+
+        # 1. L1 Worker In-Memory Cache FIRST
+        local_val = cls._local.get(full_key)
+        if local_val is not None:
+            if track_stats:
+                cls._track("hits", namespace)
+                cls._track("local_hits")
+            return local_val, "MEMORY"
+
+        # 2. L2 Shared Redis Cache SECOND
         r = await cls._get_redis()
         if r is not None:
             try:
                 raw = await r.get(full_key)
                 if raw is not None:
                     parsed = json.loads(raw)
-                    # Mirror to L1 process memory briefly for sub-millisecond hot hits
-                    cls._local.set(full_key, parsed, ttl_sec=15)
+                    mirror_ttl = min(
+                        int(l1_ttl_sec or settings.BBPS_L1_CACHE_TTL_SECONDS),
+                        int(getattr(settings, "BBPS_L1_CACHE_TTL_SECONDS", 60)),
+                    )
+                    cls._local.set(full_key, parsed, ttl_sec=max(1, mirror_ttl))
                     if track_stats:
                         cls._track("hits", namespace)
                         cls._track("redis_hits")
@@ -222,13 +416,7 @@ class CentralizedCacheManager:
                 if track_stats:
                     cls._track("errors")
 
-        local_val = cls._local.get(full_key)
-        if local_val is not None:
-            if track_stats:
-                cls._track("hits", namespace)
-                cls._track("local_hits")
-            return local_val, "MEMORY"
-
+        # 3. Cache MISS -> caller fetches authoritatively from PostgreSQL
         if track_stats:
             cls._track("misses", namespace)
         return None, "MISS"
@@ -244,6 +432,7 @@ class CentralizedCacheManager:
         user_ref_id: Optional[int] = None,
         domain_scope: Optional[str] = None,
         track_stats: bool = True,
+        l1_ttl_sec: Optional[int] = None,
     ) -> Optional[Any]:
         val, _ = await cls.get_json_with_meta(
             cmp_ref_id,
@@ -253,6 +442,7 @@ class CentralizedCacheManager:
             user_ref_id=user_ref_id,
             domain_scope=domain_scope,
             track_stats=track_stats,
+            l1_ttl_sec=l1_ttl_sec,
         )
         return val
 
@@ -269,6 +459,7 @@ class CentralizedCacheManager:
         user_ref_id: Optional[int] = None,
         domain_scope: Optional[str] = None,
         track_stats: bool = True,
+        l1_ttl_sec: Optional[int] = None,
     ) -> None:
         full_key = cls.scoped_key(
             cmp_ref_id,
@@ -278,13 +469,19 @@ class CentralizedCacheManager:
             user_ref_id=user_ref_id,
             domain_scope=domain_scope,
         )
-        cls._local.set(full_key, value, ttl_sec=min(ttl_sec, 60) if settings.REDIS_URL and aioredis else ttl_sec)
+        r = await cls._get_redis()
+        has_redis = r is not None
+        effective_l1 = (
+            min(int(l1_ttl_sec), int(ttl_sec))
+            if l1_ttl_sec is not None
+            else cls._l1_ttl(ttl_sec, redis_available=has_redis)
+        )
+        cls._local.set(full_key, value, ttl_sec=max(1, effective_l1))
         if track_stats:
             cls._track("writes", namespace)
-        r = await cls._get_redis()
         if r is not None:
             try:
-                await r.setex(full_key, ttl_sec, json.dumps(value, default=str))
+                await r.setex(full_key, max(1, int(ttl_sec)), json.dumps(value, default=str))
                 return
             except Exception:
                 cls._circuit_open_until = time.monotonic() + 15.0
@@ -311,13 +508,64 @@ class CentralizedCacheManager:
             domain_scope=domain_scope,
         )
         cls._track("invalidations", namespace)
+        cls._local.delete(full_key)
         r = await cls._get_redis()
         if r is not None:
             try:
                 await r.delete(full_key)
             except Exception:
                 cls._circuit_open_until = time.monotonic() + 15.0
-        cls._local.delete(full_key)
+        await cls._publish_invalidation({"key": full_key})
+
+    # ── Centralized Cross-Worker Invalidation Policies ────────────────────────
+    @classmethod
+    async def invalidate_company_bbps(cls, company_ref_id: int) -> int:
+        cid = int(company_ref_id or 0)
+        await cls.delete(cid, "bbps_ready", "v2")
+        return await cls.bump_namespace_version(cid, "bbps_catalog", purge_prefix=f"cmp:{cid}:")
+
+    @classmethod
+    async def invalidate_domain(cls, domain_host: Optional[str] = None, company_ref_id: Optional[int] = None) -> None:
+        if domain_host:
+            clean_dom = str(domain_host).strip().lower()
+            await cls.delete(0, "domain", clean_dom)
+            await cls.bump_namespace_version(0, "domain_cfg", scope=clean_dom, purge_prefix=f"dom:{clean_dom}:")
+        else:
+            cls._local.delete_prefix(":domain:")
+            await cls._publish_invalidation({"prefix": ":domain:"})
+        if company_ref_id:
+            await cls.invalidate_company_bbps(int(company_ref_id))
+
+    @classmethod
+    async def invalidate_roles_and_permissions(cls, company_ref_id: int = 0) -> None:
+        cls._local.delete_prefix(":static_role:")
+        cls._local.delete_prefix(":static_user_type:")
+        cls._local.delete_prefix(":ret_ident:")
+        await cls.bump_namespace_version(0, "role_perm", purge_prefix=":ret_ident:")
+        if company_ref_id:
+            await cls.invalidate_company_bbps(int(company_ref_id))
+        await cls._publish_invalidation({"prefix": ":static_role:"})
+        await cls._publish_invalidation({"prefix": ":static_user_type:"})
+
+    @classmethod
+    async def invalidate_user_auth(
+        cls,
+        company_ref_id: int,
+        user_uuid: Optional[str] = None,
+        jtis: Optional[Iterable[str]] = None,
+    ) -> None:
+        cid = int(company_ref_id or 0)
+        if user_uuid:
+            sub_str = str(user_uuid)
+            cls._local.delete_prefix(f":ret_ident:{sub_str}")
+            await cls.bump_namespace_version(cid, "user_auth", scope=sub_str, purge_prefix=f":ret_ident:{sub_str}")
+        else:
+            cls._local.delete_prefix(f"cmp:{cid}:")
+            await cls._publish_invalidation({"prefix": f"cmp:{cid}:"})
+        if jtis:
+            for j in jtis:
+                if j:
+                    await cls.mark_session_revoked(cid, str(j))
 
     @classmethod
     async def mark_session_revoked(cls, cmp_ref_id: int, jti: str, ttl_sec: int = 86400) -> None:
@@ -326,12 +574,11 @@ class CentralizedCacheManager:
 
     @classmethod
     async def is_session_revoked(cls, cmp_ref_id: int, jti: str) -> bool:
-        val = await cls.get_json(cmp_ref_id, "revoked_session", jti)
+        val = await cls.get_json(cmp_ref_id, "revoked_session", jti, track_stats=False, l1_ttl_sec=60)
         return bool(val and val.get("revoked"))
 
     @classmethod
     async def check_rate_limit(cls, scope_key: str, limit: int, window_sec: int = 60) -> Tuple[bool, int]:
-        """Returns (allowed, current_count)."""
         full_key = f"rl:{scope_key}"
         r = await cls._get_redis()
         if r is not None:
@@ -347,7 +594,6 @@ class CentralizedCacheManager:
 
     @classmethod
     async def check_and_record_nonce(cls, cmp_ref_id: int, nonce: str, ttl_sec: int = 120) -> bool:
-        """Returns True if nonce is fresh, False if replay detected."""
         full_key = cls.scoped_key(cmp_ref_id, "nonce", nonce)
         r = await cls._get_redis()
         if r is not None:

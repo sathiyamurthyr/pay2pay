@@ -279,6 +279,14 @@ async def approve_retailer(
     db: AsyncSession = Depends(get_db)
 ):
     r = await RetailerManagementService.approve_retailer(db, tenant_id, retailer_id, req, current_user)
+    try:
+        from app.core.redis_cache import CentralizedCacheManager
+        await CentralizedCacheManager.invalidate_user_auth(
+            int(getattr(r, "company_ref_id", 0) or 0),
+            str(r.public_id),
+        )
+    except Exception:
+        pass
     return RetailerResponse(
         public_id=r.public_id,
         tenant_id=r.tenant_id,

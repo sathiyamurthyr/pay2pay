@@ -175,27 +175,50 @@ async def get_utility_catalog(
         ident_cached = await CentralizedCacheManager.get_json(
             cmp_claim, "ret_ident", sub_str, domain_scope=dom_host, track_stats=False
         )
-        if isinstance(valid_cached, dict) and valid_cached.get("ok") and isinstance(ident_cached, dict):
-            # Also check if BBPS catalog cache exists before skipping DB entirely
+        if (
+            isinstance(valid_cached, dict)
+            and valid_cached.get("ok")
+            and isinstance(ident_cached, dict)
+            and ident_cached.get("is_active") is True
+        ):
+            # Verify live authorization & domain/role versions match Redis before using cached read-only directory
             try:
-                ver = await CentralizedCacheManager.get_namespace_version(int(ident_cached["company_ref_id"]), "bbps_catalog")
+                cid_ident = int(ident_cached["company_ref_id"])
+                ut_ident = int(ident_cached.get("user_type_ref_id") or 2)
+                cur_u_ver = await CentralizedCacheManager.get_namespace_version(cid_ident, "user_auth", scope=sub_str)
+                cur_d_ver = await CentralizedCacheManager.get_namespace_version(0, "domain_cfg")
+                cur_r_ver = await CentralizedCacheManager.get_namespace_version(0, "role_perm")
+                if (
+                    ident_cached.get("user_auth_ver") != cur_u_ver
+                    or ident_cached.get("domain_ver") != cur_d_ver
+                    or ident_cached.get("role_ver") != cur_r_ver
+                ):
+                    raise ValueError("Authorization version changed")
+
+                ver = await CentralizedCacheManager.get_namespace_version(cid_ident, "bbps_catalog")
                 t_cat = (category_code or "").strip().upper() or None
                 t_bil = (biller_id or "").strip() or None
                 if t_bil:
-                    dk = f"v{ver}:bschema:{t_cat or 'ANY'}:{t_bil}"
+                    dk = f"v{ver}:d{cur_d_ver}:r{cur_r_ver}:bschema:{t_cat or 'ANY'}:{t_bil}"
                 elif not include_billers:
-                    dk = f"v{ver}:cats_only"
+                    dk = f"v{ver}:d{cur_d_ver}:r{cur_r_ver}:cats_only"
                 else:
-                    dk = f"v{ver}:dir:{t_cat or 'ALL'}:s{1 if include_schemas else 0}"
+                    dk = f"v{ver}:d{cur_d_ver}:r{cur_r_ver}:dir:{t_cat or 'ALL'}:s{1 if include_schemas else 0}"
                 cached_cat = await CentralizedCacheManager.get_json(
-                    int(ident_cached["company_ref_id"]), "bbps_catalog", dk, domain_scope=dom_host, track_stats=False
+                    cid_ident,
+                    "bbps_catalog",
+                    dk,
+                    user_type_ref_id=ut_ident,
+                    domain_scope=dom_host,
+                    track_stats=False,
                 )
                 if isinstance(cached_cat, dict) and not cached_cat.get("platform_disabled"):
                     data = await UtilityBbpsService.get_catalog(
-                        None,  # Safe: static_dir cache hit with include_wallet=False & include_mpin=False never queries DB
-                        company_ref_id=int(ident_cached["company_ref_id"]),
+                        None,  # Safe: L1/Redis hit with include_wallet=False & include_mpin=False never queries DB
+                        company_ref_id=cid_ident,
                         user_ref_id=int(ident_cached["user_ref_id"]),
                         retailer_uuid=uuid.UUID(sub_str),
+                        user_type_ref_id=ut_ident,
                         category_code=category_code,
                         biller_id=biller_id,
                         include_schemas=include_schemas,
@@ -261,19 +284,28 @@ async def get_utility_catalog(
                 detail="Unable to resolve authenticated company context.",
             )
         user_ref_id = int(identity.retailer_ref_id or identity.user_ref_id or 0)
+        ut_ref_id = int(identity.user_type_ref_id or (1 if identity.is_admin else 2))
         user_uuid = uuid.UUID(str(payload.get("sub") or identity.user_public_id))
 
         if db_override is None and not identity.is_admin:
+            cur_u_ver = await CentralizedCacheManager.get_namespace_version(cmp_ref_id, "user_auth", scope=sub_str)
+            cur_d_ver = await CentralizedCacheManager.get_namespace_version(0, "domain_cfg")
+            cur_r_ver = await CentralizedCacheManager.get_namespace_version(0, "role_perm")
             await CentralizedCacheManager.set_json(
                 cmp_claim,
                 "ret_ident",
                 sub_str,
                 {
                     "company_ref_id": cmp_ref_id,
+                    "user_type_ref_id": ut_ref_id,
                     "user_ref_id": user_ref_id,
                     "retailer_code": identity.retailer_code,
+                    "is_active": True,
+                    "user_auth_ver": cur_u_ver,
+                    "domain_ver": cur_d_ver,
+                    "role_ver": cur_r_ver,
                 },
-                ttl_sec=30,
+                ttl_sec=15,
                 domain_scope=dom_host,
                 track_stats=False,
             )
@@ -283,6 +315,7 @@ async def get_utility_catalog(
             company_ref_id=cmp_ref_id,
             user_ref_id=user_ref_id,
             retailer_uuid=user_uuid,
+            user_type_ref_id=ut_ref_id,
             category_code=category_code,
             biller_id=biller_id,
             include_schemas=include_schemas,

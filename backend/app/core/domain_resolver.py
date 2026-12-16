@@ -32,10 +32,6 @@ class DomainCompanyContext(BaseModel):
     company_id: Optional[str] = None
 
 
-# Short-lived TTL cache (seconds) keyed by normalized hostname -> (timestamp, DomainCompanyContext)
-_DOMAIN_CACHE: Dict[str, Tuple[float, DomainCompanyContext]] = {}
-_CACHE_TTL_SECONDS = 60.0
-
 # Known local dev ports -> company_ref_id (queried from DB, never hardcoded names)
 _LOCAL_DEV_PORT_TO_CMP_REF: Dict[str, int] = {
     "4001": 1,
@@ -45,8 +41,17 @@ _LOCAL_DEV_PORT_TO_CMP_REF: Dict[str, int] = {
 
 
 def clear_domain_cache() -> None:
-    """Clears cached domain-to-company mappings (call after domain/company updates)."""
-    _DOMAIN_CACHE.clear()
+    """Clears local L1 domain-to-company mappings synchronously (prefer invalidate_domain_cache in async code)."""
+    from app.core.redis_cache import CentralizedCacheManager
+    CentralizedCacheManager._local.delete_prefix(":domain_ctx:")
+
+
+async def invalidate_domain_cache(domain_host: Optional[str] = None, company_ref_id: Optional[int] = None) -> None:
+    """Cross-worker L1 + Redis domain cache invalidation (call after company/domain updates)."""
+    from app.core.redis_cache import CentralizedCacheManager
+    CentralizedCacheManager._local.delete_prefix(":domain_ctx:")
+    await CentralizedCacheManager.bump_namespace_version(0, "domain_cfg", purge_prefix=":domain_ctx:")
+    await CentralizedCacheManager.invalidate_domain(domain_host=domain_host, company_ref_id=company_ref_id)
 
 
 def extract_host_and_port(request: Request) -> Tuple[str, str]:
@@ -186,25 +191,17 @@ async def resolve_domain_context(request: Request, db: Optional[AsyncSession] = 
                 explicit_cmp_ref = int(x_ref)
 
     cache_key = f"{effective_host}:{port}:{explicit_cmp_ref or ''}"
-    now = time.monotonic()
-    cached = _DOMAIN_CACHE.get(cache_key)
-    if cached and (now - cached[0]) < _CACHE_TTL_SECONDS:
-        return cached[1]
+    bind_url = str(getattr(db.get_bind(), "url", "") or "").lower() if db is not None else ""
+    use_shared_cache = "sqlite" not in bind_url
 
-    # Shared cross-worker Redis/L1 check before hitting DB (only when db bind is default/non-test or general lookup)
-    shared_hit = None
-    if db is None:
+    # 1. Server-side L1 -> Shared Redis lookup (versioned by domain_cfg for instant cross-worker invalidation)
+    dom_ver = 1
+    if use_shared_cache:
         from app.core.redis_cache import CentralizedCacheManager
-        shared_hit = await CentralizedCacheManager.get_json(0, "domain_ctx", cache_key)
-    else:
-        bind_url = str(getattr(db.get_bind(), "url", "") or "")
-        if "sqlite" not in bind_url.lower():
-            from app.core.redis_cache import CentralizedCacheManager
-            shared_hit = await CentralizedCacheManager.get_json(0, "domain_ctx", cache_key)
-    if isinstance(shared_hit, dict) and shared_hit.get("cmp_ref_id"):
-        ctx_cached = DomainCompanyContext(**shared_hit)
-        _DOMAIN_CACHE[cache_key] = (now, ctx_cached)
-        return ctx_cached
+        dom_ver = await CentralizedCacheManager.get_namespace_version(0, "domain_cfg")
+        shared_hit = await CentralizedCacheManager.get_json(0, "domain_ctx", f"d{dom_ver}:{cache_key}")
+        if isinstance(shared_hit, dict) and shared_hit.get("cmp_ref_id"):
+            return DomainCompanyContext(**shared_hit)
 
     if db is None:
         from app.core.database import AsyncSessionLocal
@@ -214,14 +211,14 @@ async def resolve_domain_context(request: Request, db: Optional[AsyncSession] = 
         ctx = await _lookup_company_in_db_by_host(db, effective_host, port, explicit_cmp_ref)
 
     if ctx:
-        _DOMAIN_CACHE[cache_key] = (now, ctx)
-        try:
-            bind_url = str(getattr(db.get_bind(), "url", "") or "") if db is not None else ""
-            if "sqlite" not in bind_url.lower():
+        if use_shared_cache:
+            try:
                 from app.core.redis_cache import CentralizedCacheManager
-                await CentralizedCacheManager.set_json(0, "domain_ctx", cache_key, ctx.model_dump(), ttl_sec=300)
-        except Exception:
-            pass
+                await CentralizedCacheManager.set_json(
+                    0, "domain_ctx", f"d{dom_ver}:{cache_key}", ctx.model_dump(), ttl_sec=300
+                )
+            except Exception:
+                pass
         return ctx
 
     logger.warning(f"[resolve_domain_context] Unmapped host '{host}' (effective='{effective_host}', port='{port}')")

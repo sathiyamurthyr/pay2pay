@@ -72,6 +72,12 @@ class Settings(BaseSettings):
     BBPS_STATIC_CONFIG_TTL_SECONDS: int = Field(
         default_factory=lambda: int(os.getenv("BBPS_STATIC_CONFIG_TTL_SECONDS", "1800"))
     )
+    BBPS_L1_CACHE_TTL_SECONDS: int = Field(
+        default_factory=lambda: int(os.getenv("BBPS_L1_CACHE_TTL_SECONDS", "60"))
+    )
+    BBPS_L1_CACHE_MAX_ITEMS: int = Field(
+        default_factory=lambda: int(os.getenv("BBPS_L1_CACHE_MAX_ITEMS", "20000"))
+    )
     RATE_LIMIT_DEFAULT_PER_MIN: int = Field(default_factory=lambda: int(os.getenv("RATE_LIMIT_DEFAULT_PER_MIN", "240")))
     RATE_LIMIT_FINANCIAL_PER_MIN: int = Field(default_factory=lambda: int(os.getenv("RATE_LIMIT_FINANCIAL_PER_MIN", "60")))
     

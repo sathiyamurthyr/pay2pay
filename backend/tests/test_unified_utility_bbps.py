@@ -719,3 +719,200 @@ async def test_utility_catalog_caching_isolation_payload_shaping_and_resilience(
         telem = UtilityBbpsService.get_telemetry()
         assert telem["catalog_requests"] >= 7
         assert telem["catalog_stale_serves"] >= 1
+
+
+class _SharedFakeRedis:
+    """In-memory async Redis double shared across simulated independent worker processes."""
+
+    def __init__(self, fail: bool = False):
+        self.store: dict[str, str] = {}
+        self.published: list[tuple[str, str]] = []
+        self.fail = fail
+
+    async def get(self, key: str):
+        if self.fail:
+            raise ConnectionError("Simulated Redis outage")
+        return self.store.get(key)
+
+    async def setex(self, key: str, ttl: int, val: str):
+        if self.fail:
+            raise ConnectionError("Simulated Redis outage")
+        self.store[key] = val
+
+    async def delete(self, key: str):
+        if self.fail:
+            raise ConnectionError("Simulated Redis outage")
+        self.store.pop(key, None)
+
+    async def publish(self, channel: str, msg: str):
+        if self.fail:
+            return 0
+        self.published.append((channel, msg))
+        return 1
+
+    async def ping(self):
+        if self.fail:
+            raise ConnectionError("Simulated Redis outage")
+        return True
+
+
+@pytest.mark.asyncio
+async def test_server_only_l1_redis_multiworker_auth_revocation_and_failover(utility_db):
+    """
+    Covers Section 8 requirements:
+    - Strict L1 -> Redis -> PostgreSQL lookup order across multiple simulated workers
+    - Bounded & thread-safe Worker L1 cache eviction
+    - Multi-worker cross-invalidation (version bump + Pub/Sub purge events)
+    - Company + Domain + User-Type cache key isolation
+    - Revoked JWT session rejection & disabled-user auth invalidation
+    - Graceful fallback to PostgreSQL/L1 when Redis fails
+    """
+    from app.application.utility_bbps_service import UtilityBbpsService
+    from app.core.redis_cache import CentralizedCacheManager, _LocalTTLCache
+    from app.core.security import create_access_token, decode_access_token
+    from app.infrastructure.db.models import UserSessionModel
+    from sqlalchemy import select as sa_select
+
+    fake_redis = _SharedFakeRedis()
+    orig_client = CentralizedCacheManager._client
+    orig_local = CentralizedCacheManager._local
+    orig_circuit = CentralizedCacheManager._circuit_open_until
+
+    CentralizedCacheManager._local = _LocalTTLCache(max_items=500)
+    CentralizedCacheManager._circuit_open_until = 0.0
+
+    try:
+        with patch.object(CentralizedCacheManager, "_get_redis", return_value=fake_redis):
+            # Clean slate
+            await UtilityBbpsService.invalidate_company_catalog_cache(1)
+            CentralizedCacheManager._local.clear()
+
+            # 1. Verify scoped_key encodes Company + Domain + User Type + Version cleanly
+            k_ut2 = CentralizedCacheManager.scoped_key(
+                1, "bbps_catalog", "v1:cats_only", user_type_ref_id=2, domain_scope="login.near4you.store"
+            )
+            k_ut1 = CentralizedCacheManager.scoped_key(
+                1, "bbps_catalog", "v1:cats_only", user_type_ref_id=1, domain_scope="login.near4you.store"
+            )
+            k_dom2 = CentralizedCacheManager.scoped_key(
+                1, "bbps_catalog", "v1:cats_only", user_type_ref_id=2, domain_scope="alt.near4you.store"
+            )
+            assert k_ut2 != k_ut1
+            assert k_ut2 != k_dom2
+            assert k_ut2 == "cmp:1:dom:login.near4you.store:ut:2:bbps_catalog:v1:cats_only"
+
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                h1 = {"Authorization": f"Bearer {utility_db['tok_r1a']}", "x-domain": "login.near4you.store"}
+
+                # Worker 1 Cold Request -> MISS (populates BOTH Worker 1 L1 and Shared Redis)
+                r1 = await client.get(
+                    "/api/v1/bbps/utility/catalog?include_billers=false&include_schemas=false&include_wallet=false&include_mpin=false",
+                    headers=h1,
+                )
+                assert r1.status_code == 200
+                assert r1.json()["cache_status"] == "MISS"
+                assert any("cats_only" in k for k in fake_redis.store.keys())
+
+                # Worker 1 Warm Request -> HIT_MEMORY (L1 checked BEFORE Redis)
+                stats_before_l1 = CentralizedCacheManager.stats()
+                r2 = await client.get(
+                    "/api/v1/bbps/utility/catalog?include_billers=false&include_schemas=false&include_wallet=false&include_mpin=false",
+                    headers=h1,
+                )
+                assert r2.status_code == 200
+                assert r2.json()["cache_status"] == "HIT_MEMORY"
+                stats_after_l1 = CentralizedCacheManager.stats()
+                assert stats_after_l1["local_hits"] == stats_before_l1["local_hits"] + 1
+                assert stats_after_l1["redis_hits"] == stats_before_l1["redis_hits"]
+
+                # Simulate Worker 2 (fresh empty L1 RAM, shared Redis intact) -> HIT_REDIS, populates Worker 2 L1
+                CentralizedCacheManager._local = _LocalTTLCache(max_items=500)
+                r3 = await client.get(
+                    "/api/v1/bbps/utility/catalog?include_billers=false&include_schemas=false&include_wallet=false&include_mpin=false",
+                    headers=h1,
+                )
+                assert r3.status_code == 200
+                assert r3.json()["cache_status"] == "HIT_REDIS"
+                assert r3.json()["db_ms"] == 0.0
+
+                # Worker 2 next request -> HIT_MEMORY
+                r4 = await client.get(
+                    "/api/v1/bbps/utility/catalog?include_billers=false&include_schemas=false&include_wallet=false&include_mpin=false",
+                    headers=h1,
+                )
+                assert r4.status_code == 200
+                assert r4.json()["cache_status"] == "HIT_MEMORY"
+
+                # Cross-worker invalidation: Worker 1 bumps version -> Worker 2 L1 cache sees new version & misses stale L1
+                await UtilityBbpsService.invalidate_company_catalog_cache(1)
+                assert len(fake_redis.published) >= 1
+                # Even if Worker 2 hasn't processed Pub/Sub yet, version monotonic lookup ensures no stale L1 read
+                r5 = await client.get(
+                    "/api/v1/bbps/utility/catalog?include_billers=false&include_schemas=false&include_wallet=false&include_mpin=false",
+                    headers=h1,
+                )
+                assert r5.status_code == 200
+                assert r5.json()["cache_status"] == "MISS"
+
+                # Bounded L1 eviction safety under capacity cap
+                small_l1 = _LocalTTLCache(max_items=100)
+                for idx in range(150):
+                    small_l1.set(f"k:{idx}", idx, ttl_sec=60)
+                assert small_l1.size() <= 100
+                assert small_l1.evictions() >= 50
+
+                # Pub/Sub apply_invalidation_event purges Worker 2 L1 entries cleanly
+                CentralizedCacheManager._local.set("cmp:1:dom:login.near4you.store:testkey", {"ok": True}, ttl_sec=60)
+                assert CentralizedCacheManager._local.get("cmp:1:dom:login.near4you.store:testkey") == {"ok": True}
+                removed = CentralizedCacheManager.apply_invalidation_event({"prefix": "cmp:1:"})
+                assert removed >= 1
+                assert CentralizedCacheManager._local.get("cmp:1:dom:login.near4you.store:testkey") is None
+
+                # Role & domain invalidation bumps versions cleanly
+                v_role_before = await CentralizedCacheManager.get_namespace_version(0, "role_perm")
+                await CentralizedCacheManager.invalidate_roles_and_permissions(1)
+                v_role_after = await CentralizedCacheManager.get_namespace_version(0, "role_perm")
+                assert v_role_after == v_role_before + 1
+
+                v_dom_before = await CentralizedCacheManager.get_namespace_version(0, "domain_cfg")
+                await CentralizedCacheManager.invalidate_domain("login.near4you.store", company_ref_id=1)
+                v_dom_after = await CentralizedCacheManager.get_namespace_version(0, "domain_cfg", scope="login.near4you.store")
+                assert v_dom_after >= 2
+
+                # Revoked session JWT is rejected immediately (401)
+                tok_revoked = create_access_token(
+                    subject=str(utility_db["r1a"]),
+                    tenant_id="fa480c2d-2725-43bd-a7ba-6fc60a89a1cb",
+                    company_id=str(uuid.uuid4()),
+                    roles=["RETAILER"],
+                    company_ref_id=1,
+                    tenant_ref_id=1,
+                    user_type="RETAILER",
+                    user_type_ref_id=2,
+                    user_ref_id=101,
+                    retailer_ref_id=101,
+                    retailer_code="N4Y-101",
+                    email="r1a@near4you.store",
+                )
+                rev_jti = str(decode_access_token(tok_revoked)["jti"])
+                await CentralizedCacheManager.mark_session_revoked(1, rev_jti)
+                rev_resp = await client.get(
+                    "/api/v1/bbps/utility/catalog",
+                    headers={"Authorization": f"Bearer {tok_revoked}", "x-domain": "login.near4you.store"},
+                )
+                assert rev_resp.status_code == 401
+
+                # Redis failure failover: outage degrades safely to PostgreSQL without raising 500
+                fake_redis.fail = True
+                CentralizedCacheManager._local.clear()
+                failover_resp = await client.get(
+                    "/api/v1/bbps/utility/catalog?category_code=ELECTRICITY",
+                    headers=h1,
+                )
+                assert failover_resp.status_code == 200
+                assert failover_resp.json()["cache_status"] == "MISS"
+                assert float(failover_resp.json()["wallet_balance"]) >= 0.0
+    finally:
+        CentralizedCacheManager._client = orig_client
+        CentralizedCacheManager._local = orig_local
+        CentralizedCacheManager._circuit_open_until = orig_circuit

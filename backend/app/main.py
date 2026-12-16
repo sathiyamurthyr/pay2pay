@@ -88,10 +88,19 @@ async def startup_db():
     from app.application.mobile_recharge_provider import validate_recharge_startup_config
     validate_recharge_startup_config()
 
+    # Start Redis Pub/Sub cross-worker cache invalidation listener
+    from app.core.redis_cache import CentralizedCacheManager
+    await CentralizedCacheManager.start_invalidation_listener()
+
 
 @app.on_event("shutdown")
 async def shutdown_graceful():
     app.state.is_shutting_down = True
+    try:
+        from app.core.redis_cache import CentralizedCacheManager
+        await CentralizedCacheManager.stop_invalidation_listener()
+    except Exception:
+        pass
     await asyncio.sleep(0.25)
     try:
         await engine.dispose()

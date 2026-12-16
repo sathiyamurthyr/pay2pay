@@ -166,8 +166,7 @@ class UtilityBbpsService:
         """
         cid = int(company_ref_id)
         cls._ready_companies = {k for k in cls._ready_companies if k[1] != cid}
-        await CentralizedCacheManager.delete(cid, "bbps_ready", "v2")
-        return await CentralizedCacheManager.bump_namespace_version(cid, "bbps_catalog")
+        return await CentralizedCacheManager.invalidate_company_bbps(cid)
 
     @staticmethod
     def _slim_input_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
@@ -546,6 +545,7 @@ class UtilityBbpsService:
         company_ref_id: int,
         user_ref_id: int,
         retailer_uuid: uuid.UUID,
+        user_type_ref_id: int = 2,
         category_code: Optional[str] = None,
         biller_id: Optional[str] = None,
         include_schemas: bool = True,
@@ -559,23 +559,26 @@ class UtilityBbpsService:
         domain_scope: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
-        Fetches company-isolated BBPS service categories, biller directory, optional detailed schemas,
-        and live (never cached) wallet / MPIN metadata.
+        Fetches company/domain/user-type isolated BBPS service categories, biller directory,
+        optional detailed schemas, and live (never cached) wallet / MPIN metadata.
         """
         t_start = time.perf_counter()
         target_cat = (category_code or "").strip().upper() or None
         target_biller = (biller_id or "").strip() or None
         dom_key = (domain_scope or "default").strip().lower()
+        ut_id = int(user_type_ref_id or 2)
         ver = await CentralizedCacheManager.get_namespace_version(company_ref_id, "bbps_catalog")
+        dom_ver = await CentralizedCacheManager.get_namespace_version(0, "domain_cfg")
+        role_ver = await CentralizedCacheManager.get_namespace_version(0, "role_perm")
 
         if target_biller:
-            dir_cache_key = f"v{ver}:bschema:{target_cat or 'ANY'}:{target_biller}"
+            dir_cache_key = f"v{ver}:d{dom_ver}:r{role_ver}:bschema:{target_cat or 'ANY'}:{target_biller}"
             ttl_sec = int(getattr(settings, "BBPS_BILLER_SCHEMA_CACHE_TTL_SECONDS", 1800))
         elif not include_billers:
-            dir_cache_key = f"v{ver}:cats_only"
+            dir_cache_key = f"v{ver}:d{dom_ver}:r{role_ver}:cats_only"
             ttl_sec = int(getattr(settings, "BBPS_CATEGORIES_CACHE_TTL_SECONDS", 1800))
         else:
-            dir_cache_key = f"v{ver}:dir:{target_cat or 'ALL'}:s{1 if include_schemas else 0}"
+            dir_cache_key = f"v{ver}:d{dom_ver}:r{role_ver}:dir:{target_cat or 'ALL'}:s{1 if include_schemas else 0}"
             ttl_sec = int(getattr(settings, "BBPS_BILLER_DIR_CACHE_TTL_SECONDS", 1200))
 
         stale_cache_key = f"stale:{dir_cache_key}"
@@ -589,6 +592,7 @@ class UtilityBbpsService:
                 company_ref_id,
                 "bbps_catalog",
                 dir_cache_key,
+                user_type_ref_id=ut_id,
                 domain_scope=dom_key,
             )
             if isinstance(cached_val, dict):
@@ -773,6 +777,7 @@ class UtilityBbpsService:
                     dir_cache_key,
                     static_dir,
                     ttl_sec=ttl_sec,
+                    user_type_ref_id=ut_id,
                     domain_scope=dom_key,
                 )
                 # Store longer-lived stale fallback copy strictly for read-only directory resilience
@@ -782,6 +787,7 @@ class UtilityBbpsService:
                     stale_cache_key,
                     static_dir,
                     ttl_sec=max(ttl_sec * 4, 86400),
+                    user_type_ref_id=ut_id,
                     domain_scope=dom_key,
                     track_stats=False,
                 )
@@ -792,6 +798,7 @@ class UtilityBbpsService:
                     dir_cache_key,
                     {"platform_disabled": True},
                     ttl_sec=60,
+                    user_type_ref_id=ut_id,
                     domain_scope=dom_key,
                     track_stats=False,
                 )
@@ -802,6 +809,7 @@ class UtilityBbpsService:
                     company_ref_id,
                     "bbps_catalog",
                     stale_cache_key,
+                    user_type_ref_id=ut_id,
                     domain_scope=dom_key,
                     track_stats=False,
                 )

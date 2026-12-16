@@ -107,6 +107,12 @@ async def update_user_status(
     Updates user status via PostgreSQL Stored Procedure sp_update_admin_user_status.
     """
     user_data = await UserService.update_user_status(db, tenant_id, user_id, req.status, current_user)
+    try:
+        from app.core.redis_cache import CentralizedCacheManager
+        cid = int(getattr(user_data, "company_ref_id", 0) or (user_data.get("company_ref_id") if isinstance(user_data, dict) else 0) or 0)
+        await CentralizedCacheManager.invalidate_user_auth(cid, str(user_id))
+    except Exception:
+        pass
     if isinstance(user_data, dict):
         return UserResponse(**user_data)
     return user_data

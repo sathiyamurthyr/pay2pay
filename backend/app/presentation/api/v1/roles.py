@@ -56,6 +56,11 @@ async def create_role(
     _: bool = require_permission("create:role")
 ):
     role = await RolePermissionService.create_role(db, tenant_id, req, current_user)
+    try:
+        from app.core.redis_cache import CentralizedCacheManager
+        await CentralizedCacheManager.invalidate_roles_and_permissions()
+    except Exception:
+        pass
     return RoleResponse(
         public_id=role.public_id,
         tenant_id=role.tenant_id,
