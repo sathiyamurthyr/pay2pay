@@ -162,6 +162,9 @@ test.describe('Unified Utility Bill Payments E2E', () => {
 
     let completedTxn: any = null;
 
+    await page.route('**/api/v1/security/public-key**', async (route) => {
+      await route.fulfill({ status: 404, json: { detail: 'No key in E2E mock' } });
+    });
     await page.route('**/api/v1/company/branding**', async (route) => {
       await route.fulfill({ json: { company_ref_id: 1, company_name: 'Near4You', display_name: 'Near4You' } });
     });
@@ -423,6 +426,9 @@ test.describe('Unified Utility Bill Payments E2E', () => {
       { name: 'p2p_account_access', value: 'ALLOWED', domain: domainHost, path: '/' },
     ]);
 
+    await page.route('**/api/v1/security/public-key**', async (route) => {
+      await route.fulfill({ status: 404, json: { detail: 'No key in E2E mock' } });
+    });
     await page.route('**/api/v1/company/branding**', async (route) => {
       await route.fulfill({ json: { company_ref_id: 1, company_name: 'Near4You', display_name: 'Near4You' } });
     });

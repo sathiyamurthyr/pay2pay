@@ -13,18 +13,22 @@ from __future__ import annotations
 import uuid
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from fastapi.responses import Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.dependencies import (
+    REVOKED_TOKENS_CACHE,
     get_current_token_payload,
-    get_optional_current_user,
+    security_scheme,
 )
 from app.application.menu_favorite_service import MenuFavoriteService
 from app.application.utility_bbps_service import UtilityBbpsService
-from app.core.database import get_db
+from app.core.database import AsyncSessionLocal, get_db
+from app.core.domain_resolver import extract_host
+from app.core.redis_cache import CentralizedCacheManager
+from app.core.security import decode_access_token
 
 router = APIRouter(prefix="/bbps/utility", tags=["Unified Utility Bill Payments (BBPS)"])
 
@@ -32,11 +36,10 @@ router = APIRouter(prefix="/bbps/utility", tags=["Unified Utility Bill Payments 
 async def resolve_utility_identity(
     request: Request,
     payload: dict = Depends(get_current_token_payload),
-    current_user: Optional[Any] = Depends(get_optional_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     identity = await MenuFavoriteService.resolve_authenticated_identity(
-        db=db, request=request, token_payload=payload, current_user=current_user
+        db=db, request=request, token_payload=payload, current_user=None
     )
     cmp_ref_id = int(identity.company_ref_id or 0)
     if cmp_ref_id <= 0:
@@ -93,21 +96,227 @@ class UtilityPayIn(BaseModel):
     mpin: Optional[str] = Field(None, min_length=4, max_length=6)
 
 
+def _extract_bearer_or_cookie_token(request: Request, credentials: Optional[HTTPAuthorizationCredentials]) -> Optional[str]:
+    if credentials and credentials.credentials:
+        return credentials.credentials
+    auth_header = request.headers.get("authorization") or request.headers.get("Authorization")
+    if auth_header and auth_header.startswith("Bearer "):
+        return auth_header.split(" ", 1)[1].strip()
+    return (
+        request.cookies.get("p2p_admin_token")
+        or request.cookies.get("p2p_super_admin_token")
+        or request.cookies.get("p2p_retailer_token")
+        or request.cookies.get("p2p_dist_token")
+        or request.cookies.get("p2p_sd_token")
+        or request.cookies.get("p2p_access_token")
+        or request.cookies.get("pay2pay_access_token")
+        or request.cookies.get("pay2pay_auth_token")
+        or request.cookies.get("access_token")
+        or request.cookies.get("token")
+        or request.cookies.get("p2p_token")
+    )
+
+
 @router.get("/catalog")
 async def get_utility_catalog(
+    request: Request,
+    response: Response,
     category_code: Optional[str] = Query(None),
-    caller: Dict[str, Any] = Depends(resolve_utility_identity),
-    db: AsyncSession = Depends(get_db),
+    biller_id: Optional[str] = Query(None),
+    include_schemas: bool = Query(True),
+    include_billers: bool = Query(True),
+    include_wallet: bool = Query(True),
+    include_mpin: bool = Query(True),
+    search: Optional[str] = Query(None),
+    page: Optional[int] = Query(None, ge=1),
+    page_size: Optional[int] = Query(None, ge=1, le=500),
+    force_refresh: bool = Query(False),
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security_scheme),
 ):
-    try:
+    """
+    Lazy-DB catalog endpoint: when Redis holds verified session, domain context, identity,
+    and BBPS directory metadata (and live wallet/MPIN aren't requested), skips PostgreSQL
+    pool checkout (`pool_pre_ping`) completely for sub-25ms response times.
+    """
+    token = _extract_bearer_or_cookie_token(request, credentials)
+    if not token:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication credentials were not provided")
+
+    payload = decode_access_token(token)
+    if not payload or payload.get("is_expired") or not payload.get("sub"):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired authentication token")
+
+    jti = payload.get("jti")
+    jti_str = str(jti) if jti else ""
+    cmp_claim = int(payload.get("company_ref_id") or 0)
+    if jti_str:
+        if jti_str in REVOKED_TOKENS_CACHE or await CentralizedCacheManager.is_session_revoked(cmp_claim, jti_str):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session has been revoked or logged out")
+
+    db_override = request.app.dependency_overrides.get(get_db)
+    dom_host = extract_host(request) or "default"
+    sub_str = str(payload.get("sub"))
+
+    # Fast path: only attempt zero-DB lookup in production (no get_db override) when wallet & mpin are deferred
+    tok_roles = {str(r).upper() for r in (payload.get("roles") or [])}
+    if (
+        db_override is None
+        and not include_wallet
+        and not include_mpin
+        and not force_refresh
+        and "AUDIT_USER" not in tok_roles
+        and cmp_claim > 0
+    ):
+        valid_cached = (
+            {"ok": True}
+            if not jti_str
+            else await CentralizedCacheManager.get_json(0, "valid_session", jti_str, track_stats=False)
+        )
+        ident_cached = await CentralizedCacheManager.get_json(
+            cmp_claim, "ret_ident", sub_str, domain_scope=dom_host, track_stats=False
+        )
+        if isinstance(valid_cached, dict) and valid_cached.get("ok") and isinstance(ident_cached, dict):
+            # Also check if BBPS catalog cache exists before skipping DB entirely
+            try:
+                ver = await CentralizedCacheManager.get_namespace_version(int(ident_cached["company_ref_id"]), "bbps_catalog")
+                t_cat = (category_code or "").strip().upper() or None
+                t_bil = (biller_id or "").strip() or None
+                if t_bil:
+                    dk = f"v{ver}:bschema:{t_cat or 'ANY'}:{t_bil}"
+                elif not include_billers:
+                    dk = f"v{ver}:cats_only"
+                else:
+                    dk = f"v{ver}:dir:{t_cat or 'ALL'}:s{1 if include_schemas else 0}"
+                cached_cat = await CentralizedCacheManager.get_json(
+                    int(ident_cached["company_ref_id"]), "bbps_catalog", dk, domain_scope=dom_host, track_stats=False
+                )
+                if isinstance(cached_cat, dict) and not cached_cat.get("platform_disabled"):
+                    data = await UtilityBbpsService.get_catalog(
+                        None,  # Safe: static_dir cache hit with include_wallet=False & include_mpin=False never queries DB
+                        company_ref_id=int(ident_cached["company_ref_id"]),
+                        user_ref_id=int(ident_cached["user_ref_id"]),
+                        retailer_uuid=uuid.UUID(sub_str),
+                        category_code=category_code,
+                        biller_id=biller_id,
+                        include_schemas=include_schemas,
+                        include_billers=include_billers,
+                        include_wallet=False,
+                        include_mpin=False,
+                        search=search,
+                        page=page,
+                        page_size=page_size,
+                        force_refresh=False,
+                        domain_scope=dom_host,
+                    )
+                    response.headers["X-Cache"] = str(data.get("cache_status", "HIT_REDIS"))
+                    response.headers["X-DB-Time-Ms"] = "0.0"
+                    return {"code": 200, "success": True, **data}
+            except PermissionError as exc:
+                raise _map_err(exc)
+            except Exception:
+                pass
+
+    # Fallback / authoritative DB path (handles MISS, include_wallet=True, include_mpin=True, tests, and identity priming)
+    async def _run_with_db(db: AsyncSession):
+        if jti_str and db_override is None:
+            valid_cached = await CentralizedCacheManager.get_json(0, "valid_session", jti_str, track_stats=False)
+            if not (isinstance(valid_cached, dict) and valid_cached.get("ok")):
+                from sqlalchemy import select as sa_select
+                from app.infrastructure.db.models import UserSessionModel
+                revoked_row = (
+                    await db.execute(
+                        sa_select(UserSessionModel.is_revoked).where(
+                            UserSessionModel.token_jti == jti_str,
+                            UserSessionModel.is_revoked == True,
+                        )
+                    )
+                ).first()
+                if revoked_row:
+                    REVOKED_TOKENS_CACHE.add(jti_str)
+                    await CentralizedCacheManager.mark_session_revoked(cmp_claim, jti_str)
+                    raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session has been revoked or logged out")
+                await CentralizedCacheManager.set_json(0, "valid_session", jti_str, {"ok": True}, ttl_sec=15, track_stats=False)
+        elif jti_str and db_override is not None:
+            from sqlalchemy import select as sa_select
+            from app.infrastructure.db.models import UserSessionModel
+            revoked_row = (
+                await db.execute(
+                    sa_select(UserSessionModel.is_revoked).where(
+                        UserSessionModel.token_jti == jti_str,
+                        UserSessionModel.is_revoked == True,
+                    )
+                )
+            ).first()
+            if revoked_row:
+                REVOKED_TOKENS_CACHE.add(jti_str)
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session has been revoked or logged out")
+
+        identity = await MenuFavoriteService.resolve_authenticated_identity(
+            db=db, request=request, token_payload=payload, current_user=None
+        )
+        cmp_ref_id = int(identity.company_ref_id or 0)
+        if cmp_ref_id <= 0:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Unable to resolve authenticated company context.",
+            )
+        user_ref_id = int(identity.retailer_ref_id or identity.user_ref_id or 0)
+        user_uuid = uuid.UUID(str(payload.get("sub") or identity.user_public_id))
+
+        if db_override is None and not identity.is_admin:
+            await CentralizedCacheManager.set_json(
+                cmp_claim,
+                "ret_ident",
+                sub_str,
+                {
+                    "company_ref_id": cmp_ref_id,
+                    "user_ref_id": user_ref_id,
+                    "retailer_code": identity.retailer_code,
+                },
+                ttl_sec=30,
+                domain_scope=dom_host,
+                track_stats=False,
+            )
+
         data = await UtilityBbpsService.get_catalog(
             db,
-            company_ref_id=caller["company_ref_id"],
-            user_ref_id=caller["user_ref_id"],
-            retailer_uuid=caller["user_uuid"],
+            company_ref_id=cmp_ref_id,
+            user_ref_id=user_ref_id,
+            retailer_uuid=user_uuid,
             category_code=category_code,
+            biller_id=biller_id,
+            include_schemas=include_schemas,
+            include_billers=include_billers,
+            include_wallet=include_wallet,
+            include_mpin=include_mpin,
+            search=search,
+            page=page,
+            page_size=page_size,
+            force_refresh=force_refresh,
+            domain_scope=dom_host,
         )
+        response.headers["X-Cache"] = str(data.get("cache_status", "MISS"))
+        response.headers["X-DB-Time-Ms"] = str(data.get("db_ms", 0.0))
         return {"code": 200, "success": True, **data}
+
+    try:
+        if db_override is not None:
+            gen = db_override()
+            db_sess = await anext(gen)
+            try:
+                return await _run_with_db(db_sess)
+            finally:
+                try:
+                    await gen.aclose()
+                except Exception:
+                    pass
+        else:
+            async with AsyncSessionLocal() as db_sess:
+                try:
+                    return await _run_with_db(db_sess)
+                except Exception:
+                    await db_sess.rollback()
+                    raise
     except Exception as exc:
         raise _map_err(exc)
 

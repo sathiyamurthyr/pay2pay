@@ -60,6 +60,18 @@ class Settings(BaseSettings):
 
     # Redis & Rate Limiting
     REDIS_URL: Optional[str] = Field(default_factory=lambda: os.getenv("REDIS_URL"))
+    BBPS_CATEGORIES_CACHE_TTL_SECONDS: int = Field(
+        default_factory=lambda: int(os.getenv("BBPS_CATEGORIES_CACHE_TTL_SECONDS", "1800"))
+    )
+    BBPS_BILLER_DIR_CACHE_TTL_SECONDS: int = Field(
+        default_factory=lambda: int(os.getenv("BBPS_BILLER_DIR_CACHE_TTL_SECONDS", "1200"))
+    )
+    BBPS_BILLER_SCHEMA_CACHE_TTL_SECONDS: int = Field(
+        default_factory=lambda: int(os.getenv("BBPS_BILLER_SCHEMA_CACHE_TTL_SECONDS", "1800"))
+    )
+    BBPS_STATIC_CONFIG_TTL_SECONDS: int = Field(
+        default_factory=lambda: int(os.getenv("BBPS_STATIC_CONFIG_TTL_SECONDS", "1800"))
+    )
     RATE_LIMIT_DEFAULT_PER_MIN: int = Field(default_factory=lambda: int(os.getenv("RATE_LIMIT_DEFAULT_PER_MIN", "240")))
     RATE_LIMIT_FINANCIAL_PER_MIN: int = Field(default_factory=lambda: int(os.getenv("RATE_LIMIT_FINANCIAL_PER_MIN", "60")))
     

@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useCompanyBranding } from "@/hooks/useCompanyBranding";
-import { useRetailerStore } from "@/stores/use-retailer-store";
+import { getDomainScope, useRetailerStore } from "@/stores/use-retailer-store";
 import { UtilityReportView } from "@/components/retailer/UtilityReportView";
 import { ConfirmRechargeModal } from "@/components/recharge/ConfirmRechargeModal";
 import { RechargeStatusModal } from "@/components/recharge/RechargeStatusModal";
@@ -92,23 +92,120 @@ function CategoryIcon({ iconKey, className = "w-4 h-4" }: { iconKey?: string; cl
   }
 }
 
+const BBPS_DIR_CACHE_TTL_MS = 20 * 60 * 1000; // 20 minutes directory cache (never stores wallet/txns)
+const INITIAL_VISIBLE_BILLERS = 60;
+
+function getScopedBbpsCacheKey(): string | null {
+  if (typeof window === "undefined") return null;
+  const domainScope = getDomainScope();
+  try {
+    const uStr =
+      localStorage.getItem("p2p_retailer_user") ||
+      localStorage.getItem("user_info") ||
+      localStorage.getItem("user");
+    const u = uStr ? JSON.parse(uStr) : null;
+    const userKey =
+      (u?.public_id || u?.id || u?.retailer_ref_id || u?.retailer_code || localStorage.getItem("p2p_active_retailer_code") || "anon")
+        .toString()
+        .trim();
+    return `sathus_bbps_dir_v2:${domainScope}:${userKey}`;
+  } catch {
+    return `sathus_bbps_dir_v2:${domainScope}:anon`;
+  }
+}
+
+function readScopedBbpsDirectoryCache(): {
+  categories: UtilityCategory[];
+  billers: UtilityBiller[];
+  credentialsConfigured: boolean;
+  mpinConfig: UtilityMpinConfig | null;
+  stale: boolean;
+} | null {
+  const key = getScopedBbpsCacheKey();
+  if (!key || typeof sessionStorage === "undefined") return null;
+  try {
+    const raw = sessionStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !Array.isArray(parsed.categories) || !Array.isArray(parsed.billers)) return null;
+    const ageMs = Date.now() - Number(parsed.savedAt || 0);
+    // Discard completely if > 4 hours old
+    if (ageMs > 4 * 60 * 60 * 1000) {
+      sessionStorage.removeItem(key);
+      return null;
+    }
+    return {
+      categories: parsed.categories,
+      billers: parsed.billers,
+      credentialsConfigured: parsed.credentialsConfigured !== false,
+      mpinConfig: parsed.mpinConfig || null,
+      stale: ageMs > BBPS_DIR_CACHE_TTL_MS,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeScopedBbpsDirectoryCache(data: {
+  categories: UtilityCategory[];
+  billers: UtilityBiller[];
+  credentialsConfigured: boolean;
+  mpinConfig: UtilityMpinConfig | null;
+}): void {
+  const key = getScopedBbpsCacheKey();
+  if (!key || typeof sessionStorage === "undefined") return;
+  try {
+    // Strip heavy fields[] before storing in sessionStorage to keep storage tiny & fast
+    const slimBillers = (data.billers || []).map((b) => ({
+      ...b,
+      input_schema: {
+        ...b.input_schema,
+        fields: [],
+        fields_deferred: true,
+      },
+    }));
+    sessionStorage.setItem(
+      key,
+      JSON.stringify({
+        savedAt: Date.now(),
+        categories: data.categories,
+        billers: slimBillers,
+        credentialsConfigured: data.credentialsConfigured,
+        mpinConfig: data.mpinConfig,
+      })
+    );
+  } catch {
+    // Ignore storage quota issues safely
+  }
+}
+
 export default function UtilityBillPaymentsPage() {
   const branding = useCompanyBranding();
+  const storeWallet = useRetailerStore((s) => s.wallet);
   const { setWalletBalance, syncBalance } = useRetailerStore();
 
   const [activeTab, setActiveTab] = useState<"PAY" | "REPORT">("PAY");
-  const [loadingCatalog, setLoadingCatalog] = useState(true);
+  const [loadingCategories, setLoadingCategories] = useState(true);
+  const [loadingBillers, setLoadingBillers] = useState(true);
+  const [refreshingDirectory, setRefreshingDirectory] = useState(false);
+  const [staleDirectoryNotice, setStaleDirectoryNotice] = useState<string | null>(null);
+  const [loadingBillerDetail, setLoadingBillerDetail] = useState(false);
   const [categories, setCategories] = useState<UtilityCategory[]>([]);
   const [billers, setBillers] = useState<UtilityBiller[]>([]);
-  const [walletBalance, setLocalWalletBalance] = useState<number>(0);
+  const walletBalance = storeWallet.availableBalance || storeWallet.mainBalance || 0;
   const [mpinConfig, setMpinConfig] = useState<UtilityMpinConfig | null>(null);
   const [credentialsConfigured, setCredentialsConfigured] = useState<boolean>(true);
 
-  // Step 1 & 2: Category + Searchable Biller
+  // Step 1 & 2: Category + Debounced Searchable Biller
   const [selectedCategory, setSelectedCategory] = useState<string>("");
   const [billerSearch, setBillerSearch] = useState<string>("");
+  const [debouncedBillerSearch, setDebouncedBillerSearch] = useState<string>("");
   const [billerDropdownOpen, setBillerDropdownOpen] = useState<boolean>(false);
+  const [visibleBillerLimit, setVisibleBillerLimit] = useState<number>(INITIAL_VISIBLE_BILLERS);
   const [selectedBillerId, setSelectedBillerId] = useState<string>("");
+
+  const billerSchemaCacheRef = useRef<Map<string, UtilityBiller>>(new Map());
+  const billerAbortRef = useRef<AbortController | null>(null);
 
   // Step 3 & 4: Dynamic Input Form
   const [formValues, setFormValues] = useState<Record<string, string>>({});
@@ -144,31 +241,114 @@ export default function UtilityBillPaymentsPage() {
   const [syncingStatus, setSyncingStatus] = useState(false);
   const [reportRefreshTick, setReportRefreshTick] = useState(0);
 
-  const loadCatalog = useCallback(async () => {
-    setLoadingCatalog(true);
-    try {
-      const cat = await utilityBbpsApi.getCatalog();
-      setCategories(cat.categories || []);
-      setBillers(cat.billers || []);
-      setLocalWalletBalance(cat.wallet_balance || 0);
-      setMpinConfig(cat.mpin_config || null);
-      setCredentialsConfigured(cat.credentials_configured);
-      setWalletBalance(cat.wallet_balance || 0);
+  // Debounce biller search input (<300ms target responsiveness without thrashing)
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedBillerSearch(billerSearch);
+      setVisibleBillerLimit(INITIAL_VISIBLE_BILLERS);
+    }, 150);
+    return () => clearTimeout(t);
+  }, [billerSearch]);
 
-      const firstCat = (cat.categories || []).find((c) => c.is_enabled);
+  const loadCatalog = useCallback(async (opts?: { forceRefresh?: boolean }) => {
+    const force = Boolean(opts?.forceRefresh);
+    const cached = !force ? readScopedBbpsDirectoryCache() : null;
+    if (cached) {
+      setCategories(cached.categories);
+      setBillers(cached.billers);
+      setCredentialsConfigured(cached.credentialsConfigured);
+      if (cached.mpinConfig) setMpinConfig(cached.mpinConfig);
+      const firstCachedCat = cached.categories.find((c) => c.is_enabled);
+      if (firstCachedCat) {
+        setSelectedCategory((prev) => prev || firstCachedCat.category_code);
+      }
+      setLoadingCategories(false);
+      setLoadingBillers(false);
+      setRefreshingDirectory(true);
+      if (cached.stale) {
+        setStaleDirectoryNotice("Refreshing cached biller directory...");
+      }
+    } else {
+      setLoadingCategories(true);
+      setLoadingBillers(true);
+      setStaleDirectoryNotice(null);
+    }
+
+    try {
+      // Independent parallel calls: lightweight categories (~1.5KB) + slim biller directory (~18KB, no bulky schemas/wallet block)
+      const catsPromise = utilityBbpsApi.getCatalog({
+        include_billers: false,
+        include_schemas: false,
+        include_wallet: false,
+        include_mpin: false,
+        force_refresh: force,
+      });
+      const dirPromise = utilityBbpsApi.getCatalog({
+        include_billers: true,
+        include_schemas: false,
+        include_wallet: false,
+        include_mpin: false,
+        force_refresh: force,
+      });
+
+      const catMeta = await catsPromise;
+      if (Array.isArray(catMeta.categories) && catMeta.categories.length > 0) {
+        setCategories(catMeta.categories);
+        setCredentialsConfigured(catMeta.credentials_configured);
+        const firstCat = catMeta.categories.find((c) => c.is_enabled);
+        if (firstCat) {
+          setSelectedCategory((prev) => prev || firstCat.category_code);
+        }
+        setLoadingCategories(false);
+      }
+
+      const dir = await dirPromise;
+      const resolvedCats = (dir.categories && dir.categories.length > 0) ? dir.categories : (catMeta.categories || []);
+      setCategories(resolvedCats);
+      setBillers((prev) => {
+        // Preserve already-fetched detailed biller schemas in memory if present
+        const hydrated = billerSchemaCacheRef.current;
+        return (dir.billers || []).map((b) => hydrated.get(`${b.category_code}:${b.biller_id}`) || b);
+      });
+      setCredentialsConfigured(dir.credentials_configured);
+      if (dir.mpin_config) setMpinConfig(dir.mpin_config);
+      if (dir.wallet_balance !== null && dir.wallet_balance !== undefined) {
+        setWalletBalance(dir.wallet_balance);
+      }
+      const firstCat = resolvedCats.find((c) => c.is_enabled);
       if (firstCat) {
         setSelectedCategory((prev) => prev || firstCat.category_code);
       }
+
+      if (dir.stale) {
+        setStaleDirectoryNotice("Showing cached provider directory while upstream directory refresh recovers.");
+      } else {
+        setStaleDirectoryNotice(null);
+        writeScopedBbpsDirectoryCache({
+          categories: resolvedCats,
+          billers: dir.billers || [],
+          credentialsConfigured: dir.credentials_configured,
+          mpinConfig: dir.mpin_config || mpinConfig,
+        });
+      }
     } catch (err) {
-      setErrorBanner(extractUtilityError(err, "Unable to load utility services catalog."));
+      if (cached) {
+        setStaleDirectoryNotice("Showing cached biller directory; live refresh failed.");
+      } else {
+        setErrorBanner(extractUtilityError(err, "Unable to load utility services catalog."));
+      }
     } finally {
-      setLoadingCatalog(false);
+      setLoadingCategories(false);
+      setLoadingBillers(false);
+      setRefreshingDirectory(false);
     }
   }, [setWalletBalance]);
 
   useEffect(() => {
-    loadCatalog();
-  }, [loadCatalog]);
+    void loadCatalog();
+    // Wallet balance loads independently (coalesced with RetailerLayout syncBalance)
+    syncBalance?.();
+  }, [loadCatalog, syncBalance]);
 
   const activeCategoryObj = useMemo(
     () => categories.find((c) => c.category_code === selectedCategory) || null,
@@ -176,13 +356,13 @@ export default function UtilityBillPaymentsPage() {
   );
 
   const categoryBillers = useMemo(() => {
-    const q = billerSearch.trim().toLowerCase();
+    const q = debouncedBillerSearch.trim().toLowerCase();
     return billers.filter(
       (b) =>
         b.category_code === selectedCategory &&
         (!q || b.biller_name.toLowerCase().includes(q) || b.biller_id.toLowerCase().includes(q))
     );
-  }, [billers, billerSearch, selectedCategory]);
+  }, [billers, debouncedBillerSearch, selectedCategory]);
 
   const activeBiller = useMemo(
     () => billers.find((b) => b.category_code === selectedCategory && b.biller_id === selectedBillerId) || null,
@@ -205,18 +385,18 @@ export default function UtilityBillPaymentsPage() {
   }, []);
 
   const handleSelectCategory = (catCode: string) => {
+    billerAbortRef.current?.abort();
+    setLoadingBillerDetail(false);
     setSelectedCategory(catCode);
     setBillerSearch("");
+    setDebouncedBillerSearch("");
+    setVisibleBillerLimit(INITIAL_VISIBLE_BILLERS);
     setBillerDropdownOpen(false);
     setSelectedBillerId("");
     resetWorkflowState();
   };
 
-  const handleSelectBiller = (bId: string) => {
-    setSelectedBillerId(bId);
-    setBillerDropdownOpen(false);
-    resetWorkflowState();
-    const target = billers.find((b) => b.category_code === selectedCategory && b.biller_id === bId);
+  const applyBillerDefaults = useCallback((target: UtilityBiller) => {
     if (target?.input_schema?.fields) {
       const defaults: Record<string, string> = {};
       for (const f of target.input_schema.fields) {
@@ -224,6 +404,71 @@ export default function UtilityBillPaymentsPage() {
       }
       setFormValues(defaults);
     }
+  }, []);
+
+  const handleSelectBiller = (bId: string) => {
+    setSelectedBillerId(bId);
+    setBillerDropdownOpen(false);
+    resetWorkflowState();
+    billerAbortRef.current?.abort();
+
+    if (!bId) {
+      setLoadingBillerDetail(false);
+      return;
+    }
+
+    const cacheKey = `${selectedCategory}:${bId}`;
+    const cachedDetailed = billerSchemaCacheRef.current.get(cacheKey);
+    const current = cachedDetailed || billers.find((b) => b.category_code === selectedCategory && b.biller_id === bId);
+    const hasFieldsLoaded =
+      Boolean(current?.input_schema?.fields?.length) && !current?.input_schema?.fields_deferred;
+
+    if (current && hasFieldsLoaded) {
+      if (cachedDetailed) {
+        setBillers((prev) => prev.map((b) => (b.category_code === selectedCategory && b.biller_id === bId ? cachedDetailed : b)));
+      }
+      applyBillerDefaults(current);
+      setLoadingBillerDetail(false);
+      return;
+    }
+
+    // Load detailed biller parameters on demand ONLY after selection (with obsolete-request cancellation)
+    const ctrl = new AbortController();
+    billerAbortRef.current = ctrl;
+    setLoadingBillerDetail(true);
+
+    utilityBbpsApi
+      .getCatalog(
+        {
+          category_code: selectedCategory,
+          biller_id: bId,
+          include_schemas: true,
+          include_wallet: false,
+          include_mpin: true,
+        },
+        { signal: ctrl.signal }
+      )
+      .then((res) => {
+        if (ctrl.signal.aborted) return;
+        if (res.mpin_config) setMpinConfig(res.mpin_config);
+        const detailed = (res.billers || []).find((b) => b.biller_id === bId);
+        if (detailed) {
+          billerSchemaCacheRef.current.set(cacheKey, detailed);
+          setBillers((prev) =>
+            prev.map((b) => (b.category_code === selectedCategory && b.biller_id === bId ? detailed : b))
+          );
+          applyBillerDefaults(detailed);
+        }
+      })
+      .catch((err) => {
+        if (ctrl.signal.aborted || err?.name === "CanceledError" || err?.code === "ERR_CANCELED") return;
+        setErrorBanner(extractUtilityError(err, "Unable to load selected biller parameters."));
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) {
+          setLoadingBillerDetail(false);
+        }
+      });
   };
 
   const visibleFields: DynamicInputField[] = useMemo(() => {
@@ -314,7 +559,7 @@ export default function UtilityBillPaymentsPage() {
       setFetchedBill(res.bill);
       setConfirmedAmountInput(String(res.bill.bill_amount));
       if (res.bill.available_wallet_balance !== undefined) {
-        setLocalWalletBalance(res.bill.available_wallet_balance);
+        setWalletBalance(res.bill.available_wallet_balance);
       }
     } catch (err) {
       setErrorBanner(extractUtilityError(err, "Unable to fetch bill details from the biller."));
@@ -405,8 +650,7 @@ export default function UtilityBillPaymentsPage() {
       setTxnResult(res.transaction);
       setStatusModalTxn(res.transaction);
       setReportRefreshTick((n) => n + 1);
-      syncBalance?.();
-      loadCatalog();
+      syncBalance?.(true);
       return true;
     } catch (err) {
       const e = err as { code?: string; response?: { status?: number } };
@@ -426,8 +670,7 @@ export default function UtilityBillPaymentsPage() {
           setTxnResult(statusRes.transaction);
           setStatusModalTxn(statusRes.transaction);
           setReportRefreshTick((n) => n + 1);
-          syncBalance?.();
-          loadCatalog();
+          syncBalance?.(true);
         } catch {
           const pendingFallback = buildPendingVerificationFallback(
             fetchedBill,
@@ -466,8 +709,7 @@ export default function UtilityBillPaymentsPage() {
       setStatusModalTxn((prev) => (prev?.order_id === targetOrderId ? res.transaction : prev));
       setReceiptTxn((prev) => (prev?.order_id === targetOrderId ? res.transaction : prev));
       setReportRefreshTick((n) => n + 1);
-      syncBalance?.();
-      loadCatalog();
+      syncBalance?.(true);
     } catch (err) {
       setErrorBanner(extractUtilityError(err, "Failed to verify status with provider."));
     } finally {
@@ -586,6 +828,23 @@ export default function UtilityBillPaymentsPage() {
           </div>
         )}
 
+        {staleDirectoryNotice && (
+          <div className="p-3 rounded-xl border border-[#FF9933]/40 bg-[#FFF4E8] text-[#7C3A00] text-xs flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Clock className="w-4 h-4 text-[#FF9933] shrink-0" />
+              <span>{staleDirectoryNotice}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadCatalog({ forceRefresh: true })}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-[#FF9933]/40 text-[11px] font-bold text-[#A20A3A] hover:bg-[#FAF8F9] shrink-0"
+            >
+              <RefreshCw className={`w-3 h-3 ${refreshingDirectory ? "animate-spin" : ""}`} />
+              Refresh
+            </button>
+          </div>
+        )}
+
         {errorBanner && (
           <div className="p-3.5 rounded-xl border border-rose-200 bg-rose-50 text-rose-800 text-xs flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
@@ -614,12 +873,20 @@ export default function UtilityBillPaymentsPage() {
                   </span>
                   <h2 className="text-sm font-bold text-[#1E1B1C]">Select Utility Service Category</h2>
                 </div>
-                <span className="text-[11px] font-medium text-[#5C5559] bg-[#FAF8F9] border border-[#E6E1E4] px-2.5 py-0.5 rounded-full">
-                  Verified provider categories
-                </span>
+                <div className="flex items-center gap-2">
+                  {refreshingDirectory && (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#A20A3A] bg-[#FAF8F9] border border-[#E6E1E4] px-2.5 py-0.5 rounded-full">
+                      <RefreshCw className="w-3 h-3 animate-spin" />
+                      Refreshing directory...
+                    </span>
+                  )}
+                  <span className="text-[11px] font-medium text-[#5C5559] bg-[#FAF8F9] border border-[#E6E1E4] px-2.5 py-0.5 rounded-full">
+                    Verified provider categories
+                  </span>
+                </div>
               </div>
 
-              {loadingCatalog ? (
+              {loadingCategories ? (
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-7 gap-2.5">
                   {Array.from({ length: 7 }).map((_, idx) => (
                     <div
@@ -702,8 +969,14 @@ export default function UtilityBillPaymentsPage() {
 
                 {/* Search & Biller Select with Official Brand Logos */}
                 <div className="space-y-2.5">
-                  <label className="ent-label !text-[#1E1B1C]" htmlFor="biller-search-input">
-                    Search & Select Biller / Provider ({categoryBillers.length})
+                  <label className="ent-label !text-[#1E1B1C] flex items-center justify-between gap-2" htmlFor="biller-search-input">
+                    <span>Search &amp; Select Biller / Provider ({categoryBillers.length})</span>
+                    {loadingBillers && (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#A20A3A]">
+                        <RefreshCw className="w-3 h-3 animate-spin" />
+                        Loading billers...
+                      </span>
+                    )}
                   </label>
                   <div className="relative">
                     <Search className="w-3.5 h-3.5 text-[#5C5559] absolute left-3 top-3" />
@@ -807,13 +1080,18 @@ export default function UtilityBillPaymentsPage() {
                             Close
                           </button>
                         </div>
-                        {categoryBillers.length === 0 ? (
+                        {loadingBillers && categoryBillers.length === 0 ? (
+                          <div className="p-4 text-xs text-center text-[#5C5559] flex items-center justify-center gap-2">
+                            <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#A20A3A]" />
+                            <span>Loading billers...</span>
+                          </div>
+                        ) : categoryBillers.length === 0 ? (
                           <p className="px-3 py-4 text-xs text-center text-[#5C5559]">
                             No billers match &ldquo;{billerSearch}&rdquo; in {activeCategoryObj?.category_name || "this category"}.
                           </p>
                         ) : (
                           <div className="max-h-64 overflow-y-auto divide-y divide-[#E6E1E4]">
-                            {categoryBillers.map((b) => {
+                            {categoryBillers.slice(0, visibleBillerLimit).map((b) => {
                               const isSelected = b.biller_id === selectedBillerId;
                               return (
                                 <button
@@ -849,6 +1127,17 @@ export default function UtilityBillPaymentsPage() {
                                 </button>
                               );
                             })}
+                            {categoryBillers.length > visibleBillerLimit && (
+                              <div className="p-2 text-center bg-[#FAF8F9]">
+                                <button
+                                  type="button"
+                                  onClick={() => setVisibleBillerLimit((v) => v + 60)}
+                                  className="text-[11px] font-bold text-[#A20A3A] hover:underline"
+                                >
+                                  Show more providers ({categoryBillers.length - visibleBillerLimit} remaining)
+                                </button>
+                              </div>
+                            )}
                           </div>
                         )}
                       </div>
@@ -890,7 +1179,18 @@ export default function UtilityBillPaymentsPage() {
                       )}
                     </div>
 
-                    {!activeBiller.input_schema.supports_bill_fetch && (
+                    {loadingBillerDetail && (
+                      <div className="p-3 rounded-xl border border-[#E6E1E4] bg-[#FAF8F9] space-y-2.5 animate-pulse">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-[#A20A3A]">
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                          <span>Loading selected biller details...</span>
+                        </div>
+                        <div className="h-9 rounded-lg bg-[#E6E1E4]" />
+                        <div className="h-9 rounded-lg bg-[#E6E1E4]" />
+                      </div>
+                    )}
+
+                    {!loadingBillerDetail && !activeBiller.input_schema.supports_bill_fetch && (
                       <div className="p-2.5 rounded-lg bg-[#FFF4E8] border border-[#FF9933]/40 text-[11px] text-[#7C3A00] flex items-center gap-2">
                         <Info className="w-4 h-4 text-[#FF9933] shrink-0" />
                         <span>

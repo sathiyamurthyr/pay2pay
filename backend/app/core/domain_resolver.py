@@ -191,6 +191,21 @@ async def resolve_domain_context(request: Request, db: Optional[AsyncSession] = 
     if cached and (now - cached[0]) < _CACHE_TTL_SECONDS:
         return cached[1]
 
+    # Shared cross-worker Redis/L1 check before hitting DB (only when db bind is default/non-test or general lookup)
+    shared_hit = None
+    if db is None:
+        from app.core.redis_cache import CentralizedCacheManager
+        shared_hit = await CentralizedCacheManager.get_json(0, "domain_ctx", cache_key)
+    else:
+        bind_url = str(getattr(db.get_bind(), "url", "") or "")
+        if "sqlite" not in bind_url.lower():
+            from app.core.redis_cache import CentralizedCacheManager
+            shared_hit = await CentralizedCacheManager.get_json(0, "domain_ctx", cache_key)
+    if isinstance(shared_hit, dict) and shared_hit.get("cmp_ref_id"):
+        ctx_cached = DomainCompanyContext(**shared_hit)
+        _DOMAIN_CACHE[cache_key] = (now, ctx_cached)
+        return ctx_cached
+
     if db is None:
         from app.core.database import AsyncSessionLocal
         async with AsyncSessionLocal() as temp_db:
@@ -200,6 +215,13 @@ async def resolve_domain_context(request: Request, db: Optional[AsyncSession] = 
 
     if ctx:
         _DOMAIN_CACHE[cache_key] = (now, ctx)
+        try:
+            bind_url = str(getattr(db.get_bind(), "url", "") or "") if db is not None else ""
+            if "sqlite" not in bind_url.lower():
+                from app.core.redis_cache import CentralizedCacheManager
+                await CentralizedCacheManager.set_json(0, "domain_ctx", cache_key, ctx.model_dump(), ttl_sec=300)
+        except Exception:
+            pass
         return ctx
 
     logger.warning(f"[resolve_domain_context] Unmapped host '{host}' (effective='{effective_host}', port='{port}')")

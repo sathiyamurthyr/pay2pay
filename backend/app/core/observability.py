@@ -65,6 +65,7 @@ class MetricsCollector:
             "rps_1m_avg": rps,
             "latency_ms": {"p50": _pct(50), "p95": _pct(95), "p99": _pct(99), "samples": n},
             "errors": {"status_4xx": cls.status_4xx, "status_5xx": cls.status_5xx, "rate_limited_429": cls.rate_limited, "server_error_rate_pct": error_rate},
+            "cache": CentralizedCacheManager.stats(),
         }
 
 
@@ -142,8 +143,11 @@ async def get_observability_metrics(payload: dict = Depends(get_current_token_pa
     role_str = str(payload.get("role") or payload.get("user_type") or "").upper()
     if not (roles.intersection({"ADMIN", "SUPER_ADMIN", "PLATFORM_ADMIN", "OPERATIONS_ADMIN"}) or role_str in ("ADMIN", "SUPER_ADMIN")):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin privileges required.")
+    from app.application.utility_bbps_service import UtilityBbpsService
+
     return {
         "metrics": MetricsCollector.snapshot(),
+        "bbps_catalog": UtilityBbpsService.get_telemetry(),
         "db_pool": get_db_pool_stats(),
         "redis": await CentralizedCacheManager.health(),
     }

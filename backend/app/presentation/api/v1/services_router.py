@@ -355,6 +355,11 @@ async def toggle_platform_service(
         db.add(new_rec)
 
     await db.commit()
+    try:
+        from app.application.utility_bbps_service import UtilityBbpsService
+        await UtilityBbpsService.invalidate_company_catalog_cache(int(target_comp_ref))
+    except Exception:
+        pass
 
     # 2. Also execute Stored Procedure if available
     try:

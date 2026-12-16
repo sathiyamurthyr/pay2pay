@@ -568,3 +568,154 @@ async def test_utility_pay_mpin_verification_no_leak_timeout_and_isolation(utili
             async with session_maker() as db:
                 w1 = (await db.execute(select(RetailerWalletModel).where(RetailerWalletModel.retailer_id == utility_db["r1a"]))).scalars().first()
                 assert float(w1.wallet_balance) == pytest.approx(24000.0)
+
+
+@pytest.mark.asyncio
+async def test_utility_catalog_caching_isolation_payload_shaping_and_resilience(utility_db):
+    """
+    Verifies:
+    1. Cold MISS -> Warm HIT cache lifecycle with slim directory, categories-only & single biller schema loading.
+    2. Strict tenant/company & domain cache isolation (Company 1 cache never leaks to Company 2).
+    3. Wallet balance is NEVER cached stale (realtime balance changes reflect immediately on HIT).
+    4. Stale fallback serves read-only directory on upstream error while keeping write flows fail-closed.
+    5. Cross-worker cache invalidation bumps version immediately.
+    """
+    from app.application.utility_bbps_service import UtilityBbpsService
+    from app.core.redis_cache import CentralizedCacheManager
+    from app.infrastructure.db.customer_models import CustomerServiceConfigurationModel
+    from sqlalchemy import select as sa_select
+
+    CentralizedCacheManager._local._data.clear()
+    await UtilityBbpsService.invalidate_company_catalog_cache(1)
+    await UtilityBbpsService.invalidate_company_catalog_cache(2)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        h1a = {"Authorization": f"Bearer {utility_db['tok_r1a']}", "x-domain": "login.near4you.store"}
+        h2a = {"Authorization": f"Bearer {utility_db['tok_r2a']}", "x-domain": "login.smspay.store"}
+
+        # 1. Categories-only lightweight call (cold MISS -> warm HIT)
+        c1 = await client.get(
+            "/api/v1/bbps/utility/catalog?include_billers=false&include_schemas=false&include_wallet=false&include_mpin=false",
+            headers=h1a,
+        )
+        assert c1.status_code == 200
+        d1 = c1.json()
+        assert d1["cache_status"] == "MISS"
+        assert d1["billers"] == []
+        assert d1["wallet_balance"] is None
+        assert len(d1["categories"]) == 7
+
+        c2 = await client.get(
+            "/api/v1/bbps/utility/catalog?include_billers=false&include_schemas=false&include_wallet=false&include_mpin=false",
+            headers=h1a,
+        )
+        assert c2.status_code == 200
+        assert c2.json()["cache_status"].startswith("HIT_")
+
+        # 2. Slim directory payload omits bulky fields[] while full single-biller fetch hydrates fields[]
+        slim = await client.get(
+            "/api/v1/bbps/utility/catalog?include_billers=true&include_schemas=false&include_wallet=false&include_mpin=false",
+            headers=h1a,
+        )
+        assert slim.status_code == 200
+        slim_data = slim.json()
+        assert slim_data["schemas_included"] is False
+        assert len(slim_data["billers"]) >= 180
+        first_b = slim_data["billers"][0]
+        assert first_b["input_schema"]["fields"] == []
+        assert first_b["input_schema"].get("fields_deferred") is True
+
+        # 3. Pagination + Search
+        paged = await client.get(
+            f"/api/v1/bbps/utility/catalog?category_code={first_b['category_code']}&include_schemas=false&include_wallet=false&search={first_b['biller_id']}&page=1&page_size=5",
+            headers=h1a,
+        )
+        assert paged.status_code == 200
+        p_data = paged.json()
+        assert p_data["total_billers"] >= 1
+        assert len(p_data["billers"]) <= 5
+
+        # 4. On-demand single biller schema fetch
+        detail = await client.get(
+            f"/api/v1/bbps/utility/catalog?category_code={first_b['category_code']}&biller_id={first_b['biller_id']}&include_schemas=true&include_wallet=false&include_mpin=true",
+            headers=h1a,
+        )
+        assert detail.status_code == 200
+        det_data = detail.json()
+        assert det_data["schemas_included"] is True
+        assert len(det_data["billers"]) == 1
+        assert len(det_data["billers"][0]["input_schema"]["fields"]) >= 1
+
+        # 5. Company 2 (SMSPAY) isolation: cache is isolated and disabling Co 2 BBPS blocks only Co 2
+        c_co2 = await client.get(
+            "/api/v1/bbps/utility/catalog?include_schemas=false&include_wallet=false&include_mpin=false",
+            headers=h2a,
+        )
+        assert c_co2.status_code == 200
+        d_co2 = c_co2.json()
+        assert d_co2["company_ref_id"] == 2
+        assert d_co2["cache_status"] == "MISS"
+
+        async with utility_db["session_maker"]() as sess:
+            sess.add(
+                CustomerServiceConfigurationModel(
+                    public_id=uuid.uuid4(),
+                    tenant_id=uuid.UUID("fa480c2d-2725-43bd-a7ba-6fc60a89a1cb"),
+                    company_ref_id=2,
+                    service_code="BBPS",
+                    service_name="Utility Bill Payments",
+                    is_enabled=False,
+                    config_status="DISABLED",
+                    is_deleted=False,
+                )
+            )
+            await sess.commit()
+        await UtilityBbpsService.invalidate_company_catalog_cache(2)
+        c_co2_dis = await client.get("/api/v1/bbps/utility/catalog", headers=h2a)
+        assert c_co2_dis.status_code == 403
+        # Company 1 cache remains unaffected & accessible
+        c_co1_ok = await client.get(
+            "/api/v1/bbps/utility/catalog?include_schemas=false&include_wallet=false&include_mpin=false",
+            headers=h1a,
+        )
+        assert c_co1_ok.status_code == 200
+
+        # 6. Wallet balance MUST ALWAYS reflect live DB (never cached stale on directory HIT)
+        live1 = await client.get("/api/v1/bbps/utility/catalog?category_code=ELECTRICITY", headers=h1a)
+        assert live1.status_code == 200
+        bal_before = float(live1.json()["wallet_balance"])
+        async with utility_db["session_maker"]() as sess:
+            w = (
+                await sess.execute(
+                    sa_select(RetailerWalletModel).where(RetailerWalletModel.retailer_id == utility_db["r1a"])
+                )
+            ).scalars().first()
+            w.wallet_balance = float(w.wallet_balance) + 777.0
+            await sess.commit()
+        live2 = await client.get("/api/v1/bbps/utility/catalog?category_code=ELECTRICITY", headers=h1a)
+        assert live2.status_code == 200
+        assert live2.json()["cache_status"].startswith("HIT_")
+        assert float(live2.json()["wallet_balance"]) == pytest.approx(bal_before + 777.0)
+
+        # 7. Stale cache resilience when force_refresh fails upstream/DB
+        with patch.object(UtilityBbpsService, "ensure_company_utility_ready", side_effect=RuntimeError("Transient DB blip")):
+            stale_res = await client.get(
+                "/api/v1/bbps/utility/catalog?include_billers=true&include_schemas=false&include_wallet=false&include_mpin=false&force_refresh=true",
+                headers=h1a,
+            )
+        assert stale_res.status_code == 200
+        assert stale_res.json()["stale"] is True
+        assert stale_res.json()["cache_status"] == "STALE_CACHE"
+
+        # 8. Cache invalidation triggers fresh MISS
+        await UtilityBbpsService.invalidate_company_catalog_cache(1)
+        after_inv = await client.get(
+            "/api/v1/bbps/utility/catalog?include_billers=false&include_schemas=false&include_wallet=false&include_mpin=false",
+            headers=h1a,
+        )
+        assert after_inv.status_code == 200
+        assert after_inv.json()["cache_status"] == "MISS"
+
+        telem = UtilityBbpsService.get_telemetry()
+        assert telem["catalog_requests"] >= 7
+        assert telem["catalog_stale_serves"] >= 1

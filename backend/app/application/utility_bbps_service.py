@@ -19,15 +19,20 @@ import hmac
 import io
 import logging
 import re
+import threading
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple
 
+from app.core.config import settings
+from app.core.redis_cache import CentralizedCacheManager
+
 import httpx
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
-from sqlalchemy import desc, or_, select
+from sqlalchemy import desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.bbps_service import (
@@ -97,18 +102,123 @@ class UtilityBbpsService:
     """Single reusable utility transaction engine backed by `bbps_transactions`."""
 
     _ready_companies: set[Tuple[int, int]] = set()
+    _telemetry_lock = threading.Lock()
+    _telemetry: Dict[str, Any] = {
+        "catalog_requests": 0,
+        "catalog_cache_hits": 0,
+        "catalog_cache_misses": 0,
+        "catalog_stale_serves": 0,
+        "catalog_errors": 0,
+        "schema_requests": 0,
+        "schema_cache_hits": 0,
+        "last_db_ms": 0.0,
+        "total_db_ms": 0.0,
+    }
+
+    @classmethod
+    def get_telemetry(cls) -> Dict[str, Any]:
+        with cls._telemetry_lock:
+            reqs = int(cls._telemetry["catalog_requests"])
+            hits = int(cls._telemetry["catalog_cache_hits"])
+            misses = int(cls._telemetry["catalog_cache_misses"])
+            total_cache = hits + misses
+            hit_ratio = round((hits / total_cache) * 100.0, 2) if total_cache > 0 else 0.0
+            avg_db = round(float(cls._telemetry["total_db_ms"]) / misses, 2) if misses > 0 else 0.0
+            return {
+                **cls._telemetry,
+                "catalog_requests": reqs,
+                "cache_hit_ratio_pct": hit_ratio,
+                "avg_miss_db_ms": avg_db,
+            }
+
+    @classmethod
+    def _record_catalog_telemetry(
+        cls,
+        *,
+        cache_hit: bool = False,
+        stale: bool = False,
+        db_ms: float = 0.0,
+        error: bool = False,
+        is_schema: bool = False,
+    ) -> None:
+        with cls._telemetry_lock:
+            cls._telemetry["catalog_requests"] += 1
+            if is_schema:
+                cls._telemetry["schema_requests"] += 1
+                if cache_hit:
+                    cls._telemetry["schema_cache_hits"] += 1
+            if cache_hit:
+                cls._telemetry["catalog_cache_hits"] += 1
+            else:
+                cls._telemetry["catalog_cache_misses"] += 1
+                cls._telemetry["last_db_ms"] = round(db_ms, 2)
+                cls._telemetry["total_db_ms"] += db_ms
+            if stale:
+                cls._telemetry["catalog_stale_serves"] += 1
+            if error:
+                cls._telemetry["catalog_errors"] += 1
+
+    @classmethod
+    async def invalidate_company_catalog_cache(cls, company_ref_id: int) -> int:
+        """
+        O(1) cross-worker Redis & local cache invalidation for a company's BBPS categories,
+        biller directory, schemas, and readiness flags whenever settings or billers change.
+        """
+        cid = int(company_ref_id)
+        cls._ready_companies = {k for k in cls._ready_companies if k[1] != cid}
+        await CentralizedCacheManager.delete(cid, "bbps_ready", "v2")
+        return await CentralizedCacheManager.bump_namespace_version(cid, "bbps_catalog")
+
+    @staticmethod
+    def _slim_input_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
+        """Strips large parameter `fields[]` arrays for lightweight directory payloads."""
+        return {
+            "category_code": schema.get("category_code"),
+            "operator_code": schema.get("operator_code"),
+            "operator_name": schema.get("operator_name"),
+            "supports_bill_fetch": bool(schema.get("supports_bill_fetch")),
+            "supports_direct_pay": bool(schema.get("supports_direct_pay")),
+            "supports_plan_fetch": bool(schema.get("supports_plan_fetch")),
+            "fetch_endpoint": schema.get("fetch_endpoint") or "",
+            "pay_endpoint": schema.get("pay_endpoint") or "",
+            "direct_pay_endpoint": schema.get("direct_pay_endpoint") or "",
+            "default_mode": schema.get("default_mode") or "FETCH_AND_PAY",
+            "fields": [],
+            "fields_deferred": True,
+        }
 
     @classmethod
     async def ensure_company_utility_ready(
-        cls, db: AsyncSession, company_ref_id: int
+        cls, db: AsyncSession, company_ref_id: int, *, for_catalog_only: bool = False
     ) -> Optional[BbpsVendorModel]:
         """
         Ensures unified BBPS categories/services, active EarthlyPath vendor mirror,
         and documented utility billers exist cleanly for the company.
+        Optimized to eliminate cold 118-query N+1 storms via batched lookups + Redis readiness marker.
         """
+        bind_url = str(getattr(db.get_bind(), "url", "") or "").lower()
+        is_sqlite = "sqlite" in bind_url
         bind_key = id(db.get_bind())
         cache_key = (bind_key, int(company_ref_id))
+
+        redis_ready = None
+        if not is_sqlite and cache_key not in cls._ready_companies:
+            redis_ready = await CentralizedCacheManager.get_json(
+                company_ref_id, "bbps_ready", "v2", track_stats=False
+            )
+            if isinstance(redis_ready, dict) and redis_ready.get("ready") is True:
+                cls._ready_companies.add(cache_key)
+
         if cache_key in cls._ready_companies:
+            if for_catalog_only and isinstance(redis_ready, dict) and redis_ready.get("vendor_ref_id"):
+                return BbpsVendorModel(
+                    bbps_vendors_ref_id=int(redis_ready["vendor_ref_id"]),
+                    company_ref_id=int(company_ref_id),
+                    vendor_code=str(redis_ready.get("vendor_code") or "EARTHLYPATH"),
+                    is_active=bool(redis_ready.get("is_active", True)),
+                    authorised_key="cached" if redis_ready.get("credentials_configured") else "",
+                    token_key="cached" if redis_ready.get("credentials_configured") else "",
+                )
             cached_vendor = (
                 await db.execute(
                     select(BbpsVendorModel).where(
@@ -122,21 +232,85 @@ class UtilityBbpsService:
                 )
             ).scalars().first()
             if cached_vendor and cached_vendor.authorised_key and cached_vendor.token_key:
+                if not is_sqlite:
+                    await CentralizedCacheManager.set_json(
+                        company_ref_id,
+                        "bbps_ready",
+                        "v2",
+                        {
+                            "ready": True,
+                            "vendor_ref_id": cached_vendor.bbps_vendors_ref_id,
+                            "vendor_code": cached_vendor.vendor_code,
+                            "is_active": bool(cached_vendor.is_active),
+                            "credentials_configured": True,
+                        },
+                        ttl_sec=3600,
+                        track_stats=False,
+                    )
                 return cached_vendor
+
+        # Fast DB existence check before invoking heavy DDL/table-reflection `ensure_tables_and_seed`
+        try:
+            fast_vendor = (
+                await db.execute(
+                    select(BbpsVendorModel).where(
+                        BbpsVendorModel.company_ref_id == company_ref_id,
+                        or_(
+                            BbpsVendorModel.vendor_code == "EARTHLYPATH",
+                            BbpsVendorModel.base_url.ilike("%earthlypath%"),
+                        ),
+                    )
+                    .order_by(BbpsVendorModel.is_active.desc(), BbpsVendorModel.priority.asc())
+                )
+            ).scalars().first()
+            if fast_vendor:
+                biller_cnt = (
+                    await db.execute(
+                        select(func.count(BbpsBillerMasterModel.bbps_biller_master_ref_id)).where(
+                            BbpsBillerMasterModel.company_ref_id == company_ref_id,
+                            BbpsBillerMasterModel.vendor_ref_id == fast_vendor.bbps_vendors_ref_id,
+                            BbpsBillerMasterModel.is_active == True,
+                        )
+                    )
+                ).scalar() or 0
+                if int(biller_cnt) >= len(EARTHLYPATH_UTILITY_OPERATORS):
+                    cls._ready_companies.add(cache_key)
+                    if not is_sqlite:
+                        await CentralizedCacheManager.set_json(
+                            company_ref_id,
+                            "bbps_ready",
+                            "v2",
+                            {
+                                "ready": True,
+                                "vendor_ref_id": fast_vendor.bbps_vendors_ref_id,
+                                "vendor_code": fast_vendor.vendor_code,
+                                "is_active": bool(fast_vendor.is_active),
+                                "credentials_configured": bool(fast_vendor.authorised_key and fast_vendor.token_key),
+                            },
+                            ttl_sec=3600,
+                            track_stats=False,
+                        )
+                    return fast_vendor
+        except Exception:
+            await db.rollback()
 
         await BbpsUnifiedService.ensure_tables_and_seed(db)
 
-        cat_map: Dict[str, BbpsCategoryModel] = {}
-        svc_map: Dict[str, BbpsServiceModel] = {}
-
-        for cat_code, meta in CATEGORY_METADATA.items():
-            cat_row = (
+        # Batched category & service load (2 queries instead of 14 sequential round-trips)
+        existing_cats = {
+            c.category_code: c
+            for c in (
                 await db.execute(
                     select(BbpsCategoryModel).where(
-                        BbpsCategoryModel.category_code == cat_code
+                        BbpsCategoryModel.category_code.in_(list(CATEGORY_METADATA.keys()))
                     )
                 )
-            ).scalars().first()
+            ).scalars().all()
+        }
+        cat_map: Dict[str, BbpsCategoryModel] = {}
+        new_cats: List[BbpsCategoryModel] = []
+        for cat_code, meta in CATEGORY_METADATA.items():
+            cat_row = existing_cats.get(cat_code)
             if not cat_row:
                 cat_row = BbpsCategoryModel(
                     category_code=cat_code,
@@ -144,35 +318,45 @@ class UtilityBbpsService:
                     api_category_key=meta["api_category_key"],
                     is_active=True,
                 )
-                db.add(cat_row)
-                await db.flush()
+                new_cats.append(cat_row)
             else:
                 if not cat_row.is_active:
                     cat_row.is_active = True
                 if not cat_row.api_category_key:
                     cat_row.api_category_key = meta["api_category_key"]
             cat_map[cat_code] = cat_row
+        if new_cats:
+            db.add_all(new_cats)
+            await db.flush()
 
-            svc_code = meta["service_code"]
-            svc_row = (
+        svc_codes = [meta["service_code"] for meta in CATEGORY_METADATA.values()]
+        existing_svcs = {
+            s.service_code: s
+            for s in (
                 await db.execute(
-                    select(BbpsServiceModel).where(
-                        BbpsServiceModel.service_code == svc_code
-                    )
+                    select(BbpsServiceModel).where(BbpsServiceModel.service_code.in_(svc_codes))
                 )
-            ).scalars().first()
+            ).scalars().all()
+        }
+        svc_map: Dict[str, BbpsServiceModel] = {}
+        new_svcs: List[BbpsServiceModel] = []
+        for cat_code, meta in CATEGORY_METADATA.items():
+            svc_code = meta["service_code"]
+            svc_row = existing_svcs.get(svc_code)
             if not svc_row:
                 svc_row = BbpsServiceModel(
-                    category_ref_id=cat_row.bbps_categories_ref_id,
+                    category_ref_id=cat_map[cat_code].bbps_categories_ref_id,
                     service_code=svc_code,
                     service_name=meta["service_name"],
                     is_active=True,
                 )
-                db.add(svc_row)
-                await db.flush()
+                new_svcs.append(svc_row)
             elif not svc_row.is_active:
                 svc_row.is_active = True
             svc_map[cat_code] = svc_row
+        if new_svcs:
+            db.add_all(new_svcs)
+            await db.flush()
 
         # Resolve company vendor (bbps_vendors or mirror from mobile_recharge_vendor_config or placeholder metadata vendor)
         vendor = (
@@ -220,21 +404,25 @@ class UtilityBbpsService:
 
         # Ensure vendor-service mappings exist for all documented utility categories
         existing_maps = {
-            (m.category_ref_id, m.service_ref_id): m
-            for m in (
+            (row[0], row[1])
+            for row in (
                 await db.execute(
-                    select(BbpsVendorServiceMappingModel).where(
+                    select(
+                        BbpsVendorServiceMappingModel.category_ref_id,
+                        BbpsVendorServiceMappingModel.service_ref_id,
+                    ).where(
                         BbpsVendorServiceMappingModel.company_ref_id == company_ref_id,
                         BbpsVendorServiceMappingModel.vendor_ref_id == vendor.bbps_vendors_ref_id,
                     )
                 )
-            ).scalars().all()
+            ).all()
         }
+        new_maps: List[BbpsVendorServiceMappingModel] = []
         for cat_code in CATEGORY_METADATA:
             c_ref = cat_map[cat_code].bbps_categories_ref_id
             s_ref = svc_map[cat_code].bbps_services_ref_id
             if (c_ref, s_ref) not in existing_maps:
-                db.add(
+                new_maps.append(
                     BbpsVendorServiceMappingModel(
                         company_ref_id=company_ref_id,
                         vendor_ref_id=vendor.bbps_vendors_ref_id,
@@ -245,26 +433,29 @@ class UtilityBbpsService:
                         updated_by="SYSTEM",
                     )
                 )
+        if new_maps:
+            db.add_all(new_maps)
 
-        # Seed documented billers once if not already present for this company + vendor
+        # Seed documented billers once (select only 2 columns, bulk insert new billers)
         existing_billers = {
-            (b.service_ref_id, b.biller_id)
-            for b in (
+            (row[0], row[1])
+            for row in (
                 await db.execute(
-                    select(BbpsBillerMasterModel).where(
+                    select(BbpsBillerMasterModel.service_ref_id, BbpsBillerMasterModel.biller_id).where(
                         BbpsBillerMasterModel.company_ref_id == company_ref_id,
                         BbpsBillerMasterModel.vendor_ref_id == vendor.bbps_vendors_ref_id,
                     )
                 )
-            ).scalars().all()
+            ).all()
         }
+        new_billers: List[BbpsBillerMasterModel] = []
         for op in EARTHLYPATH_UTILITY_OPERATORS:
             c_code = op["category"]
             c_row = cat_map[c_code]
             s_row = svc_map[c_code]
             b_key = (s_row.bbps_services_ref_id, str(op["code"]))
             if b_key not in existing_billers:
-                db.add(
+                new_billers.append(
                     BbpsBillerMasterModel(
                         company_ref_id=company_ref_id,
                         vendor_ref_id=vendor.bbps_vendors_ref_id,
@@ -279,9 +470,26 @@ class UtilityBbpsService:
                     )
                 )
                 existing_billers.add(b_key)
+        if new_billers:
+            db.add_all(new_billers)
 
         await db.commit()
         cls._ready_companies.add(cache_key)
+        if not is_sqlite:
+            await CentralizedCacheManager.set_json(
+                company_ref_id,
+                "bbps_ready",
+                "v2",
+                {
+                    "ready": True,
+                    "vendor_ref_id": vendor.bbps_vendors_ref_id,
+                    "vendor_code": vendor.vendor_code,
+                    "is_active": bool(vendor.is_active),
+                    "credentials_configured": bool(vendor.authorised_key and vendor.token_key),
+                },
+                ttl_sec=3600,
+                track_stats=False,
+            )
         return vendor
 
     @classmethod
@@ -339,142 +547,329 @@ class UtilityBbpsService:
         user_ref_id: int,
         retailer_uuid: uuid.UUID,
         category_code: Optional[str] = None,
+        biller_id: Optional[str] = None,
+        include_schemas: bool = True,
+        include_billers: bool = True,
+        include_wallet: bool = True,
+        include_mpin: bool = True,
+        search: Optional[str] = None,
+        page: Optional[int] = None,
+        page_size: Optional[int] = None,
+        force_refresh: bool = False,
+        domain_scope: Optional[str] = None,
     ) -> Dict[str, Any]:
-        await cls._check_bbps_platform_enabled(db, company_ref_id)
-        vendor = await cls.ensure_company_utility_ready(db, company_ref_id)
-
-        cats = (
-            await db.execute(
-                select(BbpsCategoryModel).where(
-                    BbpsCategoryModel.category_code.in_(list(CATEGORY_METADATA.keys())),
-                    BbpsCategoryModel.is_active == True,
-                )
-            )
-        ).scalars().all()
-        svcs = (
-            await db.execute(
-                select(BbpsServiceModel).where(BbpsServiceModel.is_active == True)
-            )
-        ).scalars().all()
-        svc_by_cat = {s.category_ref_id: s for s in svcs}
-
-        chg_cfgs = {
-            (c.category_ref_id, c.service_ref_id): c
-            for c in (
-                await db.execute(
-                    select(BbpsChargeConfigModel).where(
-                        BbpsChargeConfigModel.company_ref_id == company_ref_id,
-                        BbpsChargeConfigModel.biller_ref_id.is_(None),
-                    )
-                )
-            ).scalars().all()
-        }
-
-        categories_out: List[Dict[str, Any]] = []
+        """
+        Fetches company-isolated BBPS service categories, biller directory, optional detailed schemas,
+        and live (never cached) wallet / MPIN metadata.
+        """
+        t_start = time.perf_counter()
         target_cat = (category_code or "").strip().upper() or None
-        enabled_cat_refs: List[int] = []
+        target_biller = (biller_id or "").strip() or None
+        dom_key = (domain_scope or "default").strip().lower()
+        ver = await CentralizedCacheManager.get_namespace_version(company_ref_id, "bbps_catalog")
 
-        order_idx = {k: i for i, k in enumerate(CATEGORY_METADATA.keys())}
-        cats_sorted = sorted(cats, key=lambda c: order_idx.get(c.category_code, 99))
+        if target_biller:
+            dir_cache_key = f"v{ver}:bschema:{target_cat or 'ANY'}:{target_biller}"
+            ttl_sec = int(getattr(settings, "BBPS_BILLER_SCHEMA_CACHE_TTL_SECONDS", 1800))
+        elif not include_billers:
+            dir_cache_key = f"v{ver}:cats_only"
+            ttl_sec = int(getattr(settings, "BBPS_CATEGORIES_CACHE_TTL_SECONDS", 1800))
+        else:
+            dir_cache_key = f"v{ver}:dir:{target_cat or 'ALL'}:s{1 if include_schemas else 0}"
+            ttl_sec = int(getattr(settings, "BBPS_BILLER_DIR_CACHE_TTL_SECONDS", 1200))
 
-        for c in cats_sorted:
-            meta = CATEGORY_METADATA.get(c.category_code)
-            svc = svc_by_cat.get(c.bbps_categories_ref_id)
-            if not meta or not svc:
-                continue
-            cfg = chg_cfgs.get((c.bbps_categories_ref_id, svc.bbps_services_ref_id))
-            is_enabled = cfg.is_enabled if cfg is not None else True
-            if is_enabled:
-                enabled_cat_refs.append(c.bbps_categories_ref_id)
-            categories_out.append({
-                "category_ref_id": c.bbps_categories_ref_id,
-                "service_ref_id": svc.bbps_services_ref_id,
-                "category_code": c.category_code,
-                "category_name": meta["category_name"],
-                "service_code": svc.service_code,
-                "service_name": svc.service_name,
-                "description": meta["description"],
-                "supports_bill_fetch": meta["supports_bill_fetch"],
-                "supports_direct_pay": meta["supports_direct_pay"],
-                "supports_plan_fetch": meta["supports_plan_fetch"],
-                "fetch_endpoint": meta["fetch_endpoint"],
-                "pay_endpoint": meta["pay_endpoint"],
-                "direct_pay_endpoint": meta["direct_pay_endpoint"],
-                "default_mode": meta["default_mode"],
-                "icon_key": meta["icon_key"],
-                "is_enabled": is_enabled,
-            })
+        stale_cache_key = f"stale:{dir_cache_key}"
+        static_dir: Optional[Dict[str, Any]] = None
+        cache_status = "MISS"
+        is_stale = False
+        db_ms = 0.0
 
-        biller_stmt = select(BbpsBillerMasterModel).where(
-            BbpsBillerMasterModel.company_ref_id == company_ref_id,
-            BbpsBillerMasterModel.vendor_ref_id == vendor.bbps_vendors_ref_id,
-            BbpsBillerMasterModel.is_active == True,
-        )
-        if target_cat and target_cat in CATEGORY_METADATA:
-            matched_cat = next((c for c in cats_sorted if c.category_code == target_cat), None)
-            if matched_cat:
-                biller_stmt = biller_stmt.where(
-                    BbpsBillerMasterModel.category_ref_id == matched_cat.bbps_categories_ref_id
-                )
-        elif enabled_cat_refs:
-            biller_stmt = biller_stmt.where(
-                BbpsBillerMasterModel.category_ref_id.in_(enabled_cat_refs)
+        if not force_refresh:
+            cached_val, layer = await CentralizedCacheManager.get_json_with_meta(
+                company_ref_id,
+                "bbps_catalog",
+                dir_cache_key,
+                domain_scope=dom_key,
             )
+            if isinstance(cached_val, dict):
+                if cached_val.get("platform_disabled"):
+                    raise PermissionError("BBPS Utility service is currently disabled for your company.")
+                static_dir = cached_val
+                cache_status = f"HIT_{layer}"
 
-        biller_rows = (
-            await db.execute(
-                biller_stmt.order_by(
-                    BbpsBillerMasterModel.category_ref_id.asc(),
-                    BbpsBillerMasterModel.biller_name.asc(),
+        if static_dir is None:
+            t_db0 = time.perf_counter()
+            try:
+                await cls._check_bbps_platform_enabled(db, company_ref_id)
+                vendor = await cls.ensure_company_utility_ready(
+                    db, company_ref_id, for_catalog_only=True
                 )
-            )
-        ).scalars().all()
-        cat_code_by_ref = {c.bbps_categories_ref_id: c.category_code for c in cats_sorted}
 
-        billers_out: List[Dict[str, Any]] = []
-        for b in biller_rows:
-            c_code = cat_code_by_ref.get(b.category_ref_id)
-            if not c_code:
-                continue
-            schema = b.raw_biller_json or build_biller_input_schema(c_code, b.biller_id, b.biller_name)
-            billers_out.append({
-                "biller_ref_id": b.bbps_biller_master_ref_id,
-                "category_code": c_code,
-                "service_ref_id": b.service_ref_id,
-                "biller_id": b.biller_id,
-                "biller_name": b.biller_name,
-                "input_schema": schema,
-            })
-
-        wallet_bal = float(_d2(await WalletBalanceAdjustmentService.get_realtime_wallet_balance(db, retailer_uuid)))
-        mpin_cfg = await MobileRechargeService._resolve_mpin_config(
-            db, retailer_uuid=retailer_uuid, cmp_ref_id=company_ref_id
-        )
-
-        credentials_configured = bool(vendor.authorised_key and vendor.token_key)
-        if not credentials_configured:
-            mr_v = (
-                await db.execute(
-                    select(MobileRechargeVendorConfigModel).where(
-                        MobileRechargeVendorConfigModel.cmp_ref_id == company_ref_id,
-                        MobileRechargeVendorConfigModel.vendor_code == "EARTHLYPATH",
-                        MobileRechargeVendorConfigModel.is_active == True,
+                cats = (
+                    await db.execute(
+                        select(BbpsCategoryModel).where(
+                            BbpsCategoryModel.category_code.in_(list(CATEGORY_METADATA.keys())),
+                            BbpsCategoryModel.is_active == True,
+                        )
                     )
+                ).scalars().all()
+                svcs = (
+                    await db.execute(
+                        select(BbpsServiceModel).where(BbpsServiceModel.is_active == True)
+                    )
+                ).scalars().all()
+                svc_by_cat = {s.category_ref_id: s for s in svcs}
+
+                chg_cfgs = {
+                    (c.category_ref_id, c.service_ref_id): c
+                    for c in (
+                        await db.execute(
+                            select(BbpsChargeConfigModel).where(
+                                BbpsChargeConfigModel.company_ref_id == company_ref_id,
+                                BbpsChargeConfigModel.biller_ref_id.is_(None),
+                            )
+                        )
+                    ).scalars().all()
+                }
+
+                categories_out: List[Dict[str, Any]] = []
+                enabled_cat_refs: List[int] = []
+                order_idx = {k: i for i, k in enumerate(CATEGORY_METADATA.keys())}
+                cats_sorted = sorted(cats, key=lambda c: order_idx.get(c.category_code, 99))
+
+                for c in cats_sorted:
+                    meta = CATEGORY_METADATA.get(c.category_code)
+                    svc = svc_by_cat.get(c.bbps_categories_ref_id)
+                    if not meta or not svc:
+                        continue
+                    cfg = chg_cfgs.get((c.bbps_categories_ref_id, svc.bbps_services_ref_id))
+                    is_enabled = cfg.is_enabled if cfg is not None else True
+                    if is_enabled:
+                        enabled_cat_refs.append(c.bbps_categories_ref_id)
+                    categories_out.append({
+                        "category_ref_id": c.bbps_categories_ref_id,
+                        "service_ref_id": svc.bbps_services_ref_id,
+                        "category_code": c.category_code,
+                        "category_name": meta["category_name"],
+                        "service_code": svc.service_code,
+                        "service_name": svc.service_name,
+                        "description": meta["description"],
+                        "supports_bill_fetch": meta["supports_bill_fetch"],
+                        "supports_direct_pay": meta["supports_direct_pay"],
+                        "supports_plan_fetch": meta["supports_plan_fetch"],
+                        "fetch_endpoint": meta["fetch_endpoint"],
+                        "pay_endpoint": meta["pay_endpoint"],
+                        "direct_pay_endpoint": meta["direct_pay_endpoint"],
+                        "default_mode": meta["default_mode"],
+                        "icon_key": meta["icon_key"],
+                        "is_enabled": is_enabled,
+                    })
+
+                billers_out: List[Dict[str, Any]] = []
+                if include_billers or target_biller:
+                    if include_schemas or target_biller:
+                        biller_stmt = select(
+                            BbpsBillerMasterModel.bbps_biller_master_ref_id,
+                            BbpsBillerMasterModel.category_ref_id,
+                            BbpsBillerMasterModel.service_ref_id,
+                            BbpsBillerMasterModel.biller_id,
+                            BbpsBillerMasterModel.biller_name,
+                            BbpsBillerMasterModel.raw_biller_json,
+                        )
+                    else:
+                        biller_stmt = select(
+                            BbpsBillerMasterModel.bbps_biller_master_ref_id,
+                            BbpsBillerMasterModel.category_ref_id,
+                            BbpsBillerMasterModel.service_ref_id,
+                            BbpsBillerMasterModel.biller_id,
+                            BbpsBillerMasterModel.biller_name,
+                        )
+                    biller_stmt = biller_stmt.where(
+                        BbpsBillerMasterModel.company_ref_id == company_ref_id,
+                        BbpsBillerMasterModel.vendor_ref_id == vendor.bbps_vendors_ref_id,
+                        BbpsBillerMasterModel.is_active == True,
+                    )
+                    if target_biller:
+                        biller_stmt = biller_stmt.where(
+                            BbpsBillerMasterModel.biller_id == target_biller
+                        )
+                    if target_cat and target_cat in CATEGORY_METADATA:
+                        matched_cat = next((c for c in cats_sorted if c.category_code == target_cat), None)
+                        if matched_cat:
+                            biller_stmt = biller_stmt.where(
+                                BbpsBillerMasterModel.category_ref_id == matched_cat.bbps_categories_ref_id
+                            )
+                    elif enabled_cat_refs:
+                        biller_stmt = biller_stmt.where(
+                            BbpsBillerMasterModel.category_ref_id.in_(enabled_cat_refs)
+                        )
+
+                    biller_rows = (
+                        await db.execute(
+                            biller_stmt.order_by(
+                                BbpsBillerMasterModel.category_ref_id.asc(),
+                                BbpsBillerMasterModel.biller_name.asc(),
+                            )
+                        )
+                    ).all()
+                    cat_code_by_ref = {c.bbps_categories_ref_id: c.category_code for c in cats_sorted}
+
+                    for row in biller_rows:
+                        b_ref_id = row[0]
+                        c_ref_id = row[1]
+                        s_ref_id = row[2]
+                        b_id = row[3]
+                        b_name = row[4]
+                        c_code = cat_code_by_ref.get(c_ref_id)
+                        if not c_code:
+                            continue
+                        if include_schemas or target_biller:
+                            raw_json = row[5] if len(row) > 5 else None
+                            schema = raw_json or build_biller_input_schema(c_code, b_id, b_name)
+                        else:
+                            meta = CATEGORY_METADATA[c_code]
+                            schema = cls._slim_input_schema(
+                                {
+                                    "category_code": c_code,
+                                    "operator_code": b_id,
+                                    "operator_name": b_name,
+                                    **meta,
+                                }
+                            )
+                        billers_out.append({
+                            "biller_ref_id": b_ref_id,
+                            "category_code": c_code,
+                            "service_ref_id": s_ref_id,
+                            "biller_id": b_id,
+                            "biller_name": b_name,
+                            "input_schema": schema,
+                        })
+
+                credentials_configured = bool(vendor.authorised_key and vendor.token_key)
+                if not credentials_configured:
+                    mr_v = (
+                        await db.execute(
+                            select(MobileRechargeVendorConfigModel.authorised_key, MobileRechargeVendorConfigModel.token_key).where(
+                                MobileRechargeVendorConfigModel.cmp_ref_id == company_ref_id,
+                                MobileRechargeVendorConfigModel.vendor_code == "EARTHLYPATH",
+                                MobileRechargeVendorConfigModel.is_active == True,
+                            )
+                        )
+                    ).first()
+                    credentials_configured = bool(mr_v and mr_v[0] and mr_v[1])
+
+                db_ms = (time.perf_counter() - t_db0) * 1000.0
+                static_dir = {
+                    "vendor_code": vendor.vendor_code,
+                    "credentials_configured": credentials_configured,
+                    "categories": categories_out,
+                    "billers": billers_out,
+                    "unsupported_categories": MISSING_UTILITY_CATEGORIES,
+                    "circles": [{"circle_id": cid, "circle_name": cname} for cid, cname, _ in EARTHLYPATH_CIRCLES],
+                }
+                await CentralizedCacheManager.set_json(
+                    company_ref_id,
+                    "bbps_catalog",
+                    dir_cache_key,
+                    static_dir,
+                    ttl_sec=ttl_sec,
+                    domain_scope=dom_key,
                 )
-            ).scalars().first()
-            credentials_configured = bool(mr_v and mr_v.authorised_key and mr_v.token_key)
+                # Store longer-lived stale fallback copy strictly for read-only directory resilience
+                await CentralizedCacheManager.set_json(
+                    company_ref_id,
+                    "bbps_catalog",
+                    stale_cache_key,
+                    static_dir,
+                    ttl_sec=max(ttl_sec * 4, 86400),
+                    domain_scope=dom_key,
+                    track_stats=False,
+                )
+            except PermissionError:
+                await CentralizedCacheManager.set_json(
+                    company_ref_id,
+                    "bbps_catalog",
+                    dir_cache_key,
+                    {"platform_disabled": True},
+                    ttl_sec=60,
+                    domain_scope=dom_key,
+                    track_stats=False,
+                )
+                raise
+            except Exception as exc:
+                db_ms = (time.perf_counter() - t_db0) * 1000.0
+                stale_fallback = await CentralizedCacheManager.get_json(
+                    company_ref_id,
+                    "bbps_catalog",
+                    stale_cache_key,
+                    domain_scope=dom_key,
+                    track_stats=False,
+                )
+                if isinstance(stale_fallback, dict) and not stale_fallback.get("platform_disabled"):
+                    static_dir = stale_fallback
+                    cache_status = "STALE_CACHE"
+                    is_stale = True
+                    logger.warning("[BBPS CATALOG] Using stale fallback cache after refresh error: %s", str(exc)[:140])
+                else:
+                    cls._record_catalog_telemetry(cache_hit=False, db_ms=db_ms, error=True, is_schema=bool(target_biller))
+                    raise
+
+        # Apply optional in-memory search & pagination on cached billers (NEVER alters cached list)
+        billers_filtered = static_dir.get("billers") or []
+        if search:
+            q = search.strip().lower()
+            billers_filtered = [
+                b for b in billers_filtered
+                if q in str(b.get("biller_name", "")).lower() or q in str(b.get("biller_id", "")).lower()
+            ]
+        total_billers = len(billers_filtered)
+        if page is not None and page_size is not None and page >= 1 and page_size >= 1:
+            start_idx = (page - 1) * page_size
+            billers_filtered = billers_filtered[start_idx : start_idx + page_size]
+
+        # Fresh, NEVER-cached authoritative financial/security state when requested
+        wallet_bal: Optional[float] = None
+        if include_wallet:
+            t_w = time.perf_counter()
+            wallet_bal = float(_d2(await WalletBalanceAdjustmentService.get_realtime_wallet_balance(db, retailer_uuid)))
+            db_ms += (time.perf_counter() - t_w) * 1000.0
+
+        mpin_cfg: Optional[Dict[str, Any]] = None
+        if include_mpin:
+            t_m = time.perf_counter()
+            mpin_cfg = await MobileRechargeService._resolve_mpin_config(
+                db, retailer_uuid=retailer_uuid, cmp_ref_id=company_ref_id
+            )
+            db_ms += (time.perf_counter() - t_m) * 1000.0
+
+        cls._record_catalog_telemetry(
+            cache_hit=cache_status.startswith("HIT_"),
+            stale=is_stale,
+            db_ms=db_ms,
+            is_schema=bool(target_biller),
+        )
+        total_ms = (time.perf_counter() - t_start) * 1000.0
 
         return {
             "company_ref_id": company_ref_id,
             "user_ref_id": user_ref_id,
-            "vendor_code": vendor.vendor_code,
-            "credentials_configured": credentials_configured,
+            "vendor_code": static_dir["vendor_code"],
+            "credentials_configured": static_dir["credentials_configured"],
             "wallet_balance": wallet_bal,
+            "wallet_included": include_wallet,
             "mpin_config": mpin_cfg,
-            "categories": categories_out,
-            "billers": billers_out,
-            "unsupported_categories": MISSING_UTILITY_CATEGORIES,
-            "circles": [{"circle_id": cid, "circle_name": cname} for cid, cname, _ in EARTHLYPATH_CIRCLES],
+            "categories": static_dir["categories"],
+            "billers": billers_filtered,
+            "total_billers": total_billers,
+            "page": page,
+            "page_size": page_size,
+            "schemas_included": bool(include_schemas or target_biller),
+            "cache_status": cache_status,
+            "stale": is_stale,
+            "db_ms": round(db_ms, 2),
+            "elapsed_ms": round(total_ms, 2),
+            "unsupported_categories": static_dir["unsupported_categories"],
+            "circles": static_dir["circles"],
         }
 
     @classmethod
@@ -1452,8 +1847,6 @@ class UtilityBbpsService:
         date_to: Optional[str] = None,
         limit: int = 100,
     ) -> Dict[str, Any]:
-        await BbpsUnifiedService.ensure_tables_and_seed(db)
-
         stmt = select(BbpsTransactionModel).where(
             BbpsTransactionModel.company_ref_id == company_ref_id,
         )

@@ -1,5 +1,6 @@
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 
 from app.core.database import settings, engine, Base
@@ -116,6 +117,7 @@ app.add_middleware(EnterpriseApiLoggingMiddleware)
 
 from app.core.observability import ScalabilityAndRateLimitMiddleware, observability_router
 app.add_middleware(ScalabilityAndRateLimitMiddleware)
+app.add_middleware(GZipMiddleware, minimum_size=500)
 
 
 @app.middleware("http")

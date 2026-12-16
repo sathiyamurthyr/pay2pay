@@ -83,7 +83,9 @@ async def logout(
             sub = payload.get("sub")
             if jti:
                 from app.application.dependencies import blacklist_jti
+                from app.core.redis_cache import CentralizedCacheManager
                 blacklist_jti(str(jti))
+                await CentralizedCacheManager.mark_session_revoked(int(payload.get("company_ref_id") or 0), str(jti))
                 stmt = select(UserSessionModel).where(UserSessionModel.token_jti == str(jti))
                 sess = (await db.execute(stmt)).scalars().first()
                 if sess:

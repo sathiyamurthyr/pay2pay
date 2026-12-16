@@ -37,6 +37,7 @@ export interface UtilityBillerSchema {
   direct_pay_endpoint: string;
   default_mode: string;
   fields: DynamicInputField[];
+  fields_deferred?: boolean;
 }
 
 export interface UtilityCategory {
@@ -84,12 +85,32 @@ export interface UtilityCatalogResponse {
   user_ref_id: number;
   vendor_code: string;
   credentials_configured: boolean;
-  wallet_balance: number;
-  mpin_config: UtilityMpinConfig;
+  wallet_balance: number | null;
+  wallet_included?: boolean;
+  mpin_config: UtilityMpinConfig | null;
   categories: UtilityCategory[];
   billers: UtilityBiller[];
+  total_billers?: number;
+  schemas_included?: boolean;
+  cache_status?: string;
+  stale?: boolean;
+  db_ms?: number;
+  elapsed_ms?: number;
   unsupported_categories: UnsupportedCategoryInfo[];
   circles: Array<{ circle_id: string; circle_name: string }>;
+}
+
+export interface UtilityCatalogQuery {
+  category_code?: string;
+  biller_id?: string;
+  include_schemas?: boolean;
+  include_billers?: boolean;
+  include_wallet?: boolean;
+  include_mpin?: boolean;
+  search?: string;
+  page?: number;
+  page_size?: number;
+  force_refresh?: boolean;
 }
 
 export interface UtilityDthPlan {
@@ -180,12 +201,47 @@ export function extractUtilityError(err: unknown, fallback: string): string {
   return fallback;
 }
 
+const inflightCatalogRequests = new Map<string, Promise<UtilityCatalogResponse>>();
+
 export const utilityBbpsApi = {
-  getCatalog: async (categoryCode?: string) => {
-    const res = await apiClient.get("/bbps/utility/catalog", {
-      params: categoryCode ? { category_code: categoryCode } : undefined,
-    });
-    return res.data as UtilityCatalogResponse;
+  getCatalog: async (
+    arg?: string | UtilityCatalogQuery,
+    requestOptions?: { signal?: AbortSignal }
+  ): Promise<UtilityCatalogResponse> => {
+    const query: UtilityCatalogQuery =
+      typeof arg === "string" ? (arg ? { category_code: arg } : {}) : arg || {};
+    const params: Record<string, any> = {};
+    if (query.category_code) params.category_code = query.category_code;
+    if (query.biller_id) params.biller_id = query.biller_id;
+    if (query.include_schemas !== undefined) params.include_schemas = query.include_schemas;
+    if (query.include_billers !== undefined) params.include_billers = query.include_billers;
+    if (query.include_wallet !== undefined) params.include_wallet = query.include_wallet;
+    if (query.include_mpin !== undefined) params.include_mpin = query.include_mpin;
+    if (query.search) params.search = query.search;
+    if (query.page !== undefined) params.page = query.page;
+    if (query.page_size !== undefined) params.page_size = query.page_size;
+    if (query.force_refresh) params.force_refresh = true;
+
+    const dedupKey = JSON.stringify(params);
+    if (!requestOptions?.signal && !query.force_refresh) {
+      const existing = inflightCatalogRequests.get(dedupKey);
+      if (existing) return existing;
+    }
+
+    const reqPromise = apiClient
+      .get("/bbps/utility/catalog", {
+        params: Object.keys(params).length ? params : undefined,
+        signal: requestOptions?.signal,
+      })
+      .then((res) => res.data as UtilityCatalogResponse)
+      .finally(() => {
+        inflightCatalogRequests.delete(dedupKey);
+      });
+
+    if (!requestOptions?.signal && !query.force_refresh) {
+      inflightCatalogRequests.set(dedupKey, reqPromise);
+    }
+    return reqPromise;
   },
 
   fetchDthPlans: async (payload: { biller_id: string; circle_id: string; force_refresh?: boolean }) => {

@@ -671,31 +671,43 @@ class MenuFavoriteService:
                 detail="Company context could not be verified for this session.",
             )
 
-        # Resolve user_type_ref_id dynamically from public.user_type
+        # Resolve user_type_ref_id dynamically from public.user_type (cached across workers for non-SQLite)
         user_type_code = "ADMIN" if is_admin else "RETAILER"
         if tok_ut_int == 3 or "DISTRIBUTOR" in role_codes or "DIST" in role_codes:
             user_type_code = "DISTRIBUTOR"
         elif tok_ut_int == 4 or "SUPER_DISTRIBUTOR" in role_codes or "SD" in role_codes:
             user_type_code = "SD"
 
+        bind_url = str(getattr(db.get_bind(), "url", "") or "").lower()
+        is_sqlite = "sqlite" in bind_url
+        from app.core.redis_cache import CentralizedCacheManager
+
         user_type_ref_id: Optional[int] = None
-        try:
-            ut_row = (
-                await db.execute(
-                    select(UserTypeModel.user_type_ref_id).where(
-                        UserTypeModel.user_type_code == user_type_code,
-                        UserTypeModel.is_deleted == False,
+        cached_ut = None if is_sqlite else await CentralizedCacheManager.get_json(0, "static_user_type", user_type_code, track_stats=False)
+        if isinstance(cached_ut, dict) and cached_ut.get("id") is not None:
+            user_type_ref_id = int(cached_ut["id"])
+        else:
+            try:
+                ut_row = (
+                    await db.execute(
+                        select(UserTypeModel.user_type_ref_id).where(
+                            UserTypeModel.user_type_code == user_type_code,
+                            UserTypeModel.is_deleted == False,
+                        )
                     )
-                )
-            ).scalar_one_or_none()
-            if ut_row is not None:
-                user_type_ref_id = int(ut_row)
-        except Exception:
-            user_type_ref_id = None
+                ).scalar_one_or_none()
+                if ut_row is not None:
+                    user_type_ref_id = int(ut_row)
+                    if not is_sqlite:
+                        await CentralizedCacheManager.set_json(
+                            0, "static_user_type", user_type_code, {"id": user_type_ref_id}, ttl_sec=1800, track_stats=False
+                        )
+            except Exception:
+                user_type_ref_id = None
         if user_type_ref_id is None:
             user_type_ref_id = tok_ut_int or (1 if is_admin else 2)
 
-        # Resolve role_ref_id from public.user_role or public.role
+        # Resolve role_ref_id from public.user_role or public.role (cached for static role code sets)
         try:
             if admin_rec and getattr(admin_rec, "id", None):
                 ur_row = (
@@ -708,15 +720,24 @@ class MenuFavoriteService:
                     role_ref_id = int(ur_row)
             if role_ref_id is None:
                 cand_codes = role_codes or ([user_type_code] if user_type_code != "ADMIN" else ["ADMIN", "PLATFORM_ADMIN", "SUPER_ADMIN"])
-                r_row = (
-                    await db.execute(
-                        select(RoleModel.id)
-                        .where(RoleModel.code.in_(cand_codes), RoleModel.is_deleted == False)
-                        .order_by(RoleModel.id.asc())
-                    )
-                ).scalars().first()
-                if r_row is not None:
-                    role_ref_id = int(r_row)
+                role_cache_key = ",".join(sorted(set(cand_codes)))
+                cached_role = None if is_sqlite else await CentralizedCacheManager.get_json(0, "static_role", role_cache_key, track_stats=False)
+                if isinstance(cached_role, dict) and cached_role.get("id") is not None:
+                    role_ref_id = int(cached_role["id"])
+                else:
+                    r_row = (
+                        await db.execute(
+                            select(RoleModel.id)
+                            .where(RoleModel.code.in_(cand_codes), RoleModel.is_deleted == False)
+                            .order_by(RoleModel.id.asc())
+                        )
+                    ).scalars().first()
+                    if r_row is not None:
+                        role_ref_id = int(r_row)
+                        if not is_sqlite:
+                            await CentralizedCacheManager.set_json(
+                                0, "static_role", role_cache_key, {"id": role_ref_id}, ttl_sec=1800, track_stats=False
+                            )
         except Exception:
             role_ref_id = None
 

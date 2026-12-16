@@ -97,20 +97,37 @@ async def get_current_token_payload(
     if not payload or payload.get("is_expired"):
         raise UnauthorizedException("Invalid or expired authentication token")
 
-    # Check if session JTI has been revoked on server (In-memory + Database)
+    # Check if session JTI has been revoked on server (In-memory + Redis + Database)
     jti = payload.get("jti")
     if jti:
-        if str(jti) in REVOKED_TOKENS_CACHE:
+        jti_str = str(jti)
+        if jti_str in REVOKED_TOKENS_CACHE:
             raise UnauthorizedException("Session has been revoked or logged out")
 
-        stmt = select(UserSessionModel).where(
-            UserSessionModel.token_jti == str(jti),
-            UserSessionModel.is_revoked == True
-        )
-        revoked_session = (await db.execute(stmt)).scalars().first()
-        if revoked_session:
-            REVOKED_TOKENS_CACHE.add(str(jti))
+        from app.core.redis_cache import CentralizedCacheManager
+
+        cmp_claim = int(payload.get("company_ref_id") or 0)
+        if await CentralizedCacheManager.is_session_revoked(cmp_claim, jti_str):
+            REVOKED_TOKENS_CACHE.add(jti_str)
             raise UnauthorizedException("Session has been revoked or logged out")
+
+        bind_url = str(getattr(db.get_bind(), "url", "") or "").lower()
+        is_sqlite = "sqlite" in bind_url
+        valid_cached = None if is_sqlite else await CentralizedCacheManager.get_json(0, "valid_session", jti_str, track_stats=False)
+        if not (isinstance(valid_cached, dict) and valid_cached.get("ok") is True):
+            stmt = select(UserSessionModel.is_revoked).where(
+                UserSessionModel.token_jti == jti_str,
+                UserSessionModel.is_revoked == True,
+            )
+            revoked_row = (await db.execute(stmt)).first()
+            if revoked_row:
+                REVOKED_TOKENS_CACHE.add(jti_str)
+                await CentralizedCacheManager.mark_session_revoked(cmp_claim, jti_str)
+                raise UnauthorizedException("Session has been revoked or logged out")
+            if not is_sqlite:
+                await CentralizedCacheManager.set_json(
+                    0, "valid_session", jti_str, {"ok": True}, ttl_sec=15, track_stats=False
+                )
 
     return payload
 
