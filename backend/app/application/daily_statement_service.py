@@ -889,9 +889,10 @@ class DailyAccountStatementService:
 
             admin_email = (
                 getattr(settings, "ADMIN_STATEMENT_EMAIL", "")
+                or getattr(settings, "SUPPORT_EMAIL", "")
                 or getattr(settings, "SMTP_FROM_EMAIL", "")
                 or getattr(settings, "SMTP_USERNAME", "")
-                or "admin@pay2pay.in"
+                or "noreply@sathus.in"
             ).strip()
 
             if not reconciled:

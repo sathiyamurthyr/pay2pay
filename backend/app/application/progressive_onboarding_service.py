@@ -739,7 +739,7 @@ class ProgressiveOnboardingService:
         email_dispatch_status = "PENDING"
         try:
             email_res = await email_service.send_otp(clean_email, email_otp)
-            print(f"[EMAIL DISPATCH] Email: {clean_email} | OTP: {email_otp} | Result: {email_res}")
+            print(f"[EMAIL DISPATCH] Status: {email_res.get('status')} | Delivered: {email_res.get('delivered')}")
             email_dispatch_status = email_res.get("status", "SUCCESS")
             if email_dispatch_status == "FAILED" or email_res.get("delivered") is False:
                 err_detail = email_res.get("detail") or email_res.get("message") or "Failed to deliver OTP to the provided email address."

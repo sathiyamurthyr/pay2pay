@@ -212,31 +212,29 @@ class Settings(BaseSettings):
     WHATSAPP_AUTH_TOKEN: str = Field(default_factory=lambda: os.getenv("WHATSAPP_AUTH_TOKEN", ""))
 
     # ── Sathus Shared Notification Platform Integration ─────────────────────
+    # ── Sathus Centralized Notification Platform (Multi-Tenant & Multi-Domain) ──
     NOTIFICATION_PLATFORM_URL: str = Field(default_factory=lambda: os.getenv("NOTIFICATION_PLATFORM_URL", "http://127.0.0.1:8150"))
     NOTIFICATION_PLATFORM_API_KEY: str = Field(default_factory=lambda: os.getenv("NOTIFICATION_PLATFORM_API_KEY", ""))
+    NOTIFICATION_PLATFORM_API_KEY_PAY2PAY: Optional[str] = Field(default=None)
+    NOTIFICATION_PLATFORM_API_KEY_SMSPAY: Optional[str] = Field(default=None)
+    NOTIFICATION_PLATFORM_API_KEY_NEAR4YOU: Optional[str] = Field(default=None)
     NOTIFICATION_PLATFORM_ENABLED: bool = Field(default_factory=lambda: os.getenv("NOTIFICATION_PLATFORM_ENABLED", "true").lower() in ("true", "1", "yes"))
 
-
-    # ── Sathus Centralized Notification Platform (Multi-Tenant & Multi-Domain) ──
-    NOTIFICATION_PLATFORM_URL: str = Field(default="http://127.0.0.1:8150")
-    NOTIFICATION_PLATFORM_API_KEY_PAY2PAY: Optional[str] = Field(default="snk_pay2pay_dAU78TfCYeD-cE9YEFtPmVOGidLpf5ItmaKoGXPEsno")
-    NOTIFICATION_PLATFORM_API_KEY_SMSPAY: Optional[str] = Field(default="snk_smspay_7iCbkmylRX0nOJyAteGKfG2Sl_OeezwWhZjGFAaQl_I")
-    NOTIFICATION_PLATFORM_API_KEY_NEAR4YOU: Optional[str] = Field(default="snk_near4you_kcX8KkGb8o872D66YndUWerbBG85k1CTKSHvkFituKw")
-    NOTIFICATION_PLATFORM_ENABLED: bool = Field(default=True)
-
-    # ── SMTP Email Dispatcher Credentials ────────────────────────────────────
-    SMTP_SERVER: str = Field(default="smtp.gmail.com")
+    # ── Enterprise SMTP Email Dispatcher Credentials (Domain-Authenticated Only) ──
+    SMTP_SERVER: str = Field(default="mail.sathus.in")
     SMTP_PORT: int = Field(default=587)
-    SMTP_USERNAME: str = Field(default="")
+    SMTP_USERNAME: str = Field(default="noreply@sathus.in")
     SMTP_PASSWORD: str = Field(default="")
-    SMTP_FROM_EMAIL: str = Field(default="")
-    SMTP_FROM_NAME: str = Field(default="Pay2Pay Enterprise")
+    SMTP_FROM_EMAIL: str = Field(default="noreply@sathus.in")
+    SMTP_FROM_NAME: str = Field(default="Sathus Technology")
+    SMTP_REPLY_TO: str = Field(default="")
+    SMTP_BOUNCE_EMAIL: str = Field(default="")
     ADMIN_STATEMENT_EMAIL: str = Field(default="")
 
     # ── Support Metadata Configuration ──────────────────────────────────────
-    COMPANY_NAME: str = Field(default="SATHUS PRIVATE LIMITED")
-    COMPANY_LOGO_URL: str = Field(default="/logo.png")
-    SUPPORT_EMAIL: str = Field(default="support@pay2pay.com")
+    COMPANY_NAME: str = Field(default="Sathus Technology Private Limited")
+    COMPANY_LOGO_URL: str = Field(default="/branding/logo.png")
+    SUPPORT_EMAIL: str = Field(default="support@near4you.store")
     SUPPORT_PHONE: str = Field(default="+91 1800 292 982")
     SUPPORT_WHATSAPP: str = Field(default="+91 70139 14767")
     SUPPORT_HOURS: str = Field(default="Monday - Saturday | 09:00 AM - 07:00 PM IST")

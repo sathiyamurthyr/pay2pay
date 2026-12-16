@@ -3389,18 +3389,31 @@ async def request_password_reset(payload: PasswordResetRequestPayload, request: 
 
         origin = request.headers.get("origin")
         if not origin or "localhost" in origin:
-            referer = request.headers.get("referer", "")
-            if "retailer.pay2pay.in" in referer:
-                origin = "https://retailer.pay2pay.in"
-            elif "admin.pay2pay.in" in referer:
+            referer = (request.headers.get("referer", "") or "").lower()
+            host_hdr = (request.headers.get("host", "") or "").lower()
+            combined = f"{referer} {host_hdr}"
+            if "near4you.store" in combined:
+                origin = "https://login.near4you.store" if "login." in combined else "https://retailer.near4you.store"
+            elif "smspay.store" in combined:
+                origin = "https://login.smspay.store" if "login." in combined else "https://retailer.smspay.store"
+            elif "admin.pay2pay.in" in combined:
                 origin = "https://admin.pay2pay.in"
-            else:
+            elif "retailer.pay2pay.in" in combined:
                 origin = "https://retailer.pay2pay.in"
+            else:
+                origin = "https://login.near4you.store"
 
         reset_link = f"{origin.rstrip('/')}/reset-password?token={raw_token}"
 
         try:
-            res = await email_service.send_password_reset_email(target_email, reset_link)
+            company_ctx = getattr(target_user, "company_ref_id", None) or getattr(target_user, "company_id", None) or target_email
+            rec_name = getattr(target_user, "full_name", None) or getattr(target_user, "owner_name", None) or getattr(target_user, "business_name", None)
+            res = await email_service.send_password_reset_email(
+                target_email,
+                reset_link,
+                recipient_name=rec_name,
+                company_context=company_ctx,
+            )
             if isinstance(res, dict) and res.get("status") in ("SUCCESS", "SENT", "SIMULATED"):
                 audit_status = "EMAIL_SENT"
                 logger.info(f"[PASSWORD RESET SUCCESS] Link sent to {target_email} for mobile {clean_mobile}")

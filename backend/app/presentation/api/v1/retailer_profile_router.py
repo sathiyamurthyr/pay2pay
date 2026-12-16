@@ -1325,7 +1325,7 @@ async def send_email_update_otp(
 
     # 5. Dispatch real OTP Email
     dispatch_res = await email_service.send_otp(new_email, otp_code)
-    logger.info(f"[PROFILE EMAIL UPDATE OTP] Dispatched OTP to {new_email}: {dispatch_res}")
+    logger.info(f"[PROFILE EMAIL UPDATE OTP] Dispatched OTP status={dispatch_res.get('status')} delivered={dispatch_res.get('delivered')}")
 
     return {
         "success": True,

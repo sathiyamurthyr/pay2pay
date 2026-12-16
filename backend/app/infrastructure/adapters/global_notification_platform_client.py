@@ -46,40 +46,48 @@ except ImportError:
                     return {"status": "MOCK", "detail": "Notification platform package not installed"}
 
 from app.core.config import settings
+from app.infrastructure.adapters.sathus_email_template import (
+    BRAND_PRIMARY,
+    OFFICIAL_CID_LOGO,
+    OFFICIAL_PUBLIC_LOGO_URL,
+    OFFICIAL_SENDER_EMAIL,
+    OFFICIAL_SENDER_NAME,
+    render_sathus_email,
+)
 
 logger = logging.getLogger("global_notification_platform")
 
-# Company Metadata Presets
+# Company Metadata Presets (standardized on Sathus Technology branding & noreply@sathus.in)
 COMPANY_CONFIGS = {
     "PAY2PAY": {
         "project_code": "PAY2PAY",
-        "name": "Pay2Pay Enterprise Platform",
+        "name": "Sathus Technology (Pay2Pay Portal)",
         "domain": "pay2pay.in",
-        "sender_email": "donotreply@pay2pay.in",
-        "sender_name": "Pay2Pay Enterprise",
-        "primary_color": "#2563EB",
+        "sender_email": OFFICIAL_SENDER_EMAIL,
+        "sender_name": OFFICIAL_SENDER_NAME,
+        "support_email": "support@pay2pay.in",
+        "primary_color": BRAND_PRIMARY,
         "api_key_attr": "NOTIFICATION_PLATFORM_API_KEY_PAY2PAY",
-        "default_key": "snk_pay2pay_dAU78TfCYeD-cE9YEFtPmVOGidLpf5ItmaKoGXPEsno",
     },
     "SMSPAY": {
         "project_code": "SMSPAY",
-        "name": "SMSPAY Digital Payments",
+        "name": "Sathus Technology (SMSPAY Portal)",
         "domain": "smspay.store",
-        "sender_email": "donotreply@smspay.store",
-        "sender_name": "SMSPAY",
-        "primary_color": "#059669",
+        "sender_email": OFFICIAL_SENDER_EMAIL,
+        "sender_name": OFFICIAL_SENDER_NAME,
+        "support_email": "support@smspay.store",
+        "primary_color": BRAND_PRIMARY,
         "api_key_attr": "NOTIFICATION_PLATFORM_API_KEY_SMSPAY",
-        "default_key": "snk_smspay_7iCbkmylRX0nOJyAteGKfG2Sl_OeezwWhZjGFAaQl_I",
     },
     "NEAR4YOU": {
         "project_code": "NEAR4YOU",
-        "name": "Near4You Hyperlocal Retail",
+        "name": "Sathus Technology (Near4You Portal)",
         "domain": "near4you.store",
-        "sender_email": "donotreply@near4you.store",
-        "sender_name": "Near4You",
-        "primary_color": "#A20A3A",
+        "sender_email": OFFICIAL_SENDER_EMAIL,
+        "sender_name": OFFICIAL_SENDER_NAME,
+        "support_email": "support@near4you.store",
+        "primary_color": BRAND_PRIMARY,
         "api_key_attr": "NOTIFICATION_PLATFORM_API_KEY_NEAR4YOU",
-        "default_key": "snk_near4you_kcX8KkGb8o872D66YndUWerbBG85k1CTKSHvkFituKw",
     },
 }
 
@@ -146,8 +154,8 @@ class GlobalNotificationPlatformClient:
         """Instantiates or returns SathusNotificationClient for the resolved company."""
         code = self.resolve_company_code(company_context)
         cfg = COMPANY_CONFIGS.get(code, COMPANY_CONFIGS["PAY2PAY"])
-        api_key = getattr(settings, cfg["api_key_attr"], None) or cfg["default_key"]
-        client = SathusNotificationClient(api_key=api_key, base_url=base_url or self.base_url)
+        api_key = getattr(settings, cfg["api_key_attr"], None) or os.getenv(cfg["api_key_attr"], "")
+        client = SathusNotificationClient(api_key=api_key or "", base_url=base_url or self.base_url)
         return client, cfg
 
     # ── EMAIL DISPATCH METHODS ────────────────────────────────────────────────
@@ -638,94 +646,57 @@ class GlobalNotificationPlatformClient:
         safe_token = str(receipt_token or transaction_id).strip()
         receipt_url = f"https://receipt.{cfg['domain']}/r/{safe_token}"
 
-        company_display = "INSPEL TECHNOLOGIES SOLUTIONS PVT" if cfg["project_code"] == "SMSPAY" else ("SUPER REX PRODUCTS PRIVATE LIMITED" if cfg["project_code"] == "PAY2PAY" else "SATHUS TECHNOLOGY PRIVATE LIMITED")
-        brand_name = "SMSPAY" if cfg["project_code"] == "SMSPAY" else ("Pay2Pay" if cfg["project_code"] == "PAY2PAY" else "Near4You")
-        primary_color = cfg.get("primary_color", "#059669")
-
         safe_status = status.upper()
         is_success = safe_status == "SUCCESS"
-        subject = f"Wallet Top-Up {safe_status} - {transaction_id} | {company_display}"
+        is_pending = safe_status in ("PENDING", "PROCESSING")
+        subject = f"Sathus Technology – Wallet Top-Up {safe_status} [{transaction_id}]"
+        tone = "success" if is_success else ("warning" if is_pending else "danger")
 
-        status_color = "#16a34a" if is_success else "#dc2626"
-        card_bg = "#f0fdf4" if is_success else "#fef2f2"
-        card_border = "#bbf7d0" if is_success else "#fecaca"
-        card_title = "Total Credited Amount" if is_success else "Top-Up Payment Unsuccessful"
-        card_sub = f"₹{float(net_credit or amount):,.2f}" if is_success else f"Attempted: ₹{float(amount):,.2f}"
+        rows: List[tuple[str, Any]] = [
+            ("Transaction Ref ID (TID)", transaction_id),
+            ("Gross Payment", f"₹{float(amount):,.2f}"),
+            ("Payment Date", payment_date),
+            ("Payment Mode", payment_mode),
+            ("Status", safe_status),
+        ]
+        if is_success:
+            rows.insert(2, ("Net Wallet Credit", f"₹{float(net_credit or amount):,.2f}"))
+        elif failure_reason:
+            rows.append(("Failure Note", failure_reason))
 
-        status_msg = (
-            f"Your wallet top-up payment has been <strong>successfully processed</strong> and your main wallet has been credited."
+        status_msg_html = (
+            "Your wallet top-up payment has been <strong>successfully processed</strong> and your main wallet has been credited."
             if is_success
-            else f"Your wallet top-up payment attempt could not be completed.<br><span style='color: #dc2626;'>Reason: {failure_reason or 'Payment failed or declined at gateway.'}</span>"
+            else f"Your wallet top-up payment attempt could not be completed. Reason: {html.escape(failure_reason or 'Payment failed or declined at gateway.')}"
         )
-
-        credit_row = (
-            f"<tr><td>Net Wallet Credit</td><td style='color: #16a34a;'>₹{float(net_credit or amount):,.2f}</td></tr>"
+        status_msg_text = (
+            "Your wallet top-up payment has been successfully processed and your main wallet has been credited."
             if is_success
-            else ""
-        )
-        fail_row = (
-            f"<tr><td>Failure Note</td><td style='color: #dc2626;'>{failure_reason}</td></tr>"
-            if failure_reason and not is_success
-            else ""
+            else f"Your wallet top-up payment could not be completed. Reason: {failure_reason or 'Declined at gateway.'}"
         )
 
-        html_body = f"""
-        <!DOCTYPE html>
-        <html>
-        <head>
-          <meta charset="utf-8">
-          <style>
-            body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f8fafc; margin: 0; padding: 20px; color: #1e293b; }}
-            .container {{ max-width: 580px; margin: 0 auto; background: #ffffff; border-radius: 16px; border: 1px solid #e2e8f0; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1); }}
-            .header {{ background: {primary_color}; padding: 24px; text-align: center; color: #ffffff; }}
-            .content {{ padding: 28px; }}
-            .amount-card {{ background: {card_bg}; border: 1px solid {card_border}; border-radius: 12px; padding: 18px; text-align: center; margin: 20px 0; }}
-            .table-details {{ width: 100%; border-collapse: collapse; margin-top: 16px; font-size: 14px; }}
-            .table-details td {{ padding: 10px 0; border-bottom: 1px solid #f1f5f9; }}
-            .table-details td:last-child {{ text-align: right; font-weight: 600; color: #0f172a; }}
-            .btn {{ display: block; text-align: center; background: {primary_color}; color: #ffffff !important; padding: 14px 24px; border-radius: 10px; font-weight: bold; text-decoration: none; margin: 24px 0 12px 0; }}
-            .footer {{ background: #f8fafc; padding: 16px; text-align: center; font-size: 11px; color: #64748b; border-top: 1px solid #e2e8f0; }}
-          </style>
-        </head>
-        <body>
-          <div class="container">
-            <div class="header">
-              <h2 style="margin: 0; font-size: 20px; font-weight: 700;">{company_display}</h2>
-              <p style="margin: 4px 0 0 0; font-size: 12px; opacity: 0.9;">Wallet Top-Up Notification</p>
-            </div>
-            <div class="content">
-              <p style="font-size: 15px; margin-top: 0;">Hello <strong>{recipient_name}</strong>,</p>
-              <p style="font-size: 14px; color: #475569;">{status_msg}</p>
-              
-              <div class="amount-card">
-                <div style="font-size: 12px; font-weight: 600; color: {status_color}; text-transform: uppercase;">{card_title}</div>
-                <div style="font-size: 28px; font-weight: 800; color: {status_color}; margin-top: 4px;">{card_sub}</div>
-              </div>
+        rendered = render_sathus_email(
+            title=f"Wallet Top-Up {safe_status} – {transaction_id}",
+            category="PAYMENT RECEIPT",
+            greeting_name=recipient_name or "Valued Partner",
+            intro_html=status_msg_html,
+            intro_text=status_msg_text,
+            highlight_label="Total Credited Amount" if is_success else "Attempted Top-Up Amount",
+            highlight_value=f"₹{float(net_credit or amount):,.2f}" if is_success else f"₹{float(amount):,.2f}",
+            highlight_subtext=f"Transaction Ref: {transaction_id}",
+            highlight_tone=tone,
+            rows=rows,
+            action_label="View Official Digital Receipt",
+            action_url=receipt_url,
+            security_note_html="Keep this transaction reference for audit and reconciliation.",
+            security_note_text="Keep this transaction reference for audit and reconciliation.",
+            support_email=cfg.get("support_email", ""),
+            use_cid_logo=False,
+        )
+        html_body = rendered["html_body"]
 
-              <table class="table-details">
-                <tr><td>Transaction Ref ID (TID)</td><td style="font-family: monospace;">{transaction_id}</td></tr>
-                <tr><td>Gross Payment</td><td>₹{float(amount):,.2f}</td></tr>
-                {credit_row}
-                <tr><td>Payment Date</td><td>{payment_date}</td></tr>
-                <tr><td>Payment Mode</td><td>{payment_mode}</td></tr>
-                <tr><td>Status</td><td style="color: {status_color}; font-weight: 700;">{safe_status}</td></tr>
-                {fail_row}
-              </table>
-
-              <a href="{receipt_url}" class="btn" target="_blank">View Official Digital Receipt</a>
-              <p style="text-align: center; font-size: 12px; color: #64748b; margin-top: 8px;">Or copy link: <a href="{receipt_url}" style="color: {primary_color};">{receipt_url}</a></p>
-            </div>
-            <div class="footer">
-              <p style="margin: 0;">Thank you for choosing {brand_name}.</p>
-              <p style="margin: 4px 0 0 0;">This is an automated notification. Please do not reply to this message.</p>
-            </div>
-          </div>
-        </body>
-        </html>
-        """
-
-        if self.enabled:
-            logger.info(f"[NOTIF PLATFORM] Sending PayIn notification email to {recipient_email} as {cfg['project_code']}...")
+        if self.enabled and getattr(client, "api_key", ""):
+            logger.info(f"[NOTIF PLATFORM] Sending PayIn notification email as {cfg['project_code']}...")
             try:
                 res = await client.send_async(
                     channel="email",
@@ -742,6 +713,7 @@ class GlobalNotificationPlatformClient:
                     "provider": "SATHUS_NOTIFICATION_PLATFORM",
                     "notification_id": res.get("notification_id"),
                     "project_code": cfg["project_code"],
+                    "sender": OFFICIAL_SENDER_EMAIL,
                     "recipient": recipient_email,
                     "data": res
                 }
@@ -766,16 +738,16 @@ class GlobalNotificationPlatformClient:
                             "provider": "SATHUS_NOTIFICATION_PLATFORM",
                             "notification_id": res.get("notification_id"),
                             "project_code": cfg["project_code"],
+                            "sender": OFFICIAL_SENDER_EMAIL,
                             "recipient": recipient_email,
                             "data": res
                         }
                     except Exception as fb_err:
                         logger.warning(f"[NOTIF PLATFORM] Email fallback retry also failed: {fb_err}")
-                logger.warning(f"[NOTIF PLATFORM PAYIN EMAIL NOTICE] Delivery to {recipient_email} encountered error: {e}. Executing local SMTP fallback.")
+                logger.warning(f"[NOTIF PLATFORM PAYIN EMAIL NOTICE] Platform delivery error ({e}). Executing direct SMTP fallback.")
 
-        # Local SMTP Fallback
+        # Direct SMTP Fallback
         from app.infrastructure.adapters.email_service import email_service
-        logger.info(f"[EMAIL SERVICE] Executing direct local SMTP fallback for {recipient_email} (TID {transaction_id})")
         return await email_service.send_payin_notification_email(
             recipient_email=recipient_email,
             recipient_name=recipient_name,
@@ -831,15 +803,8 @@ class GlobalNotificationPlatformClient:
         company_context: Any = None,
     ) -> Dict[str, str]:
         code = self.resolve_company_code(company_context)
-        cfg = COMPANY_CONFIGS.get(code, COMPANY_CONFIGS["PAY2PAY"])
-        brand_name = "SMSPAY" if cfg["project_code"] == "SMSPAY" else ("Pay2Pay" if cfg["project_code"] == "PAY2PAY" else "Near4You")
-        company_display = (
-            "INSPEL TECHNOLOGIES SOLUTIONS PVT"
-            if cfg["project_code"] == "SMSPAY"
-            else ("SUPER REX PRODUCTS PRIVATE LIMITED" if cfg["project_code"] == "PAY2PAY" else "SATHUS TECHNOLOGY PRIVATE LIMITED")
-        )
-        primary_color = cfg.get("primary_color", "#2563EB")
-        support_email = f"support@{cfg['domain']}"
+        cfg = COMPANY_CONFIGS.get(code, COMPANY_CONFIGS["NEAR4YOU"])
+        support_email = cfg.get("support_email", f"support@{cfg['domain']}")
 
         subject = "New Login Detected – Retailer Account"
         formatted_time = self._format_login_timestamp(login_timestamp, timezone_name)
@@ -868,125 +833,82 @@ class GlobalNotificationPlatformClient:
         dev_type_display = (device_type or "Unknown").replace("_", " ").title()
         ip_display = ip_address or "Unknown"
 
+        coarse_parts = [p for p in [city, state, postal_code, country] if p]
+        coarse_region = ", ".join(coarse_parts)
+
+        rows: List[tuple[str, Any]] = [
+            ("Retailer Name", retailer_name or "Retailer Partner"),
+            ("Retailer Reference ID", retailer_id or "--"),
+            ("Login Date & Time", formatted_time),
+            ("Device Type", dev_type_display),
+            ("Operating System", os_display),
+            ("Browser", browser_display),
+            ("IP Address", ip_display),
+            ("Location Permission", perm_display),
+        ]
+
         if has_coords:
             coords_display = f"{float(latitude):.6f}, {float(longitude):.6f}"
             accuracy_display = f"±{float(accuracy_meters):.1f} m" if accuracy_meters is not None else "Not reported"
             parts = [p for p in [location_address, city, state, postal_code, country] if p]
-            # Avoid duplicating components already inside full display_name
             if location_address:
                 extra = [p for p in [city, state, postal_code, country] if p and p.lower() not in location_address.lower()]
                 address_display = ", ".join([location_address] + extra) if extra else location_address
             else:
-                address_display = ", ".join(parts) if parts else f"Coordinates: {coords_display}"
+                address_display = ", ".join(parts) if parts else f"Verified Region: {coarse_region or coords_display}"
+            banner_html = f"<strong>Verified Sign-In Location:</strong> {html.escape(address_display)}"
+            banner_text = f"Verified Sign-In Location: {address_display}"
+            banner_tone = "success"
+            rows.extend(
+                [
+                    ("Verified Location", address_display),
+                    ("Latitude & Longitude", coords_display),
+                    ("Location Accuracy", accuracy_display),
+                ]
+            )
+        elif coarse_region:
+            address_display = coarse_region
+            banner_html = f"<strong>Verified Approximate Location:</strong> {html.escape(address_display)}"
+            banner_text = f"Verified Approximate Location: {address_display}"
+            banner_tone = "neutral"
+            rows.append(("Verified Location (City / Region)", address_display))
         else:
-            coords_display = "Unavailable"
-            accuracy_display = "Unavailable"
             address_display = "Current device location was not shared or could not be determined."
+            banner_html = "<strong>Location Notice:</strong> Current device location was not shared or could not be determined."
+            banner_text = "Location Notice: Current device location was not shared or could not be determined."
+            banner_tone = "warning"
+            rows.append(("Verified Location", address_display))
 
-        e_ret_name = html.escape(retailer_name or "Retailer Partner")
-        e_ret_id = html.escape(retailer_id or "--")
-        e_time = html.escape(formatted_time)
-        e_dev_type = html.escape(dev_type_display)
-        e_os = html.escape(os_display)
-        e_browser = html.escape(browser_display)
-        e_ip = html.escape(ip_display)
-        e_perm = html.escape(perm_display)
-        e_addr = html.escape(address_display)
-        e_coords = html.escape(coords_display)
-        e_acc = html.escape(accuracy_display)
-        e_company = html.escape(company_display)
-        e_brand = html.escape(brand_name)
         e_support = html.escape(support_email)
-
-        location_banner = (
-            f"<div style='background:#f0fdf4;border:1px solid #bbf7d0;border-radius:10px;padding:12px 14px;margin:16px 0;color:#166534;font-size:13px;'>"
-            f"<strong>Verified Device Location:</strong><br>{e_addr}</div>"
-            if has_coords
-            else f"<div style='background:#fffbeb;border:1px solid #fde68a;border-radius:10px;padding:12px 14px;margin:16px 0;color:#92400e;font-size:13px;'>"
-            f"<strong>Location Notice:</strong> Current device location was not shared or could not be determined.</div>"
-        )
-
-        html_body = f"""
-        <!DOCTYPE html>
-        <html>
-        <head>
-          <meta charset="utf-8">
-          <style>
-            body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f8fafc; margin: 0; padding: 20px; color: #1e293b; }}
-            .container {{ max-width: 580px; margin: 0 auto; background: #ffffff; border-radius: 16px; border: 1px solid #e2e8f0; overflow: hidden; box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08); }}
-            .header {{ background: {primary_color}; padding: 24px; text-align: center; color: #ffffff; }}
-            .content {{ padding: 28px; }}
-            .table-details {{ width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 13px; }}
-            .table-details td {{ padding: 9px 4px; border-bottom: 1px solid #f1f5f9; vertical-align: top; }}
-            .table-details td:first-child {{ color: #64748b; width: 42%; }}
-            .table-details td:last-child {{ text-align: right; font-weight: 600; color: #0f172a; }}
-            .security-box {{ background: #fef2f2; border: 1px solid #fecaca; border-left: 4px solid #dc2626; border-radius: 10px; padding: 14px; margin-top: 20px; font-size: 13px; color: #7f1d1d; line-height: 1.5; }}
-            .footer {{ background: #f8fafc; padding: 16px; text-align: center; font-size: 11px; color: #64748b; border-top: 1px solid #e2e8f0; }}
-          </style>
-        </head>
-        <body>
-          <div class="container">
-            <div class="header">
-              <h2 style="margin: 0; font-size: 20px; font-weight: 700;">{e_company}</h2>
-              <p style="margin: 4px 0 0 0; font-size: 12px; opacity: 0.9;">Security Alert &bull; {e_brand} Retailer Portal</p>
-            </div>
-            <div class="content">
-              <p style="font-size: 15px; margin-top: 0;">Hello <strong>{e_ret_name}</strong>,</p>
-              <p style="font-size: 14px; color: #475569; line-height: 1.6;">
-                A new sign-in was detected on your {e_brand} Retailer account. Please review the session and device details below:
-              </p>
-
-              {location_banner}
-
-              <table class="table-details">
-                <tr><td>Retailer Name</td><td>{e_ret_name}</td></tr>
-                <tr><td>Retailer ID</td><td style="font-family: monospace;">{e_ret_id}</td></tr>
-                <tr><td>Login Date &amp; Time</td><td>{e_time}</td></tr>
-                <tr><td>Device Type</td><td>{e_dev_type}</td></tr>
-                <tr><td>Operating System</td><td>{e_os}</td></tr>
-                <tr><td>Browser</td><td>{e_browser}</td></tr>
-                <tr><td>IP Address</td><td style="font-family: monospace;">{e_ip}</td></tr>
-                <tr><td>Location Permission</td><td>{e_perm}</td></tr>
-                <tr><td>Current Location / Address</td><td>{e_addr}</td></tr>
-                <tr><td>Latitude &amp; Longitude</td><td style="font-family: monospace;">{e_coords}</td></tr>
-                <tr><td>Location Accuracy</td><td>{e_acc}</td></tr>
-              </table>
-
-              <div class="security-box">
-                <strong>Security Reminder:</strong> If you do not recognize this login activity, please contact {e_brand} Support immediately at <a href="mailto:{e_support}" style="color:#991b1b;font-weight:700;">{e_support}</a> and change your account password and MPIN.
-              </div>
-            </div>
-            <div class="footer">
-              <p style="margin: 0;">&copy; {datetime.now(timezone.utc).year} {e_company}. All rights reserved.</p>
-              <p style="margin: 4px 0 0 0;">This is an automated security notification. Never share your password, MPIN, or OTP with anyone.</p>
-            </div>
-          </div>
-        </body>
-        </html>
-        """
-
-        plain_text = (
-            f"New Login Detected - Retailer Account ({brand_name})\n\n"
-            f"Retailer Name: {retailer_name or 'Retailer Partner'}\n"
-            f"Retailer ID: {retailer_id or '--'}\n"
-            f"Login Date & Time: {formatted_time}\n"
-            f"Device Type: {dev_type_display}\n"
-            f"Operating System: {os_display}\n"
-            f"Browser: {browser_display}\n"
-            f"IP Address: {ip_display}\n"
-            f"Location Permission: {perm_display}\n"
-            f"Current Location / Address: {address_display}\n"
-            f"Latitude & Longitude: {coords_display}\n"
-            f"Location Accuracy: {accuracy_display}\n\n"
-            f"Security Reminder: If this login was not recognized, please contact support immediately at {support_email}.\n"
+        rendered = render_sathus_email(
+            title=subject,
+            category="SECURITY",
+            greeting_name=retailer_name or "Retailer Partner",
+            intro_html=(
+                "A new sign-in was detected on your <strong>Sathus Technology</strong> Retailer account. "
+                "Please review the session, device, and location details below."
+            ),
+            intro_text="A new sign-in was detected on your Sathus Technology Retailer account. Review the details below.",
+            notice_banner_html=banner_html,
+            notice_banner_text=banner_text,
+            notice_tone=banner_tone,
+            rows=rows,
+            security_note_html=(
+                "<strong>Unrecognized sign-in activity?</strong> If you did not authorize this login, "
+                "immediately change your password and 4-digit MPIN in the portal and contact support at "
+                f"<a href='mailto:{e_support}' style='color:#A20A3A;font-weight:700;'>{e_support}</a>."
+            ),
+            security_note_text=f"If you did not recognize this login, reset your password & MPIN and contact {support_email}.",
+            support_email=support_email,
+            use_cid_logo=True,
         )
 
         return {
             "subject": subject,
-            "html_body": html_body,
-            "plain_text": plain_text,
+            "html_body": rendered["html_body"],
+            "plain_text": rendered["plain_text"],
             "project_code": cfg["project_code"],
-            "brand_name": brand_name,
+            "brand_name": OFFICIAL_SENDER_NAME,
         }
 
     async def send_retailer_login_notification_email(
@@ -1050,16 +972,19 @@ class GlobalNotificationPlatformClient:
             if self.fallback_url and self.fallback_url not in urls:
                 urls.append(self.fallback_url)
 
+            public_html = content["html_body"].replace(f"cid:{OFFICIAL_CID_LOGO}", OFFICIAL_PUBLIC_LOGO_URL)
             last_err: Optional[Exception] = None
             for attempt, target_url in enumerate(urls, start=1):
                 try:
                     client, cfg = self.get_client(company_context, base_url=target_url)
+                    if not getattr(client, "api_key", ""):
+                        break
                     res = await client.send_async(
                         channel="email",
                         recipient_email=recipient_email,
                         recipient_name=retailer_name or "Retailer Partner",
                         custom_subject=content["subject"],
-                        custom_body=content["html_body"],
+                        custom_body=public_html,
                         idempotency_key=idem,
                         timeout=8.0,
                     )
@@ -1070,6 +995,7 @@ class GlobalNotificationPlatformClient:
                             "provider": "SATHUS_NOTIFICATION_PLATFORM",
                             "notification_id": res.get("notification_id"),
                             "project_code": cfg["project_code"],
+                            "sender": OFFICIAL_SENDER_EMAIL,
                             "recipient": recipient_email,
                             "subject": content["subject"],
                             "data": res,
@@ -1077,14 +1003,14 @@ class GlobalNotificationPlatformClient:
                 except Exception as exc:
                     last_err = exc
                     logger.warning(
-                        f"[NOTIF PLATFORM LOGIN EMAIL] Attempt {attempt} failed for {recipient_email}: {exc}"
+                        f"[NOTIF PLATFORM LOGIN EMAIL] Attempt {attempt} failed: {str(exc)[:140]}"
                     )
                     if attempt < len(urls):
                         await asyncio.sleep(0.25)
 
             if last_err:
                 logger.warning(
-                    f"[NOTIF PLATFORM LOGIN EMAIL] Falling back to local SMTP for {recipient_email}: {last_err}"
+                    f"[NOTIF PLATFORM LOGIN EMAIL] Falling back to direct SMTP: {str(last_err)[:140]}"
                 )
 
         from app.infrastructure.adapters.email_service import email_service
@@ -1095,6 +1021,7 @@ class GlobalNotificationPlatformClient:
             html_body=content["html_body"],
             plain_text=content["plain_text"],
             company_context=company_context,
+            idempotency_key=idem,
         )
 
 
