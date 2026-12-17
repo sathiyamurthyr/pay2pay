@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.domain_resolver import get_domain_context, DomainCompanyContext
 from app.application.dependencies import CompanyContext, get_company_context
+from app.application.ledger_standardization import resolve_original_txn_id
 from app.presentation.api.v1.transaction_report_router import _table_exists
 
 logger = logging.getLogger(__name__)
@@ -512,11 +513,32 @@ async def get_admin_transaction_report(
 
             cr_val = d.get("cr") or 0.0
             dr_val = d.get("dr") or 0.0
+            raw_tid = str(d.get("txn_id") or "")
+            raw_ref = str(d.get("ref_id") or "")
+            orig_txn_id, is_rev_row, rev_ref_val = resolve_original_txn_id(
+                raw_tid,
+                ref_id=raw_ref,
+                narration=d.get("narration"),
+                entry_type=d.get("entry_type"),
+                raw_service=d.get("service_name"),
+                status=d.get("status"),
+            )
+            display_tid = orig_txn_id or raw_tid
+            raw_svc_ref = str(d.get("service_ref") or d.get("ref_id") or "")
+            safe_svc_ref = (
+                display_tid
+                if (not raw_svc_ref or raw_svc_ref.upper().startswith(("REV-", "TREV-", "REFUND-")))
+                else raw_svc_ref
+            )
 
             items.append({
-                "id": str(d.get("public_id") or d.get("txn_id")),
-                "txn_id": d.get("txn_id"),
-                "ref_id": d.get("ref_id") or "—",
+                "id": str(d.get("public_id") or display_tid),
+                "txn_id": display_tid,
+                "original_txn_id": display_tid,
+                "ledger_txn_id": raw_tid,
+                "is_reversal": is_rev_row,
+                "reversal_reference": rev_ref_val,
+                "ref_id": safe_svc_ref or "—",
                 "date": date_str,
                 "time": time_str,
                 "date_time": formatted_dt,
@@ -542,8 +564,12 @@ async def get_admin_transaction_report(
                 "opening_balance": format_currency_val(d.get("balance_before")),
                 "closing_balance": format_currency_val(d.get("balance_after")),
                 "status": (d.get("status") or "SUCCESS").upper(),
-                "service_reference": d.get("service_ref") or d.get("ref_id") or "—",
-                "vendor_reference": d.get("vendor_ref") or "—",
+                "service_reference": safe_svc_ref or "—",
+                "vendor_reference": (
+                    display_tid
+                    if str(d.get("vendor_ref") or "").upper().startswith(("REV-", "TREV-", "REFUND-"))
+                    else (d.get("vendor_ref") or "—")
+                ),
                 "narration": d.get("narration") or "—",
                 "wallet_type": (d.get("wallet_type") or "MAIN").upper(),
                 "is_mock": bool(d.get("is_mock")) or str(d.get("wallet_type") or "").upper() == "TEST_WALLET",
@@ -1034,10 +1060,23 @@ async def export_admin_transactions_csv(
 
             cr_val = d.get("cr") or 0.0
             dr_val = d.get("dr") or 0.0
+            raw_tid = str(d.get("txn_id") or "")
+            raw_ref = str(d.get("ref_id") or "")
+            orig_txn_id, _, _ = resolve_original_txn_id(
+                raw_tid,
+                ref_id=raw_ref,
+                narration=d.get("narration"),
+                entry_type=d.get("entry_type"),
+                raw_service=d.get("service_name"),
+                status=d.get("status"),
+            )
+            csv_tid = orig_txn_id or raw_tid
+            raw_svc_ref = str(d.get("service_ref") or d.get("ref_id") or "")
+            csv_svc_ref = csv_tid if raw_svc_ref.upper().startswith(("REV-", "TREV-", "REFUND-")) else raw_svc_ref
 
             writer.writerow([
                 formatted_dt,
-                d.get("txn_id") or "",
+                csv_tid,
                 d.get("company_name") or "",
                 d.get("user_name") or "",
                 d.get("user_code") or "",
@@ -1052,8 +1091,8 @@ async def export_admin_transactions_csv(
                 f"{d.get('balance_before', 0.0):.2f}",
                 f"{d.get('balance_after', 0.0):.2f}",
                 d.get("status") or "",
-                d.get("service_ref") or "",
-                d.get("vendor_ref") or "—",
+                csv_svc_ref,
+                csv_tid if str(d.get("vendor_ref") or "").upper().startswith(("REV-", "TREV-", "REFUND-")) else (d.get("vendor_ref") or "—"),
                 d.get("narration") or "",
                 d.get("created_by") or "SYSTEM"
             ])
@@ -1097,7 +1136,11 @@ async def get_admin_transaction_detail(
             FROM transactions t
             LEFT JOIN company c ON (t.company_id = c.public_id OR (t.company_id IS NULL AND t.company_ref_id = c.company_ref_id))
             LEFT JOIN retailer r ON (t.retailer_id = r.public_id OR (t.retailer_id IS NULL AND t.retailer_ref_id = r.retailer_ref_id))
-            WHERE t.txn_id = :txn_id OR t.ref_id = :txn_id OR CAST(t.public_id AS TEXT) = :txn_id
+            WHERE t.txn_id = :txn_id
+               OR t.ref_id = :txn_id
+               OR t.txn_id = 'REV-' || :txn_id
+               OR t.ref_id = 'REV-' || :txn_id
+               OR CAST(t.public_id AS TEXT) = :txn_id
             ORDER BY t.created_at DESC, t.transactions_ref_id DESC
             LIMIT 1
         """), {"txn_id": txn_id})
@@ -1262,10 +1305,23 @@ async def get_admin_transaction_detail(
                     "actor": "AUTO_REFUND_ENGINE"
                 })
 
+        raw_det_tid = str(d.get("txn_id") or "")
+        orig_det_tid, _, det_rev_ref = resolve_original_txn_id(
+            raw_det_tid,
+            ref_id=str(d.get("ref_id") or ""),
+            narration=d.get("narration"),
+            entry_type=d.get("entry_type"),
+            raw_service=d.get("service_name"),
+            status=d.get("status"),
+        )
+        resolved_det_tid = orig_det_tid or raw_det_tid
+
         return {
             "success": True,
             "data": {
-                "txn_id": d.get("txn_id"),
+                "txn_id": resolved_det_tid,
+                "original_txn_id": resolved_det_tid,
+                "reversal_reference": det_rev_ref,
                 "ref_id": d.get("ref_id") or "—",
                 "service_name": (d.get("service_name") or "SERVICE").upper(),
                 "transaction_source": d.get("service_name") or "SERVICE",

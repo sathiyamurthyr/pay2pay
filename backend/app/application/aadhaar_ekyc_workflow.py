@@ -393,8 +393,8 @@ class AadhaarEkycWorkflowService:
             cf_ref_id = str(cf_res.get("ref_id") or ref_id)
         except Exception as vendor_err:
             if is_paid and debit_result and retailer_uuid:
-                # Automatic Reversal on OTP generation error (paid context only)
-                rev_txn_id = f"REV-{txn_id}"
+                # Automatic Reversal on OTP generation error (paid context only) — keep original TID as txn_id
+                rev_ref_id = f"REV-{txn_id}"
                 rev_dto = WalletAdjustmentDTO(
                     retailer_id=str(retailer_uuid),
                     entry_type="CREDIT",
@@ -405,9 +405,9 @@ class AadhaarEkycWorkflowService:
                     service_name=SERVICE_NAME,
                     wallet_type="MAIN",
                     user_type="RETAILER",
-                    txn_id=rev_txn_id,
-                    ref_id=f"REFUND-{ref_id}",
-                    narration=f"CR - Verification Refund: ₹{fee_base:.2f}, CR - GST Reversal: ₹{gst_total:.2f} [Ref: {txn_id}]"
+                    txn_id=txn_id,
+                    ref_id=rev_ref_id,
+                    narration=f"CR - Verification Refund: ₹{fee_base:.2f}, CR - GST Reversal: ₹{gst_total:.2f} [Original TID: {txn_id}]"
                 )
                 await WalletBalanceAdjustmentService.execute_wallet_balance_update(db, rev_dto)
                 raise HTTPException(
@@ -503,7 +503,7 @@ class AadhaarEkycWorkflowService:
                 refund_total = float(fee_session.get("total_debit", AADHAAR_TOTAL_DEBIT)) if fee_session else AADHAAR_TOTAL_DEBIT
                 refund_base = float(fee_session.get("base_fee", AADHAAR_FEE_BASE)) if fee_session else AADHAAR_FEE_BASE
                 refund_gst = round(refund_total - refund_base, 2) if refund_total >= refund_base else 0.0
-                rev_txn_id = f"REV-{orig_txn_id}"
+                rev_ref_id = f"REV-{orig_txn_id}"
                 rev_dto = WalletAdjustmentDTO(
                     retailer_id=str(retailer_uuid) if retailer_uuid else None,
                     entry_type="CREDIT",
@@ -514,9 +514,9 @@ class AadhaarEkycWorkflowService:
                     service_name=SERVICE_NAME,
                     wallet_type="MAIN",
                     user_type="RETAILER",
-                    txn_id=rev_txn_id,
-                    ref_id=f"REFUND-{ref_id}",
-                    narration=f"CR - Verification Refund: ₹{refund_base:.2f}, CR - GST Reversal: ₹{refund_gst:.2f} [Ref: {orig_txn_id}]"
+                    txn_id=orig_txn_id,
+                    ref_id=rev_ref_id,
+                    narration=f"CR - Verification Refund: ₹{refund_base:.2f}, CR - GST Reversal: ₹{refund_gst:.2f} [Original TID: {orig_txn_id}]"
                 )
                 await WalletBalanceAdjustmentService.execute_wallet_balance_update(db, rev_dto)
 
@@ -525,7 +525,7 @@ class AadhaarEkycWorkflowService:
 
                 raise HTTPException(
                     status_code=400,
-                    detail=f"Aadhaar OTP verification failed: {str(ex)}. Verification fee of ₹{refund_total:.2f} has been refunded to your wallet. Ref: {rev_txn_id}"
+                    detail=f"Aadhaar OTP verification failed: {str(ex)}. Verification fee of ₹{refund_total:.2f} has been refunded to your wallet. TID: {orig_txn_id}"
                 )
             else:
                 if ref_id in _pending_fee_sessions:

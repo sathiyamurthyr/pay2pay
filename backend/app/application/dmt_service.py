@@ -41,7 +41,10 @@ def _generate_rrn() -> str:
     return f"RRN2026{random.randint(10000000, 99999999)}"
 
 
-def _to_txn_response(t: DmtTransactionModel) -> DmtTransactionResponse:
+def _to_txn_response(
+    t: DmtTransactionModel,
+    rev: Optional[DmtReversalModel] = None,
+) -> DmtTransactionResponse:
     return DmtTransactionResponse(
         public_id=t.public_id,
         transaction_number=t.transaction_number,
@@ -62,6 +65,10 @@ def _to_txn_response(t: DmtTransactionModel) -> DmtTransactionResponse:
         transaction_status=t.transaction_status,
         initiated_at=t.initiated_at,
         completed_at=t.completed_at,
+        reversal_reference=rev.reversal_number if rev else None,
+        reversal_reason=rev.reversal_reason if rev else None,
+        reversal_amount=rev.reversal_amount if rev else None,
+        reversed_at=rev.reversed_at if rev else None,
     )
 
 
@@ -302,14 +309,41 @@ class DmtService:
         offset = (req.page - 1) * req.page_size
         stmt = stmt.offset(offset).limit(req.page_size)
         result = await db.execute(stmt)
-        return [_to_txn_response(t) for t in result.scalars().all()]
+        txns = result.scalars().all()
+        if not txns:
+            return []
+        txn_ids = [t.public_id for t in txns]
+        rev_rows = (
+            await db.execute(
+                select(DmtReversalModel).where(
+                    and_(
+                        DmtReversalModel.transaction_id.in_(txn_ids),
+                        DmtReversalModel.is_active == True,
+                    )
+                )
+            )
+        ).scalars().all()
+        rev_map = {r.transaction_id: r for r in rev_rows}
+        return [_to_txn_response(t, rev_map.get(t.public_id)) for t in txns]
 
     @staticmethod
     async def get_transfer(db: AsyncSession, txn_id: uuid.UUID) -> Optional[DmtTransactionResponse]:
         result = await db.execute(select(DmtTransactionModel).where(
             and_(DmtTransactionModel.public_id == txn_id, DmtTransactionModel.is_active == True)))
         t = result.scalar_one_or_none()
-        return _to_txn_response(t) if t else None
+        if not t:
+            return None
+        rev = (
+            await db.execute(
+                select(DmtReversalModel).where(
+                    and_(
+                        DmtReversalModel.transaction_id == t.public_id,
+                        DmtReversalModel.is_active == True,
+                    )
+                )
+            )
+        ).scalars().first()
+        return _to_txn_response(t, rev)
 
     # ── Reversal Handler ──────────────────────────────────────────────────────
 
@@ -321,10 +355,38 @@ class DmtService:
         if not t:
             raise ValueError("Transaction not found")
 
-        t.transaction_status = "REVERSED"
-        t.updated_date = _now()
+        # Idempotency guard: return existing reversal cleanly if already reversed (zero duplicate reversals)
+        existing_rev = (
+            await db.execute(
+                select(DmtReversalModel).where(
+                    and_(
+                        DmtReversalModel.transaction_id == txn_id,
+                        DmtReversalModel.is_active == True,
+                    )
+                )
+            )
+        ).scalars().first()
+        if t.transaction_status == "REVERSED" or existing_rev is not None:
+            if t.transaction_status != "REVERSED":
+                t.transaction_status = "REVERSED"
+                t.updated_date = _now()
+                await db.commit()
+            if existing_rev is not None:
+                return DmtReversalResponse(
+                    reversal_id=existing_rev.public_id,
+                    reversal_number=existing_rev.reversal_number,
+                    transaction_number=t.transaction_number,
+                    reversal_amount=existing_rev.reversal_amount,
+                    reversal_status=existing_rev.reversal_status,
+                    reversed_at=existing_rev.reversed_at,
+                )
 
-        rev_num = f"REV{int(_now().timestamp())}"
+        rev_ts = _now()
+        t.transaction_status = "REVERSED"
+        t.updated_date = rev_ts
+
+        # Retain internal reversal reference linked to original transaction_number
+        rev_num = f"REV-{t.transaction_number}"[:40]
         rev = DmtReversalModel(
             public_id=uuid.uuid4(),
             transaction_id=txn_id,
@@ -332,19 +394,38 @@ class DmtService:
             reversal_reason=req.reason,
             reversal_amount=t.total_debit_amount,
             reversal_status="COMPLETED",
-            reversed_at=_now(),
+            reversed_at=rev_ts,
             is_active=True,
             is_deleted=False,
             tenant_id=t.tenant_id,
             date_key=int(datetime.now().strftime("%Y%m%d")),
             created_by="system",
-            created_date=_now(),
+            created_date=rev_ts,
             updated_by="system",
-            updated_date=_now(),
+            updated_date=rev_ts,
             version_no=1,
             record_status="ACTIVE",
         )
         db.add(rev)
+        db.add(
+            DmtTransactionStatusModel(
+                public_id=uuid.uuid4(),
+                transaction_id=txn_id,
+                current_status="REVERSED",
+                sub_status="REVERSAL_COMPLETED",
+                status_message=f"Reversal processed for {t.transaction_number}: {req.reason}"[:200],
+                is_active=True,
+                is_deleted=False,
+                tenant_id=t.tenant_id,
+                date_key=int(datetime.now().strftime("%Y%m%d")),
+                created_by="system",
+                created_date=rev_ts,
+                updated_by="system",
+                updated_date=rev_ts,
+                version_no=1,
+                record_status="ACTIVE",
+            )
+        )
 
         await db.commit()
         await db.refresh(rev)

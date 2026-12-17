@@ -62,6 +62,10 @@ class DmtTransactionResponse(BaseModel):
     transaction_status: str
     initiated_at: datetime
     completed_at: Optional[datetime]
+    reversal_reference: Optional[str] = None
+    reversal_reason: Optional[str] = None
+    reversal_amount: Optional[float] = None
+    reversed_at: Optional[datetime] = None
 
 
 class DmtReversalRequest(BaseModel):

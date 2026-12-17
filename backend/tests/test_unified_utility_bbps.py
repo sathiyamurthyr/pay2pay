@@ -339,7 +339,7 @@ async def test_unified_utility_services_all_categories_lifecycle_reports_and_iso
             st_sync = await client.post(f"/api/v1/bbps/utility/status/{p_oid}", headers=h1a)
             assert st_sync.status_code == 200
             st_txn = st_sync.json()["transaction"]
-            assert st_txn["bbps_status"] == "FAILED"
+            assert st_txn["bbps_status"] == "REVERSED"
             assert st_txn["reversal_status"] == "REVERSED"
 
             # Direct failure (ERR) -> immediate reversal

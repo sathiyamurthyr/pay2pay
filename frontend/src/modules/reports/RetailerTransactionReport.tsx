@@ -2208,7 +2208,9 @@ export const RetailerTransactionReport: React.FC = () => {
                     const svcBadge = resolveServiceBadge(row, isCr);
                     const statusChip = getStatusChipProps(row.status);
                     const displayTxnId = row.original_txn_id || row.txn_id;
-                    const isRevRow = Boolean(row.is_reversal) || (row.ref_id || "").toUpperCase().startsWith("REV-");
+                    const rawRefUp = (row.ref_id || "").toUpperCase();
+                    const isSecondaryRevRef = /^(MOCK-)?(REV|TREV|REFUND)[-_]/.test(rawRefUp);
+                    const isRevRow = Boolean(row.is_reversal) || isSecondaryRevRef;
 
                     return (
                       <TableRow
@@ -2252,7 +2254,7 @@ export const RetailerTransactionReport: React.FC = () => {
                             </Tooltip>
                           </Stack>
                           <Stack direction="row" spacing={0.6} alignItems="center" flexWrap="wrap" sx={{ mt: 0.25 }}>
-                            {row.ref_id && row.ref_id !== "--" && row.ref_id !== displayTxnId && (
+                            {row.ref_id && row.ref_id !== "--" && row.ref_id !== displayTxnId && !isSecondaryRevRef && (
                               <Typography
                                 variant="caption"
                                 sx={{

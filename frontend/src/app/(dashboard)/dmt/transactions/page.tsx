@@ -16,12 +16,19 @@ interface DmtTxn {
   utr: string | null;
   transfer_amount: number;
   service_charge: number;
+  gst_amount?: number;
   total_debit_amount: number;
   transaction_mode: string;
   bank_name: string;
+  bank_account_number?: string;
+  bank_ifsc?: string;
   beneficiary_name: string;
   transaction_status: string;
   initiated_at: string;
+  reversal_reference?: string | null;
+  reversal_reason?: string | null;
+  reversal_amount?: number | null;
+  reversed_at?: string | null;
 }
 
 export default function DmtTransactionsPage() {
@@ -30,7 +37,8 @@ export default function DmtTransactionsPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
 
-  // Reversal Modal State
+  // Details & Reversal Modal State
+  const [showDetailsModal, setShowDetailsModal] = useState(false);
   const [showRevModal, setShowRevModal] = useState(false);
   const [selectedTxn, setSelectedTxn] = useState<DmtTxn | null>(null);
   const [revReason, setRevReason] = useState("");
@@ -164,7 +172,7 @@ export default function DmtTransactionsPage() {
         loading={loading}
         onRefresh={fetchTransactions}
         numericSumKey="transfer_amount"
-        onViewRow={(t) => { setSelectedTxn(t); setShowRevModal(true); }}
+        onViewRow={(t) => { setSelectedTxn(t); setShowDetailsModal(true); }}
         bulkActions={[
           {
             label: "Reverse Selected Transactions",
@@ -175,6 +183,94 @@ export default function DmtTransactionsPage() {
           }
         ]}
       />
+
+      {/* View Details Modal (shows original Transaction ID & reversal metadata) */}
+      {showDetailsModal && selectedTxn && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+          <div className="bg-white border border-[#E5E7EB] rounded-2xl p-6 w-full max-w-lg space-y-4 shadow-xl text-slate-900">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-lg font-extrabold text-slate-900 flex items-center gap-2">
+                  <Eye className="w-5 h-5 text-[#A20A3A]" /> DMT Transaction Details
+                </h3>
+                <p className="text-xs font-mono font-bold text-[#A20A3A] mt-0.5">
+                  TID: {selectedTxn.transaction_number}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowDetailsModal(false)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 text-xs bg-[#FAF8F9] p-3.5 rounded-xl border border-slate-200">
+              <div>
+                <span className="text-slate-500 block">Status</span>
+                <span className="font-extrabold text-slate-900">{selectedTxn.transaction_status}</span>
+              </div>
+              <div>
+                <span className="text-slate-500 block">UTR / RRN</span>
+                <span className="font-mono font-bold text-slate-900">{selectedTxn.utr || selectedTxn.rrn || "--"}</span>
+              </div>
+              <div>
+                <span className="text-slate-500 block">Beneficiary</span>
+                <span className="font-bold text-slate-900">{selectedTxn.beneficiary_name}</span>
+              </div>
+              <div>
+                <span className="text-slate-500 block">Bank / Mode</span>
+                <span className="font-bold text-slate-900">{selectedTxn.bank_name} · {selectedTxn.transaction_mode}</span>
+              </div>
+              <div>
+                <span className="text-slate-500 block">Transfer Amount</span>
+                <span className="font-bold font-mono text-slate-900">₹{selectedTxn.transfer_amount?.toLocaleString()}</span>
+              </div>
+              <div>
+                <span className="text-slate-500 block">Total Wallet Debit</span>
+                <span className="font-bold font-mono text-slate-900">₹{selectedTxn.total_debit_amount?.toLocaleString()}</span>
+              </div>
+            </div>
+
+            {(selectedTxn.transaction_status === "REVERSED" || selectedTxn.reversal_reference) && (
+              <div className="p-3.5 rounded-xl bg-[#F5F3FF] border border-[#DDD6FE] space-y-1.5 text-xs">
+                <p className="font-extrabold text-[#6D28D9]">Reversal Details (Linked to Original TID)</p>
+                <div className="flex justify-between">
+                  <span className="text-[#6D28D9]">Internal Reversal Ref:</span>
+                  <span className="font-mono font-bold text-[#4C1D95]">{selectedTxn.reversal_reference || "REVERSED"}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[#6D28D9]">Reversed Amount:</span>
+                  <span className="font-mono font-bold text-[#4C1D95]">+₹{Number(selectedTxn.reversal_amount ?? selectedTxn.total_debit_amount ?? 0).toFixed(2)}</span>
+                </div>
+                {selectedTxn.reversal_reason && (
+                  <p className="text-[#4C1D95]">Reason: {selectedTxn.reversal_reason}</p>
+                )}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              {selectedTxn.transaction_status !== "REVERSED" && (
+                <button
+                  type="button"
+                  onClick={() => { setShowDetailsModal(false); setShowRevModal(true); }}
+                  className="px-4 py-2 bg-[#DC2626] text-white rounded-lg text-xs font-bold hover:bg-[#B91C1C]"
+                >
+                  Reverse Transaction
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowDetailsModal(false)}
+                className="px-4 py-2 border border-[#D1D5DB] bg-white text-[#374151] rounded-lg text-xs font-bold hover:bg-[#FAFBFC]"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Reversal Modal */}
       {showRevModal && selectedTxn && (

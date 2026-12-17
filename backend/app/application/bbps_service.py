@@ -1637,8 +1637,20 @@ class BbpsUnifiedService:
         if txn.wallet_debit_status != "SUCCESS":
             txn.bbps_status = "FAILED"
             return
-        if txn.reversal_status == "REVERSED" and txn.reversal_txn_id:
-            txn.bbps_status = "FAILED"
+
+        existing_rev = (
+            await db.execute(
+                select(BbpsReversalHistoryModel).where(
+                    BbpsReversalHistoryModel.bbps_transactions_ref_id == txn.bbps_transactions_ref_id,
+                    BbpsReversalHistoryModel.reversal_status == "REVERSED",
+                )
+            )
+        ).scalars().first()
+        if (txn.reversal_status == "REVERSED" and txn.reversal_txn_id) or existing_rev:
+            txn.bbps_status = "REVERSED"
+            txn.reversal_status = "REVERSED"
+            if not txn.reversal_txn_id:
+                txn.reversal_txn_id = existing_rev.reversal_txn_id if existing_rev else f"REV-{txn.order_id}"
             return
 
         rev_ref_id = f"REV-{txn.order_id}"
@@ -1647,9 +1659,8 @@ class BbpsUnifiedService:
             or (txn.mdr_config_snapshot or {}).get("is_mock")
             or (txn.wallet_debit_txn_id or "").startswith("TCC-")
         )
-        txn.bbps_status = "FAILED"
         if is_test_txn:
-            await ServiceTestWalletEngine.adjust_balance(
+            test_rev = await ServiceTestWalletEngine.adjust_balance(
                 db,
                 cmp_ref_id=txn.company_ref_id,
                 user_type_ref_id=txn.user_type_ref_id,
@@ -1667,6 +1678,11 @@ class BbpsUnifiedService:
                 service_fee_amount=float(_d2(txn.service_charge)),
                 gst_amount=float(_d2(txn.gst_amount)),
             )
+            if not test_rev.success and test_rev.error_code != "DUPLICATE_TRANSACTION":
+                txn.bbps_status = "FAILED"
+                txn.reversal_status = "FAILED"
+                return
+            txn.bbps_status = "REVERSED"
             txn.reversal_txn_id = rev_ref_id
             txn.reversal_status = "REVERSED"
             txn.reversal_amount = float(_d2(txn.total_debit))
@@ -1693,11 +1709,13 @@ class BbpsUnifiedService:
                 actor_name=actor_email,
             )
             rev_res = await WalletBalanceAdjustmentService.execute_wallet_balance_update(db, rev_dto)
-            if rev_res.success:
+            if rev_res.success or rev_res.error_code == "DUPLICATE_TRANSACTION":
+                txn.bbps_status = "REVERSED"
                 txn.reversal_txn_id = rev_ref_id
                 txn.reversal_status = "REVERSED"
                 txn.reversal_amount = float(_d2(txn.total_debit))
             else:
+                txn.bbps_status = "FAILED"
                 txn.reversal_status = "FAILED"
 
         db.add(

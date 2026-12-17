@@ -2371,26 +2371,19 @@ export const RetailerRechargeReport: React.FC<RechargeReportProps> = ({
 
                         {!hiddenColumns.has("status") && (
                           <TableCell sx={{ whiteSpace: "nowrap" }}>
-                            <Stack spacing={0.3}>
-                              <Chip
-                                label={stBadge.label}
-                                size="small"
-                                sx={{
-                                  width: "fit-content",
-                                  fontWeight: 800,
-                                  fontSize: "10.5px",
-                                  height: 22,
-                                  color: stBadge.color,
-                                  bgcolor: stBadge.bg,
-                                  border: stBadge.border,
-                                }}
-                              />
-                              {row.reversal_txn_id && (
-                                <Typography sx={{ fontSize: "10px", color: "#7C3AED", fontFamily: "monospace", fontWeight: 700 }}>
-                                  Rev: {row.reversal_txn_id}
-                                </Typography>
-                              )}
-                            </Stack>
+                            <Chip
+                              label={stBadge.label}
+                              size="small"
+                              sx={{
+                                width: "fit-content",
+                                fontWeight: 800,
+                                fontSize: "10.5px",
+                                height: 22,
+                                color: stBadge.color,
+                                bgcolor: stBadge.bg,
+                                border: stBadge.border,
+                              }}
+                            />
                           </TableCell>
                         )}
 

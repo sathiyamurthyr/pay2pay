@@ -2266,11 +2266,17 @@ class MobileRechargeService:
                     await db.execute(
                         text(
                             "SELECT 1 FROM transactions "
-                            "WHERE txn_id = :tid AND entry_type = :et "
+                            "WHERE (txn_id = :tid OR (txn_id = :oid AND ref_id = :tid)) AND entry_type = :et "
                             "AND (retailer_id = :rid OR retailer_ref_id = :uid OR user_ref_id = :uid) "
                             "LIMIT 1"
                         ),
-                        {"tid": ledger_txn_id, "et": entry_up, "rid": str(txn.retailer_uuid), "uid": int(txn.user_ref_id)},
+                        {
+                            "tid": ledger_txn_id,
+                            "oid": txn.order_id,
+                            "et": entry_up,
+                            "rid": str(txn.retailer_uuid),
+                            "uid": int(txn.user_ref_id),
+                        },
                     )
                 ).first()
                 return found is not None
@@ -2281,9 +2287,9 @@ class MobileRechargeService:
                         await db.execute(
                             text(
                                 "SELECT 1 FROM transactions "
-                                "WHERE txn_id = :tid AND entry_type = :et AND user_ref_id = :uid LIMIT 1"
+                                "WHERE (txn_id = :tid OR (txn_id = :oid AND ref_id = :tid)) AND entry_type = :et AND user_ref_id = :uid LIMIT 1"
                             ),
-                            {"tid": ledger_txn_id, "et": entry_up, "uid": int(txn.user_ref_id)},
+                            {"tid": ledger_txn_id, "oid": txn.order_id, "et": entry_up, "uid": int(txn.user_ref_id)},
                         )
                     ).first()
                     return found is not None
@@ -2586,7 +2592,17 @@ class MobileRechargeService:
             _d2(txn.recharge_amount) + _d2(txn.service_fee) + fee_gst_d
         ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
-        if bool(getattr(txn, "is_mock", False)):
+        already_rev_principal = await cls._has_ledger_entry(
+            db, txn=txn, ledger_txn_id=rev_ref_id, entry_type="CREDIT"
+        )
+        if already_rev_principal:
+            res = SimpleNamespace(
+                success=True,
+                balance_after=txn.closing_balance,
+                error_code=None,
+                error_message=None,
+            )
+        elif bool(getattr(txn, "is_mock", False)):
             res = await cls._execute_mock_wallet_adjustment(
                 db,
                 txn=txn,
@@ -2623,7 +2639,7 @@ class MobileRechargeService:
                 actor_name=actor_email,
             )
             res = await WalletBalanceAdjustmentService.execute_wallet_balance_update(db, dto)
-        if res.success:
+        if res.success or getattr(res, "error_code", None) == "DUPLICATE_TRANSACTION":
             net_reversed_d = initial_debit_d
             txn.closing_balance = res.balance_after
 
@@ -3574,18 +3590,19 @@ class MobileRechargeService:
                 for lr in lr_list:
                     et = str(lr.entry_type or "").strip().upper()
                     t_up = str(lr.txn_id or "").strip().upper()
+                    r_up = str(lr.ref_id or "").strip().upper()
                     s_up = str(lr.service_name or "").strip().upper()
                     amt_d = _d2(lr.amount)
                     comp = classify_ledger_component(
                         lr.narration,
                         raw_service=lr.service_name,
-                        is_reversal=t_up.startswith(("REV-", "REFUND-")),
+                        is_reversal=t_up.startswith(("REV-", "REFUND-")) or r_up.startswith(("REV-", "REFUND-")),
                     )
                     if et == "DEBIT":
                         debit_d += amt_d
-                        if s_up == "COMMISSION" or t_up.startswith(("COMM-", "REV-COMM-")) or comp == "Commission":
+                        if s_up == "COMMISSION" or t_up.startswith(("COMM-", "REV-COMM-")) or r_up.startswith(("COMM-", "REV-COMM-")) or comp == "Commission":
                             comm_d -= amt_d
-                        elif s_up in ("GST", "GST_CREDIT") or t_up.startswith("GST-") or comp == "GST":
+                        elif s_up in ("GST", "GST_CREDIT") or t_up.startswith("GST-") or r_up.startswith("GST-") or comp == "GST":
                             gst_d += amt_d
                         elif comp == "Service Charge":
                             fee_d += amt_d
@@ -3593,9 +3610,9 @@ class MobileRechargeService:
                             principal_d += amt_d
                     elif et == "CREDIT":
                         credit_d += amt_d
-                        if s_up == "COMMISSION" or t_up.startswith("COMM-") or comp == "Commission":
+                        if s_up == "COMMISSION" or t_up.startswith("COMM-") or r_up.startswith("COMM-") or comp == "Commission":
                             comm_d += amt_d
-                        elif s_up in ("GST", "GST_CREDIT") or t_up.startswith("REV-GST-") or comp == "GST":
+                        elif s_up in ("GST", "GST_CREDIT") or t_up.startswith("REV-GST-") or r_up.startswith("REV-GST-") or comp == "GST":
                             gst_d -= amt_d
                         elif comp == "Service Charge":
                             fee_d -= amt_d

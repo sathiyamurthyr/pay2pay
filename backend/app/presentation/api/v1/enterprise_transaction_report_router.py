@@ -30,6 +30,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.application.ledger_standardization import resolve_original_txn_id
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.core.database import get_db
 
 router = APIRouter(prefix="", tags=["Enterprise Transaction Report"])
@@ -309,7 +312,7 @@ def build_unified_transactions_query(
             COALESCE(e.wallet_after, (COALESCE(e.wallet_before, 50000.0) - COALESCE(e.net_debit, (e.amount + COALESCE(e.charges, 0.0) + COALESCE(e.gst_amount, 0.0)))))::float AS current_balance,
             COALESCE(e.initiated_at, e.created_date) AS transaction_datetime,
             CASE 
-                WHEN e.is_reversed = true OR UPPER(e.status::text) = 'REVERSED' THEN 'FAILED' 
+                WHEN e.is_reversed = true OR e.reversal_transaction_id IS NOT NULL OR UPPER(e.status::text) = 'REVERSED' THEN 'REVERSED' 
                 ELSE UPPER(e.status::text) 
             END AS status,
             e.status_description AS status_description,
@@ -351,68 +354,6 @@ def build_unified_transactions_query(
         WHERE NOT EXISTS (
             SELECT 1 FROM transactions t2 WHERE t2.txn_id = e.transaction_number
         )
-
-        UNION ALL
-
-        -- 2B. Enterprise Payout Dedicated Reversal Entries
-        SELECT 
-            COALESCE(e_rev.reversal_transaction_id::text, CONCAT(e_rev.public_id::text, '-REV')) AS id,
-            e_rev.transaction_number AS txn_id,
-            e_rev.transaction_number AS client_ref_id,
-            'PAYOUT' AS service,
-            'REVERSAL' AS type,
-            e_rev.amount::float AS amount,
-            0.0 AS charges,
-            0.0 AS commission,
-            0.0 AS gst_amount,
-            0.0 AS tds_amount,
-            COALESCE(e_rev.net_debit, (e_rev.amount + COALESCE(e_rev.charges, 0.0) + COALESCE(e_rev.gst_amount, 0.0)))::float AS net_amount,
-            COALESCE(e_rev.wallet_after, (COALESCE(e_rev.wallet_before, 50000.0) - COALESCE(e_rev.net_debit, 0.0)))::float AS previous_balance,
-            COALESCE(e_rev.net_debit, (e_rev.amount + COALESCE(e_rev.charges, 0.0) + COALESCE(e_rev.gst_amount, 0.0)))::float AS cr,
-            0.0 AS dr,
-            COALESCE(e_rev.wallet_before, 50000.0)::float AS current_balance,
-            COALESCE(e_rev.reversal_at, e_rev.updated_date, e_rev.created_date + interval '2 seconds') AS transaction_datetime,
-            'REVERSED' AS status,
-            COALESCE(e_rev.reversal_reason, 'Automatic refund for failed transaction') AS status_description,
-            COALESCE(e_rev.vendor_name, 'UTKALDIGITAL') AS provider_name,
-            e_rev.vendor_order_id AS provider_txn_id,
-            CONCAT('REFUND-', COALESCE(e_rev.utr_number, e_rev.rrn, e_rev.vendor_ref, e_rev.transaction_number)) AS provider_ref,
-            'RETAILER_PORTAL' AS channel,
-            e_rev.customer_id::text AS customer_id,
-            COALESCE(c2_rev.full_name, ret_erev.owner_name, ret_erev.store_name, 'Direct Customer') AS customer_name,
-            COALESCE(c2_rev.mobile_number, 'N/A') AS customer_mobile,
-            COALESCE(c2_rev.customer_status, 'ACTIVE') AS customer_status,
-            e_rev.beneficiary_id::text AS beneficiary_id,
-            COALESCE(b2_rev.account_holder_name, bene2_rev.full_name, 'Direct Beneficiary') AS beneficiary_name,
-            COALESCE(b2_rev.bank_name, 'Bank Transfer') AS bank_name,
-            COALESCE(b2_rev.account_number_masked, b2_rev.account_number, '-') AS account_number,
-            COALESCE(b2_rev.ifsc_code, '-') AS ifsc_code,
-            COALESCE(bene2_rev.relationship, 'SELF') AS relationship,
-            COALESCE(b2_rev.status, bene2_rev.beneficiary_status, 'ACTIVE') AS beneficiary_status,
-            COALESCE(e_rev.created_by, 'SYSTEM') AS created_by,
-            COALESCE(e_rev.updated_by, 'SYSTEM') AS updated_by,
-            COALESCE(e_rev.reversal_at, e_rev.created_date) AS created_at,
-            COALESCE(e_rev.reversal_at, e_rev.updated_date) AS updated_at,
-            e_rev.transaction_number AS request_id,
-            e_rev.idempotency_key AS correlation_id,
-            'Transaction failed and automatically refunded to wallet' AS provider_response_message,
-            e_rev.reversal_reason AS failure_reason,
-            e_rev.reversal_reason AS reversal_reason,
-            e_rev.reversal_transaction_id::text AS reversal_transaction_id,
-            e_rev.reversal_at AS reversal_datetime,
-            'ENTERPRISE_PAYOUT_REVERSAL' AS source_table,
-            COALESCE(ret_erev.public_id::text, e_rev.retailer_id::text, '') AS retailer_id,
-            COALESCE(ret_erev.retailer_code, '') AS retailer_code,
-            COALESCE(ret_erev.store_name, ret_erev.owner_name, ret_erev.legal_name, '') AS retailer_name
-        FROM enterprise_payout_transactions e_rev
-        LEFT JOIN retailer ret_erev ON (e_rev.retailer_id = ret_erev.public_id OR e_rev.retailer_id::text = ret_erev.retailer_code)
-        LEFT JOIN customer c2_rev ON e_rev.customer_id = c2_rev.public_id
-        LEFT JOIN beneficiary_master b2_rev ON e_rev.beneficiary_id = b2_rev.public_id
-        LEFT JOIN beneficiary bene2_rev ON e_rev.beneficiary_id = bene2_rev.public_id
-        WHERE (e_rev.is_reversed = true OR e_rev.reversal_transaction_id IS NOT NULL OR UPPER(e_rev.status::text) = 'REVERSED')
-          AND NOT EXISTS (
-              SELECT 1 FROM transactions t2_rev WHERE t2_rev.txn_id = e_rev.transaction_number AND UPPER(t2_rev.status) = 'REVERSED'
-          )
 
         UNION ALL
 
@@ -852,8 +793,17 @@ async def list_enterprise_transactions_report(
             status_norm = raw_st
 
         # Extract values using Decimal for exact financial accuracy
-        txn_id = str(d.get("txn_id"))
-        ref_id = str(d.get("provider_ref") or d.get("client_ref_id") or d.get("provider_txn_id") or txn_id)
+        raw_txn_id = str(d.get("txn_id") or "")
+        orig_txn_id, is_rev_row, rev_ref_val = resolve_original_txn_id(
+            raw_txn_id,
+            ref_id=str(d.get("client_ref_id") or ""),
+            narration=str(d.get("status_description") or ""),
+            raw_service=raw_svc,
+            status=status_norm,
+        )
+        txn_id = orig_txn_id or raw_txn_id
+        raw_ref_candidate = str(d.get("provider_ref") or d.get("client_ref_id") or d.get("provider_txn_id") or txn_id)
+        ref_id = txn_id if raw_ref_candidate.upper().startswith(("REV-", "REFUND-", "TREV-")) else raw_ref_candidate
         pre_bal = to_dec_2(d.get("previous_balance"))
         cls_bal = to_dec_2(d.get("current_balance"))
         txn_amt = to_dec_2(d.get("amount"))
@@ -1066,16 +1016,27 @@ async def get_enterprise_transaction_details(
     tds = round(float(d.get("tds_amount") or 0.0), 2)
     curr_bal = round(float(d.get("current_balance") or 0.0), 2)
 
+    raw_det_txn_id = str(d.get("txn_id") or "")
+    orig_det_txn_id, _, det_rev_ref = resolve_original_txn_id(
+        raw_det_txn_id,
+        ref_id=str(d.get("client_ref_id") or ""),
+        narration=str(d.get("status_description") or ""),
+        raw_service=raw_svc,
+        status=status_norm,
+    )
+    resolved_det_txn_id = orig_det_txn_id or raw_det_txn_id
+
     return {
         "status": "SUCCESS",
         "data": {
             "transaction_info": {
-                "txn_id": str(d.get("txn_id")),
+                "txn_id": resolved_det_txn_id,
+                "original_txn_id": resolved_det_txn_id,
                 "service_name": svc_label,
                 "raw_service": raw_svc,
                 "transaction_type": str(d.get("type") or "IMPS"),
                 "transaction_amount": amt,
-                "client_reference_id": str(d.get("client_ref_id") or d.get("txn_id")),
+                "client_reference_id": str(d.get("client_ref_id") or resolved_det_txn_id),
                 "date": date_str,
                 "time": time_str,
                 "channel": str(d.get("channel") or "RETAILER_PORTAL"),
@@ -1134,7 +1095,11 @@ async def get_enterprise_transaction_details(
                 "provider_error_code": "HTTP_400" if status_norm in ("FAILED", "REVERSED") else "--",
                 "provider_error_message": str(d.get("provider_response_message") or d.get("failure_reason") or "--"),
                 "reversal_reason": str(d.get("reversal_reason") or "Automatic refund / reversal recorded."),
-                "reversal_transaction_id": str(d.get("reversal_transaction_id") or f"REV-{str(d.get('txn_id'))}"),
+                "reversal_transaction_id": (
+                    str(d.get("reversal_transaction_id") or det_rev_ref or f"REV-{resolved_det_txn_id}")
+                    if status_norm == "REVERSED"
+                    else None
+                ),
                 "reversal_datetime": iso_dt,
             } if status_norm in ("FAILED", "REVERSED") else None,
             "audit_info": {
@@ -1251,8 +1216,17 @@ async def export_enterprise_transactions_csv(
         else:
             status_norm = raw_st
 
-        txn_id = str(d.get("txn_id"))
-        ref_id = str(d.get("provider_ref") or d.get("client_ref_id") or d.get("provider_txn_id") or txn_id)
+        raw_csv_txn_id = str(d.get("txn_id") or "")
+        orig_csv_txn_id, _, _ = resolve_original_txn_id(
+            raw_csv_txn_id,
+            ref_id=str(d.get("client_ref_id") or ""),
+            narration=str(d.get("status_description") or ""),
+            raw_service=raw_svc,
+            status=status_norm,
+        )
+        txn_id = orig_csv_txn_id or raw_csv_txn_id
+        raw_csv_ref = str(d.get("provider_ref") or d.get("client_ref_id") or d.get("provider_txn_id") or txn_id)
+        ref_id = txn_id if raw_csv_ref.upper().startswith(("REV-", "REFUND-", "TREV-")) else raw_csv_ref
         pre_bal = to_dec_2(d.get("previous_balance"))
         cls_bal = to_dec_2(d.get("current_balance"))
         txn_amt = to_dec_2(d.get("amount"))

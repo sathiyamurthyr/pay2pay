@@ -1845,7 +1845,7 @@ class RetailerCardService:
                         rev_status = "PENDING"
                         status_msg = "Payment failed at biller after debit. Refund reversal is pending confirmation."
                     elif sc in ("FAILED", "FAILURE", "FAIL", "REVERSED"):
-                        rev_txn_id = f"TREV-{uuid.uuid4().hex[:10].upper()}"
+                        rev_txn_id = f"TREV-{card_order_id}"
                         w_rev = await ServiceTestWalletEngine.adjust_balance(
                             db,
                             cmp_ref_id=company_ref_id,

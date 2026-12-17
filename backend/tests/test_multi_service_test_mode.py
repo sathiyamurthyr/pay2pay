@@ -729,7 +729,7 @@ async def test_credit_card_test_mode_fetch_pay_bulk_and_masking(multi_svc_env):
             mock_scenario="FAILED",
             allow_mock_scenario_control=True,
         )
-        assert paid_fail["bbps_status"] == "FAILED"
+        assert paid_fail["bbps_status"] == "REVERSED"
         assert paid_fail["reversal_status"] == "REVERSED"
         assert paid_fail["execution_mode"] == "TEST"
 

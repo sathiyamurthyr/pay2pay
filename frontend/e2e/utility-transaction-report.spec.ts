@@ -103,14 +103,64 @@ const SAMPLE_ITEMS = [
     date_time: '17 Dec 2026 02:35 PM',
     created_at: new Date().toISOString(),
   },
+  {
+    bbps_transactions_ref_id: 3,
+    s_no: 3,
+    public_id: 'pub-3',
+    order_id: 'UTL-E2E-REV-003',
+    company_ref_id: 1,
+    company_code: 'NEAR4YOU',
+    company_name: 'Near4You',
+    domain_name: 'login.near4you.store',
+    user_ref_id: 101,
+    user_type_ref_id: 2,
+    retailer_code: 'N4Y-101',
+    retailer_name: 'Alpha Utilities',
+    vendor_code: 'EARTHLYPATH',
+    category_code: 'ELECTRICITY',
+    category_name: 'Electricity',
+    service_name: 'Electricity Bill Payment',
+    biller_id: '38',
+    biller_name: 'Tamil Nadu Electricity Board (TNEB)',
+    masked_identifier: '0492XXXX555',
+    masked_mobile: 'XXXXXX1101',
+    customer_name: 'MUTHUKUMAR V',
+    fetch_ref_id: 'VAL-EB-003',
+    bill_number: 'TNEB-7741',
+    bill_date: '15-Dec-2026',
+    due_date: '28-Dec-2026',
+    outstanding_amount: 450,
+    min_permissible_amount: 450,
+    max_permissible_amount: 450,
+    bill_amount: 450,
+    service_charge: 5,
+    gst_amount: 0.9,
+    total_debit: 455.9,
+    commission_amount: 0,
+    late_charges: 0,
+    payment_flow: 'FETCH_AND_PAY',
+    bill_fetched_from_provider: true,
+    wallet_debit_txn_id: 'UTL-E2E-REV-003',
+    wallet_debit_status: 'SUCCESS',
+    reversal_txn_id: 'REV-UTL-E2E-REV-003',
+    reversal_status: 'REVERSED',
+    reversal_amount: 455.9,
+    bbps_operator_id: 'OP-TNEB-7741',
+    bbps_status: 'REVERSED',
+    status_message: 'Transaction failed at biller and auto-reversed',
+    date: '17 Dec 2026',
+    time: '02:40 PM',
+    date_time: '17 Dec 2026 02:40 PM',
+    created_at: new Date().toISOString(),
+  },
 ];
 
 const SUMMARY_ALL = {
-  total_transactions: 2,
+  total_transactions: 3,
   successful: 1,
   failed: 0,
   pending: 1,
-  reversed: 0,
+  reversed: 1,
   total_bill_amount: 800,
   total_convenience_fee: 15,
   total_gst: 2.7,
@@ -181,6 +231,9 @@ test.describe('Utility / BBPS Transaction Report – Retailer & Admin Portals', 
     await page.route('**/api/v1/bbps/utility/transactions/UTL-E2E-PEND-002**', async (route) => {
       await route.fulfill({ json: { code: 200, success: true, transaction: SAMPLE_ITEMS[1] } });
     });
+    await page.route('**/api/v1/bbps/utility/transactions/UTL-E2E-REV-003**', async (route) => {
+      await route.fulfill({ json: { code: 200, success: true, transaction: SAMPLE_ITEMS[2] } });
+    });
     await page.route('**/api/v1/bbps/utility/transactions?**', async (route) => {
       const url = new URL(route.request().url());
       seenQueries.push(url.search);
@@ -223,6 +276,17 @@ test.describe('Utility / BBPS Transaction Report – Retailer & Admin Portals', 
     await expect(page.getByText('TOTAL WALLET DEBIT', { exact: true })).toBeVisible();
     await expect(page.getByText('UTL-E2E-SUCC-001').first()).toBeVisible();
     await expect(page.getByText('OP-TNEB-9901').first()).toBeVisible();
+
+    // Single Transaction ID Reversal Policy: 1 row with original ID & final status REVERSED; no REV- in main table
+    await expect(page.getByText('UTL-E2E-REV-003').first()).toBeVisible();
+    await expect(page.getByText('Rev: REV-UTL-E2E-REV-003')).toHaveCount(0);
+    await expect(page.getByText('REV-UTL-E2E-REV-003')).toHaveCount(0);
+    await page.getByLabel('View Details UTL-E2E-REV-003').click();
+    const revDetailsModal = page.getByTestId('utility-details-modal');
+    await expect(revDetailsModal).toBeVisible();
+    await expect(revDetailsModal.getByText('REVERSED').first()).toBeVisible();
+    await expect(revDetailsModal.getByText('Reversal Ref: REV-UTL-E2E-REV-003')).toBeVisible();
+    await page.getByLabel('Close details modal').click();
 
     // Pending guard: pending transaction must NOT expose direct PDF download or success receipt
     await expect(page.getByLabel('Download Receipt UTL-E2E-PEND-002')).toHaveCount(0);

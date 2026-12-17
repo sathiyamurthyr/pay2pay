@@ -73,13 +73,35 @@ async def test_reverse_transfer():
     mock_txn.tenant_id = uuid.uuid4()
     mock_txn.transaction_status = "SUCCESS"
 
-    db.execute.return_value.scalar_one_or_none.return_value = mock_txn
+    r_txn = MagicMock()
+    r_txn.scalar_one_or_none.return_value = mock_txn
+    r_no_rev = MagicMock()
+    r_no_rev.scalars.return_value.first.return_value = None
+    db.execute = AsyncMock(side_effect=[r_txn, r_no_rev])
 
     req = DmtReversalRequest(reason="Customer requested cancellation")
 
     res = await DmtService.reverse_transfer(db, txn_id, req)
 
-    assert res.reversal_number.startswith("REV")
+    assert res.transaction_number == "DMT12345678"
+    assert res.reversal_number == "REV-DMT12345678"
     assert res.reversal_amount == 10059.0
     assert res.reversal_status == "COMPLETED"
     assert mock_txn.transaction_status == "REVERSED"
+
+    # Idempotent retry on already-REVERSED transaction must NOT insert a second reversal row
+    existing_rev_row = MagicMock()
+    existing_rev_row.public_id = res.reversal_id
+    existing_rev_row.reversal_number = "REV-DMT12345678"
+    existing_rev_row.reversal_amount = 10059.0
+    existing_rev_row.reversal_status = "COMPLETED"
+    existing_rev_row.reversed_at = res.reversed_at
+    r_dup_rev = MagicMock()
+    r_dup_rev.scalars.return_value.first.return_value = existing_rev_row
+    db.add.reset_mock()
+    db.execute = AsyncMock(side_effect=[r_txn, r_dup_rev])
+
+    res2 = await DmtService.reverse_transfer(db, txn_id, req)
+    assert res2.transaction_number == "DMT12345678"
+    assert res2.reversal_number == "REV-DMT12345678"
+    db.add.assert_not_called()

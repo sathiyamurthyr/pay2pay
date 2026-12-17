@@ -2085,7 +2085,7 @@ class UtilityBbpsService:
         if status_filter and status_filter.strip().upper() != "ALL":
             st_up = status_filter.strip().upper()
             if st_up == "REVERSED":
-                clauses.append(T.reversal_status == "REVERSED")
+                clauses.append(or_(T.reversal_status == "REVERSED", T.bbps_status == "REVERSED"))
             elif st_up == "FAILED":
                 clauses.append(T.reversal_status != "REVERSED")
                 clauses.append(T.bbps_status.in_(("FAILED", "DEBIT_FAILED")))
@@ -2139,20 +2139,21 @@ class UtilityBbpsService:
             clauses.append(T.created_at <= dt_end_utc)
 
         # 1. Single aggregate SQL query across ALL matching filtered records
-        active_fin_cond = (T.reversal_status != "REVERSED") & (T.bbps_status.in_(("SUCCESS", "PENDING")))
+        rev_cond = or_(T.reversal_status == "REVERSED", T.bbps_status == "REVERSED")
+        active_fin_cond = (~rev_cond) & (T.bbps_status.in_(("SUCCESS", "PENDING")))
         agg_stmt = select(
             func.count(T.bbps_transactions_ref_id).label("total_count"),
             func.coalesce(
-                func.sum(case(((T.reversal_status != "REVERSED") & (T.bbps_status == "SUCCESS"), 1), else_=0)), 0
+                func.sum(case(((~rev_cond) & (T.bbps_status == "SUCCESS"), 1), else_=0)), 0
             ).label("successful"),
             func.coalesce(
-                func.sum(case(((T.reversal_status != "REVERSED") & (T.bbps_status.in_(("FAILED", "DEBIT_FAILED"))), 1), else_=0)), 0
+                func.sum(case(((~rev_cond) & (T.bbps_status.in_(("FAILED", "DEBIT_FAILED"))), 1), else_=0)), 0
             ).label("failed"),
             func.coalesce(
-                func.sum(case(((T.reversal_status != "REVERSED") & (T.bbps_status.in_(("PENDING", "INITIATED", "PROCESSING"))), 1), else_=0)), 0
+                func.sum(case(((~rev_cond) & (T.bbps_status.in_(("PENDING", "INITIATED", "PROCESSING"))), 1), else_=0)), 0
             ).label("pending"),
             func.coalesce(
-                func.sum(case((T.reversal_status == "REVERSED", 1), else_=0)), 0
+                func.sum(case((rev_cond, 1), else_=0)), 0
             ).label("reversed"),
             func.coalesce(func.sum(case((active_fin_cond, T.bill_amount), else_=0)), 0).label("total_bill_amount"),
             func.coalesce(func.sum(case((active_fin_cond, T.service_charge), else_=0)), 0).label("total_convenience_fee"),

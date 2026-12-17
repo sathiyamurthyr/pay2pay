@@ -328,7 +328,7 @@ async def test_unified_bbps_transactions_all_refs_histories_and_reversal(bbps_un
         assert p2.json()["transaction"]["reversal_status"] == "NONE"
 
         st2 = await client.get(f"/api/v1/bbps/cc/status/{oid2}", headers=r1)
-        assert st2.json()["transaction"]["bbps_status"] == "FAILED"
+        assert st2.json()["transaction"]["bbps_status"] == "REVERSED"
         assert st2.json()["transaction"]["reversal_status"] == "REVERSED"
         assert st2.json()["transaction"]["reversal_amount"] == pytest.approx(1023.6)
 

@@ -777,15 +777,15 @@ BEGIN
         RETURN;
     END IF;
 
-    -- 1. Refund the Recharge Amount (CR)
+    -- 1. Refund the Recharge Amount (CR) — preserve original transaction_id as p_txn_id
     v_rev_id := 'REV-DR-' || v_rec.transaction_id;
     SELECT * INTO v_sp_res
     FROM public.wallet_balance_update(
         p_tenant_id        := v_rec.tenant_id,
         p_company_id       := v_rec.company_id,
         p_retailer_id      := v_rec.retailer_id,
-        p_txn_id           := v_rev_id,
-        p_ref_id           := v_rec.reference_id,
+        p_txn_id           := v_rec.transaction_id,
+        p_ref_id           := v_rev_id,
         p_table_ref_id     := v_rec.public_id,
         p_entry_type       := 'CREDIT',
         p_total_amount     := v_rec.recharge_amount,
@@ -796,7 +796,7 @@ BEGIN
         p_wallet_type      := 'MAIN',
         p_user_type        := 'RETAILER',
         p_retailer_name    := v_rec.retailer_name,
-        p_narration        := FORMAT('Reversal/Refund for Failed Recharge %s (Ref: %s)', v_rec.mobile_number, v_rec.transaction_id)
+        p_narration        := FORMAT('Reversal/Refund for Failed Recharge %s (Original TID: %s)', v_rec.mobile_number, v_rec.transaction_id)
     );
 
     v_curr_bal := v_sp_res.balance_after;
@@ -809,8 +809,8 @@ BEGIN
             p_tenant_id        := v_rec.tenant_id,
             p_company_id       := v_rec.company_id,
             p_retailer_id      := v_rec.retailer_id,
-            p_txn_id           := v_comm_rev_id,
-            p_ref_id           := v_rec.reference_id,
+            p_txn_id           := v_rec.transaction_id,
+            p_ref_id           := v_comm_rev_id,
             p_table_ref_id     := v_rec.public_id,
             p_entry_type       := 'DEBIT',
             p_total_amount     := v_rec.commission_amount,
@@ -821,7 +821,7 @@ BEGIN
             p_wallet_type      := 'MAIN',
             p_user_type        := 'RETAILER',
             p_retailer_name    := v_rec.retailer_name,
-            p_narration        := FORMAT('Commission clawback for Failed Recharge %s (-₹%s)', v_rec.mobile_number, v_rec.commission_amount)
+            p_narration        := FORMAT('Commission clawback for Failed Recharge %s (Original TID: %s, -₹%s)', v_rec.mobile_number, v_rec.transaction_id, v_rec.commission_amount)
         );
 
         IF v_sp_res.success THEN
@@ -837,8 +837,8 @@ BEGIN
             p_tenant_id        := v_rec.tenant_id,
             p_company_id       := v_rec.company_id,
             p_retailer_id      := v_rec.retailer_id,
-            p_txn_id           := v_tax_rev_id,
-            p_ref_id           := v_rec.reference_id,
+            p_txn_id           := v_rec.transaction_id,
+            p_ref_id           := v_tax_rev_id,
             p_table_ref_id     := v_rec.public_id,
             p_entry_type       := 'CREDIT',
             p_total_amount     := v_rec.tax_amount,
@@ -849,7 +849,7 @@ BEGIN
             p_wallet_type      := 'MAIN',
             p_user_type        := 'RETAILER',
             p_retailer_name    := v_rec.retailer_name,
-            p_narration        := FORMAT('Tax refund for Failed Recharge %s (+₹%s)', v_rec.mobile_number, v_rec.tax_amount)
+            p_narration        := FORMAT('Tax refund for Failed Recharge %s (Original TID: %s, +₹%s)', v_rec.mobile_number, v_rec.transaction_id, v_rec.tax_amount)
         );
 
         IF v_sp_res.success THEN
