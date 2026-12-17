@@ -193,6 +193,15 @@ const MENU_CATALOG_BY_HREF: Record<string, Omit<QuickActionConfig, "id" | "isFav
     bg: "#E0F2FE",
     darkBg: "#0C4A6E",
   },
+  "/retailer/reports/utility-transactions": {
+    label: "Utility / BBPS Report",
+    sublabel: "Utility bill history",
+    href: "/retailer/reports/utility-transactions",
+    icon: ReceiptLongRoundedIcon,
+    color: "#A20A3A",
+    bg: "#FDF2F4",
+    darkBg: "#4A051B",
+  },
   "/retailer/reports/gst": {
     label: "GST Report",
     sublabel: "Tax statements",

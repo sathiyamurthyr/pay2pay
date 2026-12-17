@@ -195,18 +195,18 @@ RETAILER_MENU_SEED: List[Dict[str, Any]] = [
     {"menu_code": "RET_DMT", "menu_label": "DMT", "menu_href": "/retailer/dmt", "menu_category": "PAYMENTS", "service_code": "DMT", "icon_name": "Send", "is_financial": True, "display_order": 10},
     {"menu_code": "RET_CARD_TO_CASH", "menu_label": "Card to Cash", "menu_href": "/retailer/card-to-cash", "menu_category": "PAYMENTS", "service_code": "POS_TOPUP", "icon_name": "CreditCard", "is_financial": True, "display_order": 11},
     {"menu_code": "RET_CARD_MANAGEMENT", "menu_label": "Credit Card Management", "menu_href": "/retailer/cards", "menu_category": "PAYMENTS", "icon_name": "CreditCard", "is_financial": False, "display_order": 12},
-    {"menu_code": "RET_AEPS", "menu_label": "AEPS", "menu_href": "/retailer/aeps", "menu_category": "PAYMENTS", "service_code": "AEPS", "icon_name": "Fingerprint", "is_financial": True, "display_order": 12},
-    {"menu_code": "RET_UPI", "menu_label": "UPI", "menu_href": "/retailer/upi", "menu_category": "PAYMENTS", "service_code": "UPI", "icon_name": "QrCode", "is_financial": True, "display_order": 13},
-    {"menu_code": "RET_BBPS", "menu_label": "BBPS & Utility", "menu_href": "/retailer/bbps", "menu_category": "PAYMENTS", "service_code": "BBPS", "icon_name": "Receipt", "is_financial": True, "display_order": 14},
-    {"menu_code": "RET_PAYIN", "menu_label": "PayIn (Add Money)", "menu_href": "/retailer/payin", "menu_category": "PAYMENTS", "service_code": "PAYIN", "icon_name": "AddCard", "is_financial": True, "display_order": 15},
-    {"menu_code": "RET_RECHARGE", "menu_label": "Recharge", "menu_href": "/retailer/recharge", "menu_category": "PAYMENTS", "service_code": "RECHARGE", "icon_name": "PhoneAndroid", "is_financial": True, "display_order": 16},
+    {"menu_code": "RET_AEPS", "menu_label": "AEPS", "menu_href": "/retailer/aeps", "menu_category": "PAYMENTS", "service_code": "AEPS", "icon_name": "Fingerprint", "is_financial": True, "display_order": 13},
+    {"menu_code": "RET_UPI", "menu_label": "UPI", "menu_href": "/retailer/upi", "menu_category": "PAYMENTS", "service_code": "UPI", "icon_name": "QrCode", "is_financial": True, "display_order": 14},
+    {"menu_code": "RET_BBPS", "menu_label": "BBPS & Utility", "menu_href": "/retailer/bbps", "menu_category": "PAYMENTS", "service_code": "BBPS", "icon_name": "Receipt", "is_financial": True, "display_order": 15},
+    {"menu_code": "RET_PAYIN", "menu_label": "PayIn (Add Money)", "menu_href": "/retailer/payin", "menu_category": "PAYMENTS", "service_code": "PAYIN", "icon_name": "AddCard", "is_financial": True, "display_order": 16},
+    {"menu_code": "RET_RECHARGE", "menu_label": "Recharge", "menu_href": "/retailer/recharge", "menu_category": "PAYMENTS", "service_code": "RECHARGE", "icon_name": "PhoneAndroid", "is_financial": True, "display_order": 17},
     # WALLET
     {"menu_code": "RET_WALLET", "menu_label": "Wallet", "menu_href": "/retailer/wallet", "menu_category": "WALLET", "icon_name": "AccountBalanceWallet", "is_financial": True, "display_order": 20},
     {"menu_code": "RET_WALLET_TOPUP", "menu_label": "Wallet Top-up", "menu_href": "/retailer/wallet-topup", "menu_category": "WALLET", "icon_name": "AddCard", "is_financial": True, "display_order": 21},
     {"menu_code": "RET_TOPUP_REQUEST", "menu_label": "Topup Request", "menu_href": "/retailer/topup-request", "menu_category": "WALLET", "icon_name": "CloudUpload", "is_financial": True, "display_order": 22},
-    {"menu_code": "RET_BANK_DEPOSIT", "menu_label": "Bank Account Deposit", "menu_href": "/retailer/bank-deposit", "menu_category": "WALLET", "icon_name": "AccountBalance", "is_financial": True, "display_order": 22},
-    {"menu_code": "RET_BANK_DEPOSIT_HISTORY", "menu_label": "Deposit History", "menu_href": "/retailer/bank-deposit/history", "menu_category": "WALLET", "icon_name": "ReceiptLong", "is_financial": False, "display_order": 23},
-    {"menu_code": "RET_WALLET_LEDGER", "menu_label": "Wallet Ledger", "menu_href": "/retailer/wallet-ledger", "menu_category": "WALLET", "icon_name": "ReceiptLong", "display_order": 23},
+    {"menu_code": "RET_BANK_DEPOSIT", "menu_label": "Bank Account Deposit", "menu_href": "/retailer/bank-deposit", "menu_category": "WALLET", "icon_name": "AccountBalance", "is_financial": True, "display_order": 23},
+    {"menu_code": "RET_BANK_DEPOSIT_HISTORY", "menu_label": "Deposit History", "menu_href": "/retailer/bank-deposit/history", "menu_category": "WALLET", "icon_name": "ReceiptLong", "is_financial": False, "display_order": 24},
+    {"menu_code": "RET_WALLET_LEDGER", "menu_label": "Wallet Ledger", "menu_href": "/retailer/wallet-ledger", "menu_category": "WALLET", "icon_name": "ReceiptLong", "display_order": 25},
     # CUSTOMERS & REPORTS
     {"menu_code": "RET_CUSTOMERS", "menu_label": "Customers", "menu_href": "/retailer/customers", "menu_category": "CUSTOMERS & REPORTS", "icon_name": "Person", "display_order": 30},
     {"menu_code": "RET_BENEFICIARIES", "menu_label": "Beneficiaries", "menu_href": "/retailer/beneficiary", "menu_category": "CUSTOMERS & REPORTS", "parent_service_code": "DMT", "icon_name": "Contacts", "display_order": 31},
@@ -214,9 +214,9 @@ RETAILER_MENU_SEED: List[Dict[str, Any]] = [
     {"menu_code": "RET_RPT_PAYOUT", "menu_label": "Payout Report", "menu_href": "/retailer/reports/payout-transactions", "menu_category": "CUSTOMERS & REPORTS", "parent_service_code": "DMT", "icon_name": "ReceiptLong", "display_order": 33},
     {"menu_code": "RET_RPT_RECHARGE", "menu_label": "Recharge Report", "menu_href": "/retailer/reports/recharge-transactions", "menu_category": "CUSTOMERS & REPORTS", "parent_service_code": "RECHARGE", "icon_name": "PhoneAndroid", "display_order": 34},
     {"menu_code": "RET_RPT_BBPS", "menu_label": "Utility / BBPS Transaction Report", "menu_href": "/retailer/reports/utility-transactions", "menu_category": "CUSTOMERS & REPORTS", "parent_service_code": "BBPS", "icon_name": "ReceiptLong", "display_order": 35},
-    {"menu_code": "RET_RPT_TRANSACTIONS", "menu_label": "Transactions", "menu_href": "/retailer/reports/transactions", "menu_category": "CUSTOMERS & REPORTS", "icon_name": "Assessment", "display_order": 35},
-    {"menu_code": "RET_RPT_GST", "menu_label": "GST Report", "menu_href": "/retailer/reports/gst", "menu_category": "CUSTOMERS & REPORTS", "icon_name": "Receipt", "display_order": 36},
-    {"menu_code": "RET_RPT_SETTLEMENT", "menu_label": "Settlement", "menu_href": "/retailer/reports/settlement", "menu_category": "CUSTOMERS & REPORTS", "parent_service_code": "POS_TOPUP", "icon_name": "PointOfSale", "display_order": 37},
+    {"menu_code": "RET_RPT_TRANSACTIONS", "menu_label": "Transactions", "menu_href": "/retailer/reports/transactions", "menu_category": "CUSTOMERS & REPORTS", "icon_name": "Assessment", "display_order": 36},
+    {"menu_code": "RET_RPT_GST", "menu_label": "GST Report", "menu_href": "/retailer/reports/gst", "menu_category": "CUSTOMERS & REPORTS", "icon_name": "Receipt", "display_order": 37},
+    {"menu_code": "RET_RPT_SETTLEMENT", "menu_label": "Settlement", "menu_href": "/retailer/reports/settlement", "menu_category": "CUSTOMERS & REPORTS", "parent_service_code": "POS_TOPUP", "icon_name": "PointOfSale", "display_order": 38},
     # ACCOUNT
     {"menu_code": "RET_PROFILE", "menu_label": "Profile", "menu_href": "/retailer/profile", "menu_category": "ACCOUNT", "icon_name": "Person", "display_order": 40},
     {"menu_code": "RET_SECURITY", "menu_label": "Settings", "menu_href": "/retailer/security", "menu_category": "ACCOUNT", "icon_name": "Shield", "display_order": 41},
@@ -427,8 +427,13 @@ class MenuFavoriteService:
                 if existing_m.service_ref_id is None and svc_ref is not None:
                     existing_m.service_ref_id = svc_ref
                     changed = True
-                if entry["menu_code"] == "RET_BBPS" and existing_m.menu_label == "BBPS":
-                    existing_m.menu_label = entry["menu_label"]
+                for field in ("menu_label", "menu_href", "menu_category", "icon_name", "service_code", "parent_service_code", "is_financial", "display_order"):
+                    new_val = entry.get(field) if field != "is_financial" else bool(entry.get("is_financial", False))
+                    if getattr(existing_m, field) != new_val:
+                        setattr(existing_m, field, new_val)
+                        changed = True
+                if not existing_m.is_active:
+                    existing_m.is_active = True
                     changed = True
 
         if changed:

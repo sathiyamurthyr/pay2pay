@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef, useCallback } from "react";
+import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import {
   Dialog,
@@ -30,42 +30,308 @@ import QrCodeIcon from "@mui/icons-material/QrCode";
 import ReceiptLongIcon from "@mui/icons-material/ReceiptLong";
 import ReceiptIcon from "@mui/icons-material/Receipt";
 import CreditCardIcon from "@mui/icons-material/CreditCard";
+import PhoneAndroidIcon from "@mui/icons-material/PhoneAndroid";
+import AddCardIcon from "@mui/icons-material/AddCard";
+import AssessmentIcon from "@mui/icons-material/Assessment";
+import PointOfSaleIcon from "@mui/icons-material/PointOfSale";
+import ShieldIcon from "@mui/icons-material/Shield";
+import NotificationsActiveIcon from "@mui/icons-material/NotificationsActive";
+import DescriptionIcon from "@mui/icons-material/Description";
 import { useCompanyBranding } from "@/hooks/useCompanyBranding";
 
-const SEARCH_ITEMS = [
-  { label: "Dashboard", category: "Navigation", path: "/retailer-dashboard", icon: DashboardIcon },
-  { label: "Money Transfer (DMT)", category: "Navigation", path: "/retailer/dmt", icon: SendIcon },
-  { label: "Topup Request (Proof Upload)", category: "Wallet", path: "/retailer/topup-request", icon: CloudUploadIcon },
-  { label: "Wallet & Balances", category: "Wallet", path: "/retailer/wallet", icon: AccountBalanceWalletIcon },
-  { label: "Wallet Top-up", category: "Wallet", path: "/retailer/wallet-topup", icon: AccountBalanceWalletIcon },
-  { label: "Wallet Ledger", category: "Wallet", path: "/retailer/wallet-ledger", icon: ReceiptLongIcon },
-  { label: "Add New Customer", category: "Action", path: "/retailer/customers/new", icon: PersonIcon },
-  { label: "Add New Beneficiary", category: "Action", path: "/retailer/beneficiary/new", icon: ContactsIcon },
-  { label: "AEPS Cash Out", category: "Navigation", path: "/retailer/aeps", icon: FingerprintIcon },
-  { label: "UPI Services", category: "Navigation", path: "/retailer/upi", icon: QrCodeIcon },
-  { label: "BBPS & Utility Bill Payments", category: "Navigation", path: "/retailer/bbps", icon: ReceiptIcon },
-  { label: "Credit Card Bill Pay (BBPS)", category: "Navigation", path: "/retailer/cc-bill-pay", icon: CreditCardIcon },
-  { label: "Transactions Ledger", category: "Navigation", path: "/retailer/transactions", icon: ReceiptLongIcon },
-  { label: "Customer Directory", category: "Navigation", path: "/retailer/customers", icon: PersonIcon },
-  { label: "Beneficiary Directory", category: "Navigation", path: "/retailer/beneficiary", icon: ContactsIcon },
+export interface UniversalSearchItem {
+  label: string;
+  category: string;
+  path: string;
+  icon?: React.ElementType;
+  keywords?: string[];
+  badge?: string;
+}
+
+const DEFAULT_SEARCH_ITEMS: UniversalSearchItem[] = [
+  {
+    label: "Dashboard",
+    category: "MAIN",
+    path: "/retailer/dashboard",
+    icon: DashboardIcon,
+    keywords: ["home", "overview", "retailer dashboard"],
+  },
+  {
+    label: "DMT (Money Transfer)",
+    category: "PAYMENTS",
+    path: "/retailer/dmt",
+    icon: SendIcon,
+    keywords: ["dmt", "money transfer", "payout", "remittance"],
+  },
+  {
+    label: "Card to Cash",
+    category: "PAYMENTS",
+    path: "/retailer/card-to-cash",
+    icon: CreditCardIcon,
+    keywords: ["pos", "card to cash", "swipe"],
+  },
+  {
+    label: "Credit Card Management",
+    category: "PAYMENTS",
+    path: "/retailer/cards",
+    icon: CreditCardIcon,
+    keywords: ["cards", "credit card"],
+  },
+  {
+    label: "AEPS Cash Out",
+    category: "PAYMENTS",
+    path: "/retailer/aeps",
+    icon: FingerprintIcon,
+    keywords: ["aeps", "aadhaar", "biometric", "cash withdrawal"],
+  },
+  {
+    label: "UPI Services",
+    category: "PAYMENTS",
+    path: "/retailer/upi",
+    icon: QrCodeIcon,
+    keywords: ["upi", "vpa", "qr"],
+  },
+  {
+    label: "BBPS & Utility Bill Payments",
+    category: "PAYMENTS",
+    path: "/retailer/bbps",
+    icon: ReceiptIcon,
+    keywords: ["bbps", "utility", "bill pay", "electricity", "water", "gas", "fastag", "insurance", "lpg"],
+  },
+  {
+    label: "PayIn (Add Money)",
+    category: "PAYMENTS",
+    path: "/retailer/payin",
+    icon: AddCardIcon,
+    keywords: ["payin", "add money", "collection", "payment gateway"],
+  },
+  {
+    label: "Mobile & DTH Recharge",
+    category: "PAYMENTS",
+    path: "/retailer/recharge",
+    icon: PhoneAndroidIcon,
+    keywords: ["recharge", "mobile", "prepaid", "postpaid", "dth"],
+  },
+  {
+    label: "Wallet & Balances",
+    category: "WALLET",
+    path: "/retailer/wallet",
+    icon: AccountBalanceWalletIcon,
+    keywords: ["wallet", "balance", "funds"],
+  },
+  {
+    label: "Wallet Top-up",
+    category: "WALLET",
+    path: "/retailer/wallet-topup",
+    icon: AddCardIcon,
+    keywords: ["topup", "wallet topup", "load wallet"],
+  },
+  {
+    label: "Topup Request (Proof Upload)",
+    category: "WALLET",
+    path: "/retailer/topup-request",
+    icon: CloudUploadIcon,
+    keywords: ["topup request", "bank slip", "fund request"],
+  },
+  {
+    label: "Bank Account Deposit",
+    category: "WALLET",
+    path: "/retailer/bank-deposit",
+    icon: AccountBalanceWalletIcon,
+    keywords: ["bank deposit", "cash deposit"],
+  },
+  {
+    label: "Deposit History",
+    category: "WALLET",
+    path: "/retailer/bank-deposit/history",
+    icon: ReceiptLongIcon,
+    keywords: ["deposit history", "bank deposit"],
+  },
+  {
+    label: "Wallet Ledger",
+    category: "WALLET",
+    path: "/retailer/wallet-ledger",
+    icon: ReceiptLongIcon,
+    keywords: ["wallet ledger", "passbook", "wallet statement"],
+  },
+  {
+    label: "Customer Directory",
+    category: "CUSTOMERS & REPORTS",
+    path: "/retailer/customers",
+    icon: PersonIcon,
+    keywords: ["customers", "customer directory", "kyc"],
+  },
+  {
+    label: "Add New Customer",
+    category: "ACTION",
+    path: "/retailer/customers/new",
+    icon: PersonIcon,
+    keywords: ["new customer", "register customer", "add customer"],
+  },
+  {
+    label: "Beneficiary Directory",
+    category: "CUSTOMERS & REPORTS",
+    path: "/retailer/beneficiary",
+    icon: ContactsIcon,
+    keywords: ["beneficiary", "beneficiaries", "recipient"],
+  },
+  {
+    label: "Add New Beneficiary",
+    category: "ACTION",
+    path: "/retailer/beneficiary/new",
+    icon: ContactsIcon,
+    keywords: ["new beneficiary", "add beneficiary"],
+  },
+  {
+    label: "PayIn Report",
+    category: "CUSTOMERS & REPORTS",
+    path: "/retailer/reports/payin-transactions",
+    icon: AssessmentIcon,
+    keywords: ["payin report", "payin transactions", "collection report"],
+  },
+  {
+    label: "Payout Report",
+    category: "CUSTOMERS & REPORTS",
+    path: "/retailer/reports/payout-transactions",
+    icon: ReceiptLongIcon,
+    keywords: ["payout report", "dmt report", "payout transactions"],
+  },
+  {
+    label: "Recharge Report",
+    category: "CUSTOMERS & REPORTS",
+    path: "/retailer/reports/recharge-transactions",
+    icon: PhoneAndroidIcon,
+    keywords: ["recharge report", "recharge transactions", "mobile recharge history"],
+  },
+  {
+    label: "Utility / BBPS Transaction Report",
+    category: "CUSTOMERS & REPORTS",
+    path: "/retailer/reports/utility-transactions",
+    icon: ReceiptLongIcon,
+    keywords: ["bbps report", "utility report", "utility transactions", "bill payment report"],
+  },
+  {
+    label: "Transactions Report",
+    category: "CUSTOMERS & REPORTS",
+    path: "/retailer/reports/transactions",
+    icon: AssessmentIcon,
+    keywords: ["transactions", "all transactions", "transaction report"],
+  },
+  {
+    label: "Transaction Ledger",
+    category: "CUSTOMERS & REPORTS",
+    path: "/retailer/reports/transaction-ledger",
+    icon: ReceiptLongIcon,
+    keywords: ["transaction ledger", "ledger", "statement"],
+  },
+  {
+    label: "GST Report",
+    category: "CUSTOMERS & REPORTS",
+    path: "/retailer/reports/gst",
+    icon: ReceiptIcon,
+    keywords: ["gst", "tax", "invoice"],
+  },
+  {
+    label: "Daily Open/Close Report",
+    category: "CUSTOMERS & REPORTS",
+    path: "/retailer/reports/daily-open-close",
+    icon: AssessmentIcon,
+    keywords: ["daily open close", "opening closing", "reconciliation"],
+  },
+  {
+    label: "Settlement Report",
+    category: "CUSTOMERS & REPORTS",
+    path: "/retailer/reports/settlement",
+    icon: PointOfSaleIcon,
+    keywords: ["settlement", "pos settlement"],
+  },
+  {
+    label: "Profile",
+    category: "ACCOUNT",
+    path: "/retailer/profile",
+    icon: PersonIcon,
+    keywords: ["profile", "my account", "outlet"],
+  },
+  {
+    label: "Retailer Agreement",
+    category: "ACCOUNT",
+    path: "/retailer/agreement",
+    icon: DescriptionIcon,
+    keywords: ["agreement", "contract", "signed agreement"],
+  },
+  {
+    label: "Settings & Security",
+    category: "ACCOUNT",
+    path: "/retailer/security",
+    icon: ShieldIcon,
+    keywords: ["settings", "security", "mpin", "password", "pin"],
+  },
+  {
+    label: "Notifications & Soundbox",
+    category: "ACCOUNT",
+    path: "/retailer/notifications",
+    icon: NotificationsActiveIcon,
+    keywords: ["notifications", "alerts", "soundbox"],
+  },
 ];
 
 export const UniversalSearchDialog: React.FC<{
   open: boolean;
   onClose: () => void;
-}> = ({ open, onClose }) => {
+  items?: UniversalSearchItem[];
+  placeholder?: string;
+  onSelectPath?: (path: string, item: UniversalSearchItem) => void;
+}> = ({ open, onClose, items, placeholder, onSelectPath }) => {
   const router = useRouter();
   const { branding } = useCompanyBranding();
-  const brandPrimary = branding?.primary_colour || "#059669";
+  const brandPrimary = branding?.primary_colour || "#A20A3A";
 
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
   const itemRefs = useRef<(HTMLDivElement | null)[]>([]);
 
-  const filtered = SEARCH_ITEMS.filter((item) =>
-    item.label.toLowerCase().includes(query.toLowerCase()) ||
-    item.category.toLowerCase().includes(query.toLowerCase())
-  );
+  const normalizedItems = useMemo(() => {
+    const source = items && items.length > 0 ? items : DEFAULT_SEARCH_ITEMS;
+    const byPath = new Map<string, UniversalSearchItem>();
+    for (const raw of source) {
+      if (!raw?.path || raw.path === "/logout") continue;
+      const existing = byPath.get(raw.path);
+      if (!existing) {
+        byPath.set(raw.path, {
+          ...raw,
+          icon: raw.icon || DashboardIcon,
+          keywords: raw.keywords ? [...raw.keywords] : [],
+        });
+      } else {
+        const mergedKw = new Set([
+          ...(existing.keywords || []),
+          ...(raw.keywords || []),
+          raw.label,
+          raw.category,
+        ]);
+        existing.keywords = Array.from(mergedKw);
+      }
+    }
+    return Array.from(byPath.values());
+  }, [items]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return normalizedItems;
+    const tokens = q.split(/\s+/).filter(Boolean);
+    return normalizedItems.filter((item) => {
+      const haystack = [
+        item.label,
+        item.category,
+        item.path,
+        item.badge || "",
+        ...(item.keywords || []),
+      ]
+        .join(" ")
+        .toLowerCase();
+      return tokens.every((tok) => haystack.includes(tok));
+    });
+  }, [normalizedItems, query]);
 
   // Reset query and selected index on open
   useEffect(() => {
@@ -78,7 +344,7 @@ export const UniversalSearchDialog: React.FC<{
   // Reset selected index when query changes
   useEffect(() => {
     setSelectedIndex(0);
-  }, [query]);
+  }, [query, normalizedItems.length]);
 
   // Ensure active keyboard-selected item is scrolled into view
   useEffect(() => {
@@ -91,22 +357,21 @@ export const UniversalSearchDialog: React.FC<{
   }, [selectedIndex]);
 
   const handleSelect = useCallback(
-    (path: string) => {
+    (item: UniversalSearchItem) => {
       onClose();
-      router.push(path);
+      if (onSelectPath) {
+        onSelectPath(item.path, item);
+      } else {
+        router.push(item.path);
+      }
     },
-    [onClose, router]
+    [onClose, onSelectPath, router]
   );
 
-  // Global keyboard shortcuts (Ctrl+K to toggle, Escape to close)
+  // Global keyboard shortcuts (Escape to close when open)
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        if (open) {
-          onClose();
-        }
-      } else if (e.key === "Escape" && open) {
+      if (e.key === "Escape" && open) {
         e.preventDefault();
         onClose();
       }
@@ -130,7 +395,7 @@ export const UniversalSearchDialog: React.FC<{
     } else if (e.key === "Enter") {
       e.preventDefault();
       if (filtered.length > 0 && filtered[selectedIndex]) {
-        handleSelect(filtered[selectedIndex].path);
+        handleSelect(filtered[selectedIndex]);
       }
     }
   };
@@ -141,6 +406,7 @@ export const UniversalSearchDialog: React.FC<{
       onClose={onClose}
       fullWidth
       maxWidth="sm"
+      data-testid="universal-search-dialog"
       slotProps={{
         backdrop: {
           sx: {
@@ -167,11 +433,12 @@ export const UniversalSearchDialog: React.FC<{
         <TextField
           autoFocus
           fullWidth
-          placeholder="Universal Search across Customers, Beneficiaries, Services..."
+          placeholder={placeholder || "Universal Search across Menus, Reports, Services..."}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={handleInputKeyDown}
           slotProps={{
+            htmlInput: { "data-testid": "universal-search-input" },
             input: {
               startAdornment: (
                 <InputAdornment position="start" sx={{ mr: 1 }}>
@@ -317,21 +584,23 @@ export const UniversalSearchDialog: React.FC<{
               No matching results found
             </Typography>
             <Typography variant="caption" sx={{ color: "#94A3B8", mt: 0.5, display: "block" }}>
-              No navigation modules or actions match "{query}".
+              No navigation modules or actions match &ldquo;{query}&rdquo;.
             </Typography>
           </Box>
         ) : (
           <List disablePadding sx={{ display: "flex", flexDirection: "column", gap: 0.5 }}>
             {filtered.map((item, idx) => {
-              const IconComp = item.icon;
+              const IconComp = item.icon || DashboardIcon;
               const isSelected = idx === selectedIndex;
               return (
                 <ListItemButton
-                  key={idx}
+                  key={item.path}
+                  data-testid="universal-search-item"
+                  data-path={item.path}
                   ref={(el) => {
                     itemRefs.current[idx] = el;
                   }}
-                  onClick={() => handleSelect(item.path)}
+                  onClick={() => handleSelect(item)}
                   onMouseEnter={() => setSelectedIndex(idx)}
                   sx={{
                     borderRadius: "10px",
@@ -359,7 +628,9 @@ export const UniversalSearchDialog: React.FC<{
                       }}
                     >
                       <IconComp
-                        sx={{
+                        style={{
+                          width: 18,
+                          height: 18,
                           fontSize: 18,
                           color: isSelected ? brandPrimary : "#64748B",
                           transition: "color 0.15s ease",
@@ -370,17 +641,33 @@ export const UniversalSearchDialog: React.FC<{
                   <ListItemText
                     sx={{ my: 0 }}
                     primary={
-                      <Typography
-                        variant="body2"
-                        sx={{
-                          fontWeight: 600,
-                          fontSize: "0.875rem",
-                          color: isSelected ? "#0F172A" : "#1E293B",
-                          lineHeight: 1.3,
-                        }}
-                      >
-                        {item.label}
-                      </Typography>
+                      <Stack direction="row" spacing={0.75} sx={{ alignItems: "center" }}>
+                        <Typography
+                          variant="body2"
+                          sx={{
+                            fontWeight: 600,
+                            fontSize: "0.875rem",
+                            color: isSelected ? "#0F172A" : "#1E293B",
+                            lineHeight: 1.3,
+                          }}
+                        >
+                          {item.label}
+                        </Typography>
+                        {item.badge ? (
+                          <Chip
+                            label={item.badge}
+                            size="small"
+                            sx={{
+                              height: 17,
+                              fontSize: "0.62rem",
+                              fontWeight: 700,
+                              bgcolor: `${brandPrimary}14`,
+                              color: brandPrimary,
+                              "& .MuiChip-label": { px: 0.6 },
+                            }}
+                          />
+                        ) : null}
+                      </Stack>
                     }
                     secondary={
                       <Typography
@@ -392,13 +679,13 @@ export const UniversalSearchDialog: React.FC<{
                           lineHeight: 1.2,
                         }}
                       >
-                        {item.category}
+                        {item.category} &bull; {item.path}
                       </Typography>
                     }
                   />
                   <Chip
                     label={
-                      <Stack direction="row" spacing={0.5} alignItems="center">
+                      <Stack direction="row" spacing={0.5} sx={{ alignItems: "center" }}>
                         <span>Jump</span>
                         <span style={{ fontSize: "0.8rem", lineHeight: 1 }}>→</span>
                       </Stack>
@@ -439,8 +726,8 @@ export const UniversalSearchDialog: React.FC<{
           justifyContent: "space-between",
         }}
       >
-        <Stack direction="row" spacing={2} alignItems="center">
-          <Stack direction="row" spacing={0.75} alignItems="center">
+        <Stack direction="row" spacing={2} sx={{ alignItems: "center" }}>
+          <Stack direction="row" spacing={0.75} sx={{ alignItems: "center" }}>
             <Box
               sx={{
                 px: 0.6,
@@ -459,7 +746,7 @@ export const UniversalSearchDialog: React.FC<{
               Navigate
             </Typography>
           </Stack>
-          <Stack direction="row" spacing={0.75} alignItems="center">
+          <Stack direction="row" spacing={0.75} sx={{ alignItems: "center" }}>
             <Box
               sx={{
                 px: 0.6,

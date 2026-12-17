@@ -59,7 +59,7 @@ import { flushPendingLoginLocation } from "@/lib/telemetry";
 
 import { MobileBottomNav } from "./mobile-bottom-nav";
 import { MobileQuickActionsFAB } from "./mobile-quick-actions-fab";
-import { UniversalSearchDialog } from "@/components/common/universal-search-dialog";
+import { UniversalSearchDialog, UniversalSearchItem } from "@/components/common/universal-search-dialog";
 import { RightContextPanel } from "./right-context-panel";
 import { ApprovalGuardOverlay } from "@/components/common/ApprovalGuardOverlay";
 import { ServiceDownMaintenance } from "@/components/common/ServiceDownMaintenance";
@@ -886,6 +886,112 @@ export const RetailerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
   };
 
   const allNavItems = useMemo(() => visibleNavCategories.flatMap((c) => c.items), [visibleNavCategories]);
+  const universalSearchItems = useMemo<UniversalSearchItem[]>(() => {
+    const KEYWORD_BY_PATH: Record<string, string[]> = {
+      "/retailer/dashboard": ["home", "overview", "retailer dashboard"],
+      "/retailer/dmt": ["money transfer", "payout", "remittance", "dmt"],
+      "/retailer/card-to-cash": ["pos", "swipe", "card to cash"],
+      "/retailer/cards": ["credit card", "cards"],
+      "/retailer/aeps": ["aadhaar", "biometric", "cash out", "aeps"],
+      "/retailer/upi": ["upi", "vpa", "qr"],
+      "/retailer/bbps": ["bbps", "utility", "bill pay", "electricity", "water", "gas", "fastag", "insurance", "lpg"],
+      "/retailer/payin": ["payin", "add money", "gateway", "collection"],
+      "/retailer/recharge": ["recharge", "mobile", "prepaid", "postpaid", "dth"],
+      "/retailer/qr-payin": ["qr payin", "dynamic qr"],
+      "/retailer/cc-bill-pay": ["credit card bill pay", "cc bbps"],
+      "/retailer/wallet": ["wallet", "balance", "funds"],
+      "/retailer/wallet-topup": ["wallet topup", "load wallet"],
+      "/retailer/topup-request": ["topup request", "proof upload", "bank slip"],
+      "/retailer/bank-deposit": ["bank deposit", "cash deposit"],
+      "/retailer/bank-deposit/history": ["deposit history"],
+      "/retailer/wallet-ledger": ["wallet ledger", "passbook", "wallet statement"],
+      "/retailer/customers": ["customer directory", "kyc", "customers"],
+      "/retailer/beneficiary": ["beneficiary directory", "beneficiaries", "recipient"],
+      "/retailer/reports/payin-transactions": ["payin report", "payin transactions", "collection report"],
+      "/retailer/reports/payout-transactions": ["payout report", "dmt report", "payout transactions"],
+      "/retailer/reports/recharge-transactions": ["recharge report", "recharge transactions", "mobile recharge report"],
+      "/retailer/reports/utility-transactions": ["utility report", "bbps report", "utility bbps transaction report", "bill payment report"],
+      "/retailer/reports/transactions": ["transactions", "transactions report", "all transactions", "master report"],
+      "/retailer/reports/gst": ["gst", "gst report", "tax"],
+      "/retailer/reports/settlement": ["settlement", "settlement report"],
+      "/retailer/profile": ["profile", "my account", "outlet"],
+      "/retailer/agreement": ["agreement", "retailer agreement", "contract"],
+      "/retailer/security": ["settings", "security", "mpin", "password", "pin"],
+    };
+
+    const items: UniversalSearchItem[] = visibleNavCategories.flatMap((cat) =>
+      cat.items
+        .filter((item) => item.path !== "/logout")
+        .map((item) => ({
+          label: item.label,
+          category: cat.title,
+          path: item.path,
+          icon: item.icon,
+          badge: item.badge,
+          keywords: KEYWORD_BY_PATH[item.path] || [],
+        }))
+    );
+
+    const supplementary: Array<{
+      label: string;
+      category: string;
+      path: string;
+      icon: any;
+      parentServiceCode?: string;
+      keywords: string[];
+    }> = [
+      {
+        label: "Add New Customer",
+        category: "ACTION",
+        path: "/retailer/customers/new",
+        icon: PersonIcon,
+        keywords: ["new customer", "register customer", "add customer"],
+      },
+      {
+        label: "Add New Beneficiary",
+        category: "ACTION",
+        path: "/retailer/beneficiary/new",
+        icon: ContactsIcon,
+        parentServiceCode: "DMT",
+        keywords: ["new beneficiary", "add beneficiary", "recipient"],
+      },
+      {
+        label: "Transaction Ledger",
+        category: "CUSTOMERS & REPORTS",
+        path: "/retailer/reports/transaction-ledger",
+        icon: ReceiptLongIcon,
+        keywords: ["ledger", "transaction ledger", "statement"],
+      },
+      {
+        label: "Daily Open/Close Report",
+        category: "CUSTOMERS & REPORTS",
+        path: "/retailer/reports/daily-open-close",
+        icon: AssessmentIcon,
+        keywords: ["daily open close", "opening closing", "reconciliation"],
+      },
+      {
+        label: "Notifications & Soundbox",
+        category: "ACCOUNT",
+        path: "/retailer/notifications",
+        icon: NotificationsIcon,
+        keywords: ["notifications", "alerts", "soundbox"],
+      },
+    ];
+
+    for (const sup of supplementary) {
+      if (isItemEnabled(sup) && !items.some((x) => x.path === sup.path)) {
+        items.push({
+          label: sup.label,
+          category: sup.category,
+          path: sup.path,
+          icon: sup.icon,
+          keywords: sup.keywords,
+        });
+      }
+    }
+
+    return items;
+  }, [visibleNavCategories, isItemEnabled]);
   const activeMenuItem = allNavItems.find((item) =>
     pathname === item.path || (item.path !== "/retailer-dashboard" && pathname?.startsWith(item.path))
   );
@@ -2525,7 +2631,18 @@ export const RetailerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
     </Dialog>
 
     {/* ── Universal Search Dialog (Ctrl+K) ────────────────────────────────── */}
-    <UniversalSearchDialog open={universalSearchOpen} onClose={() => setUniversalSearchOpen(false)} />
+    <UniversalSearchDialog
+      open={universalSearchOpen}
+      onClose={() => setUniversalSearchOpen(false)}
+      items={universalSearchItems}
+      onSelectPath={(path, item) => {
+        if (isPathLocked(path)) {
+          setLockedModalItem({ label: item.label, path });
+          return;
+        }
+        router.push(path);
+      }}
+    />
 
     {/* ── Manual Wallet Refresh Error Notification ─────────────────────────── */}
     <Snackbar

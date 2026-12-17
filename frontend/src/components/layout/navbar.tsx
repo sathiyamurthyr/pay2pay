@@ -1,15 +1,83 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { useAuth } from "@/lib/auth";
+import api from "@/lib/api";
 import { LogOut, Building, Search, Bell, Crown, Monitor } from "lucide-react";
 import { MultiDeviceSessionModal } from "@/components/auth/multi-device-session-modal";
 import { useCompanyBranding } from "@/hooks/useCompanyBranding";
+import { UniversalSearchDialog, UniversalSearchItem } from "@/components/common/universal-search-dialog";
+import { buildAdminNavigation } from "@/lib/admin-navigation";
 
 export const Navbar: React.FC = () => {
   const { user, logout } = useAuth();
   const { branding } = useCompanyBranding();
   const [showSessionModal, setShowSessionModal] = useState(false);
+  const [universalSearchOpen, setUniversalSearchOpen] = useState(false);
+  const [permittedMenus, setPermittedMenus] = useState<any[] | null>(null);
+
+  const isNear4You = useMemo(() => {
+    const companyRefId = Number((user as any)?.company_ref_id || (branding as any)?.company_ref_id || 0);
+    const companyId = String((user as any)?.company_id || (branding as any)?.company_id || "").toLowerCase();
+    const companyName = String(
+      branding?.display_name || branding?.company_name || (user as any)?.company_name || ""
+    ).toLowerCase();
+    const domain = String((branding as any)?.domain_name || "").toLowerCase();
+    return (
+      companyRefId === 1 ||
+      companyId === "c1111111-1111-1111-1111-111111111111" ||
+      companyName.includes("near4you") ||
+      companyName.includes("sathus") ||
+      domain.includes("near4you")
+    );
+  }, [user, branding]);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setUniversalSearchOpen((prev) => !prev);
+      }
+    };
+    const handleMenusSync = (e: any) => {
+      if (Array.isArray(e?.detail)) {
+        setPermittedMenus(e.detail);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("p2p_admin_permitted_menus", handleMenusSync);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("p2p_admin_permitted_menus", handleMenusSync);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!universalSearchOpen || permittedMenus !== null || !user) return;
+    api
+      .get("/api/v1/admin/favorites/permitted-menus", {
+        headers: { "x-skip-auth-redirect": "true" },
+      })
+      .then((res) => {
+        if (Array.isArray(res.data?.menus)) {
+          setPermittedMenus(res.data.menus);
+        }
+      })
+      .catch(() => {});
+  }, [universalSearchOpen, permittedMenus, user]);
+
+  const adminSearchItems = useMemo<UniversalSearchItem[]>(() => {
+    const nav = buildAdminNavigation({ permittedMenus, user, isNear4You });
+    return nav.flatMap((cat) =>
+      cat.items.map((item) => ({
+        label: item.label,
+        category: cat.category,
+        path: item.href,
+        icon: item.icon,
+        badge: item.badge,
+      }))
+    );
+  }, [permittedMenus, user, isNear4You]);
 
   const primaryColor = branding?.primary_colour || "#2563EB";
   const companyLabel = branding?.company_name || branding?.display_name || "Resolving Company…";
@@ -48,14 +116,19 @@ export const Navbar: React.FC = () => {
 
         {/* Center: Global Search */}
         <div className="hidden md:flex items-center flex-1 max-w-md mx-6">
-          <div className="relative w-full">
-            <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[#94A3B8]" />
-            <input
-              type="text"
-              placeholder="Search transactions, UTR, PAN… (Ctrl+K)"
-              className="w-full pl-9 pr-4 py-2 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg text-[12px] text-[#334155] placeholder-[#94A3B8] focus:outline-none focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/15 transition-all font-medium"
-            />
-          </div>
+          <button
+            type="button"
+            onClick={() => setUniversalSearchOpen(true)}
+            className="relative w-full text-left cursor-pointer group"
+          >
+            <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[#94A3B8] group-hover:text-[#0F172A] transition-colors" />
+            <div className="w-full pl-9 pr-16 py-2 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg text-[12px] text-[#94A3B8] group-hover:bg-white group-hover:border-[#CBD5E1] transition-all font-medium truncate">
+              Search all menus, reports, settings…
+            </div>
+            <span className="absolute right-2.5 top-1/2 -translate-y-1/2 px-1.5 py-0.5 text-[10px] font-bold text-[#64748B] bg-white border border-[#E2E8F0] rounded">
+              Ctrl+K
+            </span>
+          </button>
         </div>
 
         {/* Right: Actions & Profile */}
@@ -129,6 +202,12 @@ export const Navbar: React.FC = () => {
           </button>
         </div>
       </header>
+      <UniversalSearchDialog
+        open={universalSearchOpen}
+        onClose={() => setUniversalSearchOpen(false)}
+        items={adminSearchItems}
+        placeholder="Search Admin menus, reports, configurations..."
+      />
     </>
   );
 };
