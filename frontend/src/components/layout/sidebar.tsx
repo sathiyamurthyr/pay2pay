@@ -227,6 +227,7 @@ const ADMIN_NAV: NavCategory[] = [
       { label: "Transaction Ledger", href: "/admin/reports/transaction-ledger", icon: ScrollText },
       { label: "PayIn Report", href: "/admin/reports/payin-transactions", icon: TrendingUp, badge: "Live" },
       { label: "Recharge Report", href: "/admin/reports/recharge-transactions", icon: Smartphone, badge: "Live" },
+      { label: "Utility / BBPS Transaction Report", href: "/admin/reports/utility-transactions", icon: Receipt, badge: "Live" },
       { label: "Payout Report", href: "/admin/reports/payout-transactions", icon: FileText },
       { label: "GST Report", href: "/admin/reports/gst", icon: Receipt, badge: "P0" },
       { label: "Daily Open/Close Report", href: "/admin/reports/daily-open-close", icon: BarChart3 },

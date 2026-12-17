@@ -161,6 +161,7 @@ ADMIN_MENU_SEED: List[Dict[str, Any]] = [
     {"menu_code": "ADMIN_RPT_LEDGER", "menu_label": "Transaction Ledger", "menu_href": "/admin/reports/transaction-ledger", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "ScrollText", "display_order": 121},
     {"menu_code": "ADMIN_RPT_PAYIN", "menu_label": "PayIn Report", "menu_href": "/admin/reports/payin-transactions", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "TrendingUp", "badge_text": "Live", "display_order": 122},
     {"menu_code": "ADMIN_RPT_RECHARGE", "menu_label": "Recharge Report", "menu_href": "/admin/reports/recharge-transactions", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "Smartphone", "badge_text": "Live", "display_order": 123},
+    {"menu_code": "ADMIN_RPT_BBPS", "menu_label": "Utility / BBPS Transaction Report", "menu_href": "/admin/reports/utility-transactions", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "Receipt", "badge_text": "Live", "display_order": 124},
     {"menu_code": "ADMIN_RPT_PAYOUT", "menu_label": "Payout Report", "menu_href": "/admin/reports/payout-transactions", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "FileText", "display_order": 124},
     {"menu_code": "ADMIN_RPT_GST", "menu_label": "GST Report", "menu_href": "/admin/reports/gst", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "Receipt", "badge_text": "P0", "display_order": 125},
     {"menu_code": "ADMIN_RPT_DAILY_OC", "menu_label": "Daily Open/Close Report", "menu_href": "/admin/reports/daily-open-close", "menu_category": "Reports, Monitoring & Error Audit", "icon_name": "BarChart3", "display_order": 126},
@@ -212,6 +213,7 @@ RETAILER_MENU_SEED: List[Dict[str, Any]] = [
     {"menu_code": "RET_RPT_PAYIN", "menu_label": "PayIn Report", "menu_href": "/retailer/reports/payin-transactions", "menu_category": "CUSTOMERS & REPORTS", "parent_service_code": "PAYIN", "icon_name": "Assessment", "display_order": 32},
     {"menu_code": "RET_RPT_PAYOUT", "menu_label": "Payout Report", "menu_href": "/retailer/reports/payout-transactions", "menu_category": "CUSTOMERS & REPORTS", "parent_service_code": "DMT", "icon_name": "ReceiptLong", "display_order": 33},
     {"menu_code": "RET_RPT_RECHARGE", "menu_label": "Recharge Report", "menu_href": "/retailer/reports/recharge-transactions", "menu_category": "CUSTOMERS & REPORTS", "parent_service_code": "RECHARGE", "icon_name": "PhoneAndroid", "display_order": 34},
+    {"menu_code": "RET_RPT_BBPS", "menu_label": "Utility / BBPS Transaction Report", "menu_href": "/retailer/reports/utility-transactions", "menu_category": "CUSTOMERS & REPORTS", "parent_service_code": "BBPS", "icon_name": "ReceiptLong", "display_order": 35},
     {"menu_code": "RET_RPT_TRANSACTIONS", "menu_label": "Transactions", "menu_href": "/retailer/reports/transactions", "menu_category": "CUSTOMERS & REPORTS", "icon_name": "Assessment", "display_order": 35},
     {"menu_code": "RET_RPT_GST", "menu_label": "GST Report", "menu_href": "/retailer/reports/gst", "menu_category": "CUSTOMERS & REPORTS", "icon_name": "Receipt", "display_order": 36},
     {"menu_code": "RET_RPT_SETTLEMENT", "menu_label": "Settlement", "menu_href": "/retailer/reports/settlement", "menu_category": "CUSTOMERS & REPORTS", "parent_service_code": "POS_TOPUP", "icon_name": "PointOfSale", "display_order": 37},
@@ -226,7 +228,7 @@ ROLE_RESTRICTED_ADMIN_CODES: Dict[str, Set[str]] = {
         "ADMIN_DASHBOARD", "ADMIN_ORGANIZATION", "ADMIN_RMS", "ADMIN_RM", "ADMIN_SUPER_DISTRIBUTOR",
         "ADMIN_DISTRIBUTOR", "ADMIN_RETAILER", "ADMIN_POS_MACHINE",
         "ADMIN_KYC_ONBOARDING", "ADMIN_KYC_DISTRIBUTOR", "ADMIN_KYC_SD",
-        "ADMIN_RPT_TXNS", "ADMIN_RPT_LEDGER", "ADMIN_RPT_PAYIN", "ADMIN_RPT_RECHARGE", "ADMIN_RPT_PAYOUT",
+        "ADMIN_RPT_TXNS", "ADMIN_RPT_LEDGER", "ADMIN_RPT_PAYIN", "ADMIN_RPT_RECHARGE", "ADMIN_RPT_BBPS", "ADMIN_RPT_PAYOUT",
         "ADMIN_RPT_GST", "ADMIN_RPT_RETAILERS", "ADMIN_RPT_MACHINES",
     },
     "FINANCE": {
@@ -234,7 +236,7 @@ ROLE_RESTRICTED_ADMIN_CODES: Dict[str, Set[str]] = {
         "ADMIN_PAYOUT_SWITCH", "ADMIN_CFG_WALLET", "ADMIN_COA", "ADMIN_CFG_TRANSACTIONS",
         "ADMIN_COMMISSION", "ADMIN_FIN_GST", "ADMIN_FIN_TDS", "ADMIN_FIN_COMMISSION", "ADMIN_FIN_SETTLEMENT",
         "ADMIN_CHARGES", "ADMIN_APP_SETTLEMENT", "ADMIN_WALLET_ADJUSTMENTS",
-        "ADMIN_RPT_TXNS", "ADMIN_RPT_LEDGER", "ADMIN_RPT_PAYIN", "ADMIN_RPT_RECHARGE",
+        "ADMIN_RPT_TXNS", "ADMIN_RPT_LEDGER", "ADMIN_RPT_PAYIN", "ADMIN_RPT_RECHARGE", "ADMIN_RPT_BBPS",
         "ADMIN_RPT_PAYOUT", "ADMIN_RPT_GST", "ADMIN_RPT_DAILY_OC",
         "ADMIN_RPT_SETTLEMENT", "ADMIN_RPT_WALLET", "ADMIN_RPT_RECON",
     },
@@ -250,7 +252,7 @@ ROLE_RESTRICTED_ADMIN_CODES: Dict[str, Set[str]] = {
         "ADMIN_HIGH_VALUE", "ADMIN_RPT_TXNS", "ADMIN_RPT_AUDIT", "ADMIN_RPT_GST", "ADMIN_MON_DATABASE",
     },
     "AUDIT_VIEWER": {
-        "ADMIN_DASHBOARD", "ADMIN_RPT_TXNS", "ADMIN_RPT_LEDGER", "ADMIN_RPT_PAYIN", "ADMIN_RPT_RECHARGE",
+        "ADMIN_DASHBOARD", "ADMIN_RPT_TXNS", "ADMIN_RPT_LEDGER", "ADMIN_RPT_PAYIN", "ADMIN_RPT_RECHARGE", "ADMIN_RPT_BBPS",
         "ADMIN_RPT_PAYOUT", "ADMIN_RPT_GST", "ADMIN_RPT_DAILY_OC",
         "ADMIN_RPT_AUDIT", "ADMIN_RPT_RECON", "ADMIN_PAYIN_AUDIT",
         "ADMIN_SECRET_AUDIT", "ADMIN_ERR_REVERSALS",
@@ -263,7 +265,7 @@ ROLE_RESTRICTED_ADMIN_CODES: Dict[str, Set[str]] = {
         "ADMIN_KYC_ONBOARDING", "ADMIN_KYC_DISTRIBUTOR", "ADMIN_KYC_SD",
         "ADMIN_MON_SERVICES", "ADMIN_MON_API_LOGS", "ADMIN_MON_QUEUES",
         "ADMIN_ERR_API_LOGS", "ADMIN_ERR_REVERSALS",
-        "ADMIN_RPT_TXNS", "ADMIN_RPT_PAYIN", "ADMIN_RPT_RECHARGE", "ADMIN_RPT_PAYOUT",
+        "ADMIN_RPT_TXNS", "ADMIN_RPT_PAYIN", "ADMIN_RPT_RECHARGE", "ADMIN_RPT_BBPS", "ADMIN_RPT_PAYOUT",
     },
 }
 
@@ -292,7 +294,7 @@ SERVICE_SUBMENU_PATHS: Dict[str, List[str]] = {
         "/retailer/reports/recharge",
     ],
     "AEPS": ["/retailer/aeps"],
-    "BBPS": ["/retailer/bbps"],
+    "BBPS": ["/retailer/bbps", "/retailer/reports/utility-transactions"],
     "UPI": ["/retailer/upi"],
 }
 

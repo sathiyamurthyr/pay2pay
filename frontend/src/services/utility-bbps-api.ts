@@ -123,10 +123,13 @@ export interface UtilityDthPlan {
 
 export interface UtilityTransactionRecord {
   bbps_transactions_ref_id: number;
+  s_no?: number;
   public_id: string;
   order_id: string;
   company_ref_id: number;
+  company_code?: string;
   company_name?: string;
+  domain_name?: string;
   user_ref_id: number;
   user_type_ref_id: number;
   retailer_code?: string | null;
@@ -175,6 +178,9 @@ export interface UtilityTransactionRecord {
   status_message?: string | null;
   created_at?: string | null;
   updated_at?: string | null;
+  date?: string;
+  time?: string;
+  date_time?: string;
   is_idempotent?: boolean;
   fetch_history?: any[];
   payment_history?: any[];
@@ -188,8 +194,91 @@ export interface UtilityReportSummary {
   pending: number;
   reversed: number;
   total_bill_amount: number;
+  total_convenience_fee?: number;
+  total_gst?: number;
   total_charges: number;
   total_wallet_debit: number;
+}
+
+export interface UtilityReportCompanyOption {
+  value: string;
+  label: string;
+  company_name: string;
+  company_code: string;
+  domains?: string[];
+}
+
+export interface UtilityReportDomainOption {
+  value: string;
+  label: string;
+  company_ref_id: number;
+}
+
+export interface UtilityReportRetailerOption {
+  value: string;
+  label: string;
+  retailer_name: string;
+  retailer_code: string;
+  company_ref_id: number;
+}
+
+export interface UtilityReportCategoryOption {
+  value: string;
+  label: string;
+  category_code: string;
+  category_name: string;
+}
+
+export interface UtilityReportBillerOption {
+  value: string;
+  label: string;
+  biller_name: string;
+  category_code: string;
+}
+
+export interface UtilityTransactionsQuery {
+  category_code?: string;
+  biller_id?: string;
+  status?: string;
+  order_id?: string;
+  customer_ref?: string;
+  bill_number?: string;
+  provider_ref?: string;
+  search?: string;
+  date_from?: string;
+  date_to?: string;
+  from_date?: string;
+  to_date?: string;
+  portal?: "retailer" | "admin";
+  cmp_ref_id?: number;
+  domain?: string;
+  retailer_ref_id?: number;
+  all_companies?: boolean;
+  sort_by?: string;
+  sort_dir?: "asc" | "desc";
+  page?: number;
+  limit?: number;
+}
+
+export interface UtilityTransactionsResponse {
+  count: number;
+  summary: UtilityReportSummary;
+  footer_totals?: UtilityReportSummary;
+  pagination?: {
+    page: number;
+    limit: number;
+    total_records: number;
+    total_pages: number;
+  };
+  filter_options?: {
+    categories: UtilityReportCategoryOption[];
+    billers: UtilityReportBillerOption[];
+    statuses: { value: string; label: string }[];
+    companies?: UtilityReportCompanyOption[];
+    domains?: UtilityReportDomainOption[];
+    retailers?: UtilityReportRetailerOption[];
+  };
+  items: UtilityTransactionRecord[];
 }
 
 export function extractUtilityError(err: unknown, fallback: string): string {
@@ -274,38 +363,31 @@ export const utilityBbpsApi = {
     return res.data as { success: boolean; transaction: UtilityTransactionRecord };
   },
 
-  listTransactions: async (params?: {
-    category_code?: string;
-    biller_id?: string;
-    status?: string;
-    search?: string;
-    date_from?: string;
-    date_to?: string;
-    limit?: number;
-  }) => {
-    const res = await apiClient.get("/bbps/utility/transactions", { params });
-    return res.data as {
-      count: number;
-      summary: UtilityReportSummary;
-      items: UtilityTransactionRecord[];
-    };
+  listTransactions: async (
+    params?: UtilityTransactionsQuery,
+    requestOptions?: { signal?: AbortSignal }
+  ) => {
+    const res = await apiClient.get("/bbps/utility/transactions", {
+      params,
+      signal: requestOptions?.signal,
+    });
+    return res.data as UtilityTransactionsResponse;
   },
 
-  getTransactionDetail: async (orderId: string) => {
-    const res = await apiClient.get(`/bbps/utility/transactions/${encodeURIComponent(orderId)}`);
+  getTransactionDetail: async (
+    orderId: string,
+    opts?: { portal?: "retailer" | "admin"; signal?: AbortSignal }
+  ) => {
+    const res = await apiClient.get(`/bbps/utility/transactions/${encodeURIComponent(orderId)}`, {
+      params: opts?.portal ? { portal: opts.portal } : undefined,
+      signal: opts?.signal,
+    });
     return res.data as { success: boolean; transaction: UtilityTransactionRecord };
   },
 
   downloadReport: async (
     fmt: "csv" | "xlsx",
-    params?: {
-      category_code?: string;
-      biller_id?: string;
-      status?: string;
-      search?: string;
-      date_from?: string;
-      date_to?: string;
-    }
+    params?: Omit<UtilityTransactionsQuery, "page" | "limit" | "sort_by" | "sort_dir">
   ) => {
     const res = await apiClient.get("/bbps/utility/reports/export", {
       params: { fmt, ...params },

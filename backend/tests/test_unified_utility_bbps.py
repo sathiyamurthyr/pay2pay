@@ -916,3 +916,445 @@ async def test_server_only_l1_redis_multiworker_auth_revocation_and_failover(uti
         CentralizedCacheManager._client = orig_client
         CentralizedCacheManager._local = orig_local
         CentralizedCacheManager._circuit_open_until = orig_circuit
+
+
+@pytest.mark.asyncio
+async def test_utility_report_retailer_and_admin_filters_pagination_isolation_and_export(utility_db):
+    """
+    Verifies Retailer & Admin Utility / BBPS Transaction Reports:
+    - Persisted records across SUCCESS, PENDING, FAILED, REVERSED states
+    - Server-side pagination, sorting, date bounds, and all report filters
+    - Strict Retailer user_ref_id isolation (no cross-retailer or admin escalation)
+    - Strict Admin company & domain isolation (Company 1 Admin blocked from Co 2, Super Admin domain filter scopes retailers & rows)
+    - CSV and Excel (.xlsx) exports respect active filters and tenant scope
+    """
+    from app.core.security import create_access_token
+    from app.infrastructure.db.bbps_models import (
+        BbpsBillerMasterModel,
+        BbpsCategoryModel,
+        BbpsServiceModel,
+        BbpsTransactionModel,
+    )
+    from app.infrastructure.db.models import AdminUserModel, CompanyConfigurationModel
+    from datetime import datetime, timezone
+
+    sm = utility_db["session_maker"]
+    t1 = uuid.UUID("93538c98-0b19-493c-a247-4cdb02a46c68")
+    t2 = uuid.UUID("fa480c2d-2725-43bd-a7ba-6fc60a89a1cb")
+    c1 = uuid.UUID("c1111111-1111-1111-1111-111111111111")
+    c2 = uuid.UUID("c2222222-2222-2222-2222-222222222222")
+    adm_c1 = uuid.uuid4()
+    adm_sa = uuid.uuid4()
+
+    async with sm() as db:
+        cat = BbpsCategoryModel(category_code="ELECTRICITY", category_name="Electricity", is_active=True)
+        db.add(cat)
+        await db.flush()
+        svc = BbpsServiceModel(
+            category_ref_id=cat.bbps_categories_ref_id,
+            service_code="ELECTRICITY_BILL",
+            service_name="Electricity Bill Payment",
+            is_active=True,
+        )
+        db.add(svc)
+        await db.flush()
+        bil1 = BbpsBillerMasterModel(
+            company_ref_id=1,
+            vendor_ref_id=1,
+            category_ref_id=cat.bbps_categories_ref_id,
+            service_ref_id=svc.bbps_services_ref_id,
+            biller_id="38",
+            biller_name="TNEB Electricity",
+            is_active=True,
+        )
+        bil2 = BbpsBillerMasterModel(
+            company_ref_id=1,
+            vendor_ref_id=1,
+            category_ref_id=cat.bbps_categories_ref_id,
+            service_ref_id=svc.bbps_services_ref_id,
+            biller_id="2",
+            biller_name="BESCOM Electricity",
+            is_active=True,
+        )
+        db.add_all([bil1, bil2])
+        await db.flush()
+
+        db.add_all([
+            CompanyConfigurationModel(
+                public_id=uuid.uuid4(),
+                tenant_id=t1,
+                company_id=c1,
+                config_key="domains",
+                config_value=["login.near4you.store", "portal.near4you.store"],
+                category="SYSTEM",
+                is_active=True,
+                is_deleted=False,
+            ),
+            CompanyConfigurationModel(
+                public_id=uuid.uuid4(),
+                tenant_id=t2,
+                company_id=c2,
+                config_key="domains",
+                config_value=["login.smspay.store"],
+                category="SYSTEM",
+                is_active=True,
+                is_deleted=False,
+            ),
+            AdminUserModel(
+                public_id=adm_c1,
+                tenant_id=t1,
+                company_ref_id=1,
+                tenant_ref_id=1,
+                admin_user_ref_id=1001,
+                email="admin1@near4you.store",
+                username="admin1",
+                hashed_password="x",
+                full_name="Company 1 Admin",
+                user_type="ADMIN",
+                status="ACTIVE",
+                is_deleted=False,
+            ),
+            AdminUserModel(
+                public_id=adm_sa,
+                tenant_id=t1,
+                company_ref_id=1,
+                tenant_ref_id=1,
+                admin_user_ref_id=1002,
+                email="super@near4you.store",
+                username="superadmin",
+                hashed_password="x",
+                full_name="Super Admin",
+                user_type="SUPER_ADMIN",
+                status="ACTIVE",
+                is_deleted=False,
+            ),
+        ])
+
+        now_utc = datetime.now(timezone.utc)
+        txns = [
+            BbpsTransactionModel(
+                order_id="UTL-R1A-SUCC",
+                tenant_id=t1,
+                company_ref_id=1,
+                user_ref_id=101,
+                user_type_ref_id=2,
+                vendor_ref_id=1,
+                category_ref_id=cat.bbps_categories_ref_id,
+                service_ref_id=svc.bbps_services_ref_id,
+                biller_ref_id=bil1.bbps_biller_master_ref_id,
+                user_uuid=utility_db["r1a"],
+                user_code="N4Y-101",
+                user_name="Alpha Utilities",
+                vendor_code="EARTHLYPATH",
+                category_name="Electricity",
+                service_name="Electricity Bill Payment",
+                biller_id="38",
+                biller_name="TNEB Electricity",
+                masked_identifier="0492XXXX890",
+                masked_mobile="XXXXXX1101",
+                customer_name="KARTHIK R",
+                fetch_ref_id="VAL-101",
+                bill_number="BILL-101",
+                bill_date="2026-12-10",
+                due_date="2026-12-25",
+                bill_amount=500.0,
+                service_charge=10.0,
+                gst_amount=1.8,
+                total_debit=511.8,
+                wallet_debit_txn_id="WLT-101",
+                wallet_debit_status="SUCCESS",
+                reversal_status="NONE",
+                bbps_operator_id="OP-SUCC-101",
+                bbps_status="SUCCESS",
+                status_message="Paid cleanly",
+                created_at=now_utc,
+            ),
+            BbpsTransactionModel(
+                order_id="UTL-R1A-PEND",
+                tenant_id=t1,
+                company_ref_id=1,
+                user_ref_id=101,
+                user_type_ref_id=2,
+                vendor_ref_id=1,
+                category_ref_id=cat.bbps_categories_ref_id,
+                service_ref_id=svc.bbps_services_ref_id,
+                biller_ref_id=bil2.bbps_biller_master_ref_id,
+                user_uuid=utility_db["r1a"],
+                user_code="N4Y-101",
+                user_name="Alpha Utilities",
+                vendor_code="EARTHLYPATH",
+                category_name="Electricity",
+                service_name="Electricity Bill Payment",
+                biller_id="2",
+                biller_name="BESCOM Electricity",
+                masked_identifier="8812XXXX334",
+                masked_mobile="XXXXXX1101",
+                customer_name="MEERA S",
+                fetch_ref_id="VAL-102",
+                bill_number="BILL-102",
+                bill_amount=300.0,
+                service_charge=5.0,
+                gst_amount=0.9,
+                total_debit=305.9,
+                wallet_debit_txn_id="WLT-102",
+                wallet_debit_status="SUCCESS",
+                reversal_status="NONE",
+                bbps_status="PENDING",
+                status_message="Pending verification",
+                created_at=now_utc,
+            ),
+            BbpsTransactionModel(
+                order_id="UTL-R1A-FAIL",
+                tenant_id=t1,
+                company_ref_id=1,
+                user_ref_id=101,
+                user_type_ref_id=2,
+                vendor_ref_id=1,
+                category_ref_id=cat.bbps_categories_ref_id,
+                service_ref_id=svc.bbps_services_ref_id,
+                biller_ref_id=bil1.bbps_biller_master_ref_id,
+                user_uuid=utility_db["r1a"],
+                user_code="N4Y-101",
+                user_name="Alpha Utilities",
+                vendor_code="EARTHLYPATH",
+                category_name="Electricity",
+                service_name="Electricity Bill Payment",
+                biller_id="38",
+                biller_name="TNEB Electricity",
+                masked_identifier="0492XXXX999",
+                masked_mobile="XXXXXX1101",
+                fetch_ref_id="VAL-103",
+                bill_number="BILL-103",
+                bill_amount=200.0,
+                service_charge=0.0,
+                gst_amount=0.0,
+                total_debit=200.0,
+                wallet_debit_status="FAILED",
+                reversal_status="NONE",
+                bbps_status="FAILED",
+                status_message="Operator declined",
+                created_at=now_utc,
+            ),
+            BbpsTransactionModel(
+                order_id="UTL-R1A-REV",
+                tenant_id=t1,
+                company_ref_id=1,
+                user_ref_id=101,
+                user_type_ref_id=2,
+                vendor_ref_id=1,
+                category_ref_id=cat.bbps_categories_ref_id,
+                service_ref_id=svc.bbps_services_ref_id,
+                biller_ref_id=bil1.bbps_biller_master_ref_id,
+                user_uuid=utility_db["r1a"],
+                user_code="N4Y-101",
+                user_name="Alpha Utilities",
+                vendor_code="EARTHLYPATH",
+                category_name="Electricity",
+                service_name="Electricity Bill Payment",
+                biller_id="38",
+                biller_name="TNEB Electricity",
+                masked_identifier="0492XXXX777",
+                masked_mobile="XXXXXX1101",
+                fetch_ref_id="VAL-104",
+                bill_number="BILL-104",
+                bill_amount=400.0,
+                service_charge=0.0,
+                gst_amount=0.0,
+                total_debit=400.0,
+                wallet_debit_txn_id="WLT-104",
+                wallet_debit_status="SUCCESS",
+                reversal_txn_id="REV-104",
+                reversal_status="REVERSED",
+                reversal_amount=400.0,
+                bbps_status="FAILED",
+                status_message="Auto reversed",
+                created_at=now_utc,
+            ),
+            BbpsTransactionModel(
+                order_id="UTL-R1B-SUCC",
+                tenant_id=t1,
+                company_ref_id=1,
+                user_ref_id=102,
+                user_type_ref_id=2,
+                vendor_ref_id=1,
+                category_ref_id=cat.bbps_categories_ref_id,
+                service_ref_id=svc.bbps_services_ref_id,
+                biller_ref_id=bil1.bbps_biller_master_ref_id,
+                user_uuid=utility_db["r1b"],
+                user_code="N4Y-102",
+                user_name="Beta Store",
+                vendor_code="EARTHLYPATH",
+                category_name="Electricity",
+                service_name="Electricity Bill Payment",
+                biller_id="38",
+                biller_name="TNEB Electricity",
+                masked_identifier="1122XXXX334",
+                masked_mobile="XXXXXX1102",
+                fetch_ref_id="VAL-105",
+                bill_number="BILL-105",
+                bill_amount=900.0,
+                service_charge=15.0,
+                gst_amount=2.7,
+                total_debit=917.7,
+                wallet_debit_txn_id="WLT-105",
+                wallet_debit_status="SUCCESS",
+                reversal_status="NONE",
+                bbps_operator_id="OP-SUCC-105",
+                bbps_status="SUCCESS",
+                created_at=now_utc,
+            ),
+            BbpsTransactionModel(
+                order_id="UTL-R2A-CO2",
+                tenant_id=t2,
+                company_ref_id=2,
+                user_ref_id=201,
+                user_type_ref_id=2,
+                vendor_ref_id=2,
+                category_ref_id=cat.bbps_categories_ref_id,
+                service_ref_id=svc.bbps_services_ref_id,
+                biller_ref_id=bil1.bbps_biller_master_ref_id,
+                user_uuid=utility_db["r2a"],
+                user_code="SMS-201",
+                user_name="SMSPay Outlet",
+                vendor_code="EARTHLYPATH",
+                category_name="Electricity",
+                service_name="Electricity Bill Payment",
+                biller_id="38",
+                biller_name="TNEB Electricity",
+                masked_identifier="9988XXXX111",
+                masked_mobile="XXXXXX2201",
+                fetch_ref_id="VAL-201",
+                bill_number="BILL-201",
+                bill_amount=1200.0,
+                service_charge=0.0,
+                gst_amount=0.0,
+                total_debit=1200.0,
+                wallet_debit_txn_id="WLT-201",
+                wallet_debit_status="SUCCESS",
+                reversal_status="NONE",
+                bbps_operator_id="OP-SUCC-201",
+                bbps_status="SUCCESS",
+                created_at=now_utc,
+            ),
+        ]
+        db.add_all(txns)
+        await db.commit()
+
+    tok_admin_c1 = create_access_token(
+        subject=str(adm_c1),
+        tenant_id=str(t1),
+        company_id=str(c1),
+        roles=["ADMIN"],
+        company_ref_id=1,
+        tenant_ref_id=1,
+        user_type="ADMIN",
+        user_type_ref_id=1,
+        user_ref_id=1001,
+        email="admin1@near4you.store",
+    )
+    tok_super = create_access_token(
+        subject=str(adm_sa),
+        tenant_id=str(t1),
+        company_id=str(c1),
+        roles=["SUPER_ADMIN"],
+        company_ref_id=1,
+        tenant_ref_id=1,
+        user_type="SUPER_ADMIN",
+        user_type_ref_id=1,
+        user_ref_id=1002,
+        email="super@near4you.store",
+    )
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        h_r1a = {"Authorization": f"Bearer {utility_db['tok_r1a']}", "x-domain": "login.near4you.store"}
+        h_adm1 = {"Authorization": f"Bearer {tok_admin_c1}", "x-domain": "login.near4you.store"}
+        h_sa = {"Authorization": f"Bearer {tok_super}", "x-domain": "login.near4you.store"}
+
+        # 1. Retailer isolation & summary totals: Retailer 101 sees ONLY their 4 records even when tampering params
+        ret_p1 = await client.get(
+            "/api/v1/bbps/utility/transactions?portal=admin&cmp_ref_id=2&retailer_ref_id=102&page=1&limit=2&sort_by=bill_amount&sort_dir=asc",
+            headers=h_r1a,
+        )
+        assert ret_p1.status_code == 200
+        d_p1 = ret_p1.json()
+        assert d_p1["pagination"]["total_records"] == 4
+        assert d_p1["pagination"]["total_pages"] == 2
+        assert len(d_p1["items"]) == 2
+        assert all(it["user_ref_id"] == 101 and it["company_ref_id"] == 1 for it in d_p1["items"])
+        assert d_p1["summary"]["successful"] == 1
+        assert d_p1["summary"]["pending"] == 1
+        assert d_p1["summary"]["failed"] == 1
+        assert d_p1["summary"]["reversed"] == 1
+        # Active financial sums (SUCCESS 500+10+1.8=511.8 + PENDING 300+5+0.9=305.9)
+        assert d_p1["summary"]["total_bill_amount"] == pytest.approx(800.0)
+        assert d_p1["summary"]["total_convenience_fee"] == pytest.approx(15.0)
+        assert d_p1["summary"]["total_gst"] == pytest.approx(2.7)
+        assert d_p1["summary"]["total_wallet_debit"] == pytest.approx(817.7)
+
+        # Page 2 returns remaining 2 records
+        ret_p2 = await client.get(
+            "/api/v1/bbps/utility/transactions?portal=retailer&page=2&limit=2&sort_by=bill_amount&sort_dir=asc",
+            headers=h_r1a,
+        )
+        assert ret_p2.status_code == 200
+        assert len(ret_p2.json()["items"]) == 2
+        assert {it["order_id"] for it in ret_p1.json()["items"] + ret_p2.json()["items"]} == {
+            "UTL-R1A-SUCC",
+            "UTL-R1A-PEND",
+            "UTL-R1A-FAIL",
+            "UTL-R1A-REV",
+        }
+
+        # Filter by biller_id, bill_number, customer_ref, provider_ref, status
+        f_bill = await client.get(
+            "/api/v1/bbps/utility/transactions?portal=retailer&biller_id=2&bill_number=BILL-102&customer_ref=8812&status=PENDING",
+            headers=h_r1a,
+        )
+        assert f_bill.status_code == 200
+        assert [i["order_id"] for i in f_bill.json()["items"]] == ["UTL-R1A-PEND"]
+
+        # 2. Company 1 Admin sees Co 1 (101 + 102 = 5 txns), CANNOT see Co 2 or tamper cmp_ref_id=2
+        adm_co1 = await client.get("/api/v1/bbps/utility/transactions?portal=admin", headers=h_adm1)
+        assert adm_co1.status_code == 200
+        adm_data = adm_co1.json()
+        assert adm_data["pagination"]["total_records"] == 5
+        assert {i["company_ref_id"] for i in adm_data["items"]} == {1}
+        assert {c["value"] for c in adm_data["filter_options"]["companies"]} == {"1"}
+        assert {d["value"] for d in adm_data["filter_options"]["domains"]} == {"login.near4you.store", "portal.near4you.store"}
+        assert {r["value"] for r in adm_data["filter_options"]["retailers"]} == {"101", "102"}
+
+        forb_co2 = await client.get("/api/v1/bbps/utility/transactions?portal=admin&cmp_ref_id=2", headers=h_adm1)
+        assert forb_co2.status_code == 403
+        forb_all = await client.get("/api/v1/bbps/utility/transactions?portal=admin&all_companies=true", headers=h_adm1)
+        assert forb_all.status_code == 403
+
+        # 3. Super Admin domain filter isolates SMSPay domain & retailers cleanly
+        sa_dom = await client.get(
+            "/api/v1/bbps/utility/transactions?portal=admin&all_companies=true&domain=login.smspay.store&provider_ref=OP-SUCC-201",
+            headers=h_sa,
+        )
+        assert sa_dom.status_code == 200
+        sa_d = sa_dom.json()
+        assert sa_d["pagination"]["total_records"] == 1
+        assert sa_d["items"][0]["order_id"] == "UTL-R2A-CO2"
+        assert sa_d["items"][0]["domain_name"] == "login.smspay.store"
+        assert {r["value"] for r in sa_d["filter_options"]["retailers"]} == {"201"}
+
+        # 4. CSV & Excel (.xlsx) exports respect filters and isolation
+        exp_csv = await client.get(
+            "/api/v1/bbps/utility/reports/export?fmt=csv&portal=retailer&status=SUCCESS",
+            headers=h_r1a,
+        )
+        assert exp_csv.status_code == 200
+        csv_txt = exp_csv.content.decode("utf-8-sig")
+        assert "UTL-R1A-SUCC" in csv_txt
+        assert "UTL-R1B-SUCC" not in csv_txt
+        assert "UTL-R2A-CO2" not in csv_txt
+
+        exp_xlsx = await client.get(
+            "/api/v1/bbps/utility/reports/export?fmt=xlsx&portal=admin",
+            headers=h_adm1,
+        )
+        assert exp_xlsx.status_code == 200
+        assert "spreadsheetml" in exp_xlsx.headers.get("content-type", "")
+        assert len(exp_xlsx.content) > 500

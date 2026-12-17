@@ -24,7 +24,7 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.core.config import settings
 from app.core.redis_cache import CentralizedCacheManager
@@ -32,7 +32,7 @@ from app.core.redis_cache import CentralizedCacheManager
 import httpx
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
-from sqlalchemy import desc, func, or_, select
+from sqlalchemy import asc, case, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.bbps_service import (
@@ -78,7 +78,11 @@ from app.infrastructure.db.mobile_recharge_models import (
     MobileRechargePlanCacheModel,
     MobileRechargeVendorConfigModel,
 )
-from app.infrastructure.db.models import CompanyModel
+from app.infrastructure.db.models import (
+    CompanyConfigurationModel,
+    CompanyModel,
+    RetailerModel,
+)
 
 logger = logging.getLogger("utility_bbps_service")
 
@@ -1838,33 +1842,232 @@ class UtilityBbpsService:
             actor_email="earthlypath-callback",
         )
 
+    @staticmethod
+    def _parse_ist_date_bounds(
+        date_from: Optional[str],
+        date_to: Optional[str],
+    ) -> Tuple[Optional[datetime], Optional[datetime]]:
+        ist = timezone(timedelta(hours=5, minutes=30))
+
+        def _parse_day(raw: Optional[str], *, end_of_day: bool) -> Optional[datetime]:
+            s = _safe_str(raw)
+            if not s:
+                return None
+            try:
+                day_str = s[:10]
+                dt = datetime.strptime(day_str, "%Y-%m-%d")
+                if end_of_day:
+                    dt = dt.replace(hour=23, minute=59, second=59, microsecond=999999, tzinfo=ist)
+                else:
+                    dt = dt.replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=ist)
+                return dt.astimezone(timezone.utc)
+            except Exception:
+                return None
+
+        return _parse_day(date_from, end_of_day=False), _parse_day(date_to, end_of_day=True)
+
+    @classmethod
+    async def _load_company_domain_metadata(
+        cls,
+        db: AsyncSession,
+        cmp_ids: Optional[List[int]] = None,
+    ) -> Tuple[Dict[int, Dict[str, Any]], Dict[int, List[str]]]:
+        comp_stmt = select(
+            CompanyModel.company_ref_id,
+            CompanyModel.public_id,
+            CompanyModel.company_code,
+            CompanyModel.company_name,
+            CompanyModel.display_name,
+            CompanyModel.website,
+        )
+        if cmp_ids:
+            comp_stmt = comp_stmt.where(CompanyModel.company_ref_id.in_(cmp_ids))
+        comp_rows = (await db.execute(comp_stmt.order_by(CompanyModel.company_ref_id))).all()
+
+        company_meta: Dict[int, Dict[str, Any]] = {}
+        domains_by_cmp: Dict[int, List[str]] = {}
+        pub_to_cmp: Dict[Any, int] = {}
+        for cr in comp_rows:
+            if cr.company_ref_id is None:
+                continue
+            cid = int(cr.company_ref_id)
+            pub_to_cmp[cr.public_id] = cid
+            company_meta[cid] = {
+                "company_ref_id": cid,
+                "company_code": cr.company_code or "",
+                "company_name": cr.display_name or cr.company_name or cr.company_code or f"Company #{cid}",
+            }
+            doms: List[str] = []
+            if cr.website:
+                w = str(cr.website).strip().lower().split("://")[-1].split("/")[0].split(":")[0]
+                if w and w not in doms:
+                    doms.append(w)
+            domains_by_cmp[cid] = doms
+
+        if pub_to_cmp:
+            try:
+                cfg_rows = (
+                    await db.execute(
+                        select(
+                            CompanyConfigurationModel.company_id,
+                            CompanyConfigurationModel.config_value,
+                        ).where(
+                            CompanyConfigurationModel.company_id.in_(list(pub_to_cmp.keys())),
+                            CompanyConfigurationModel.config_key == "domains",
+                            CompanyConfigurationModel.is_deleted == False,
+                        )
+                    )
+                ).all()
+                for cfg in cfg_rows:
+                    cid = pub_to_cmp.get(cfg.company_id)
+                    if not cid:
+                        continue
+                    raw_val = cfg.config_value
+                    if isinstance(raw_val, list):
+                        for d in raw_val:
+                            clean_d = str(d or "").strip().lower().split("://")[-1].split("/")[0].split(":")[0]
+                            if clean_d and clean_d not in domains_by_cmp[cid]:
+                                domains_by_cmp[cid].append(clean_d)
+            except Exception:
+                pass
+
+        return company_meta, domains_by_cmp
+
+    @staticmethod
+    async def _build_utility_retailer_lookup(
+        db: AsyncSession,
+        rows: Sequence[Any],
+        allowed_cmp_ids: Optional[List[int]] = None,
+    ) -> Tuple[Dict[Tuple[int, str], Any], Dict[Tuple[int, int], Any]]:
+        by_uuid: Dict[Tuple[int, str], Any] = {}
+        by_ref: Dict[Tuple[int, int], Any] = {}
+        ret_uuids = {getattr(r, "user_uuid", None) for r in rows if getattr(r, "user_uuid", None) is not None}
+        ret_refs = {int(r.user_ref_id) for r in rows if getattr(r, "user_ref_id", None) is not None}
+        conds = []
+        if ret_uuids:
+            conds.append(RetailerModel.public_id.in_(ret_uuids))
+        if ret_refs:
+            conds.append(RetailerModel.retailer_ref_id.in_(ret_refs))
+        if not conds:
+            return by_uuid, by_ref
+        stmt = select(RetailerModel).where(RetailerModel.is_deleted == False, or_(*conds))
+        if allowed_cmp_ids:
+            stmt = stmt.where(RetailerModel.company_ref_id.in_(allowed_cmp_ids))
+        for ret in (await db.execute(stmt)).scalars().all():
+            if ret.company_ref_id is None:
+                continue
+            cid = int(ret.company_ref_id)
+            if getattr(ret, "public_id", None) is not None:
+                by_uuid[(cid, str(ret.public_id))] = ret
+            if getattr(ret, "retailer_ref_id", None) is not None:
+                by_ref[(cid, int(ret.retailer_ref_id))] = ret
+        return by_uuid, by_ref
+
+    @staticmethod
+    def _resolve_utility_retailer_display(
+        row: Any,
+        *,
+        by_uuid: Dict[Tuple[int, str], Any],
+        by_ref: Dict[Tuple[int, int], Any],
+        company_name: str,
+    ) -> Tuple[str, str]:
+        cid = int(getattr(row, "company_ref_id", 0) or 0)
+        u_uuid = getattr(row, "user_uuid", None)
+        u_ref = getattr(row, "user_ref_id", None)
+        ret = (by_uuid.get((cid, str(u_uuid))) if u_uuid else None) or (
+            by_ref.get((cid, int(u_ref))) if u_ref is not None else None
+        )
+        code = _safe_str(getattr(ret, "retailer_code", None) if ret else None) or _safe_str(getattr(row, "user_code", None))
+        for cand in (
+            getattr(ret, "store_name", None) if ret else None,
+            getattr(ret, "owner_name", None) if ret else None,
+            getattr(ret, "legal_name", None) if ret else None,
+            getattr(row, "user_name", None),
+        ):
+            s = _safe_str(cand)
+            if s and s.upper() not in (code.upper(), company_name.upper(), "RETAILER", "RETAILER PARTNER"):
+                return s, code or (f"RET-{u_ref}" if u_ref is not None else "--")
+        return (f"Retailer #{u_ref}" if u_ref is not None else "Retailer"), (code or (f"RET-{u_ref}" if u_ref is not None else "--"))
+
     @classmethod
     async def list_transactions(
         cls,
         db: AsyncSession,
         *,
-        company_ref_id: int,
+        company_ref_id: Optional[int],
         user_ref_id: Optional[int],
         user_type_ref_id: Optional[int],
         is_admin: bool,
+        is_super_admin: bool = False,
+        caller_cmp_ref_id: Optional[int] = None,
+        domain_filter: Optional[str] = None,
+        domain_scope: Optional[str] = None,
         category_code: Optional[str] = None,
         biller_id: Optional[str] = None,
         status_filter: Optional[str] = None,
+        order_id: Optional[str] = None,
+        customer_ref: Optional[str] = None,
+        bill_number: Optional[str] = None,
+        provider_ref: Optional[str] = None,
         search: Optional[str] = None,
         date_from: Optional[str] = None,
         date_to: Optional[str] = None,
+        sort_by: str = "created_at",
+        sort_dir: str = "desc",
+        page: int = 1,
         limit: int = 100,
+        include_filter_options: bool = True,
     ) -> Dict[str, Any]:
-        stmt = select(BbpsTransactionModel).where(
-            BbpsTransactionModel.company_ref_id == company_ref_id,
-        )
+        safe_page = max(1, int(page or 1))
+        safe_limit = max(1, min(int(limit or 100), 5000))
+        offset = (safe_page - 1) * safe_limit
+
+        # Load authorized company & domain mappings for strict server-side isolation
+        auth_cmp_scope: Optional[List[int]] = None
+        if not is_admin:
+            auth_cmp_scope = [int(company_ref_id)] if company_ref_id else []
+        elif not is_super_admin:
+            locked_cid = int(caller_cmp_ref_id or company_ref_id or 0)
+            auth_cmp_scope = [locked_cid] if locked_cid > 0 else []
+
+        all_comp_meta, all_domains_by_cmp = await cls._load_company_domain_metadata(db, auth_cmp_scope)
+
+        selected_domain = _safe_str(domain_filter).lower().split("://")[-1].split("/")[0].split(":")[0]
+        if selected_domain in ("", "all", "default"):
+            selected_domain = ""
+
+        # Resolve effective company_ref_id list enforcing authorized company & domain constraints
+        target_cmp_ids: Optional[List[int]] = None
+        if company_ref_id is not None:
+            target_cmp_ids = [int(company_ref_id)]
+        elif auth_cmp_scope is not None:
+            target_cmp_ids = list(auth_cmp_scope)
+
+        if selected_domain:
+            domain_matched_cids = [
+                cid
+                for cid, doms in all_domains_by_cmp.items()
+                if selected_domain in doms and (target_cmp_ids is None or cid in target_cmp_ids)
+            ]
+            target_cmp_ids = domain_matched_cids if domain_matched_cids else [-1]
+
+        T = BbpsTransactionModel
+        clauses: List[Any] = []
+        if target_cmp_ids is not None:
+            if len(target_cmp_ids) == 1:
+                clauses.append(T.company_ref_id == target_cmp_ids[0])
+            elif len(target_cmp_ids) > 1:
+                clauses.append(T.company_ref_id.in_(target_cmp_ids))
+            else:
+                clauses.append(T.company_ref_id == -1)
+
         if not is_admin:
             if user_ref_id is not None:
-                stmt = stmt.where(BbpsTransactionModel.user_ref_id == user_ref_id)
+                clauses.append(T.user_ref_id == user_ref_id)
             if user_type_ref_id is not None:
-                stmt = stmt.where(BbpsTransactionModel.user_type_ref_id == user_type_ref_id)
+                clauses.append(T.user_type_ref_id == user_type_ref_id)
         elif user_ref_id is not None:
-            stmt = stmt.where(BbpsTransactionModel.user_ref_id == user_ref_id)
+            clauses.append(T.user_ref_id == user_ref_id)
 
         if category_code and category_code.strip().upper() != "ALL":
             c_up = category_code.strip().upper()
@@ -1872,99 +2075,323 @@ class UtilityBbpsService:
                 await db.execute(select(BbpsCategoryModel).where(BbpsCategoryModel.category_code == c_up))
             ).scalars().first()
             if cat_row:
-                stmt = stmt.where(BbpsTransactionModel.category_ref_id == cat_row.bbps_categories_ref_id)
+                clauses.append(T.category_ref_id == cat_row.bbps_categories_ref_id)
             else:
-                stmt = stmt.where(BbpsTransactionModel.category_name.ilike(f"%{c_up}%"))
+                clauses.append(T.category_name.ilike(f"%{c_up}%"))
 
         if biller_id and biller_id.strip().upper() != "ALL":
-            stmt = stmt.where(BbpsTransactionModel.biller_id == biller_id.strip())
+            clauses.append(T.biller_id == biller_id.strip())
 
         if status_filter and status_filter.strip().upper() != "ALL":
             st_up = status_filter.strip().upper()
             if st_up == "REVERSED":
-                stmt = stmt.where(BbpsTransactionModel.reversal_status == "REVERSED")
+                clauses.append(T.reversal_status == "REVERSED")
+            elif st_up == "FAILED":
+                clauses.append(T.reversal_status != "REVERSED")
+                clauses.append(T.bbps_status.in_(("FAILED", "DEBIT_FAILED")))
+            elif st_up == "PENDING":
+                clauses.append(T.reversal_status != "REVERSED")
+                clauses.append(T.bbps_status.in_(("PENDING", "INITIATED", "PROCESSING")))
             else:
-                stmt = stmt.where(BbpsTransactionModel.bbps_status == st_up)
+                clauses.append(T.reversal_status != "REVERSED")
+                clauses.append(T.bbps_status == st_up)
         else:
             # Exclude abandoned un-debited FETCHED quotes unless requested specifically
-            stmt = stmt.where(BbpsTransactionModel.bbps_status != "FETCHED")
+            clauses.append(T.bbps_status != "FETCHED")
+
+        if order_id and order_id.strip():
+            oid_like = f"%{order_id.strip()}%"
+            clauses.append(or_(T.order_id.ilike(oid_like), T.wallet_debit_txn_id.ilike(oid_like)))
+
+        if customer_ref and customer_ref.strip():
+            c_like = f"%{customer_ref.strip()}%"
+            clauses.append(or_(T.masked_identifier.ilike(c_like), T.masked_mobile.ilike(c_like), T.customer_name.ilike(c_like)))
+
+        if bill_number and bill_number.strip():
+            b_like = f"%{bill_number.strip()}%"
+            clauses.append(or_(T.bill_number.ilike(b_like), T.fetch_ref_id.ilike(b_like)))
+
+        if provider_ref and provider_ref.strip():
+            p_like = f"%{provider_ref.strip()}%"
+            clauses.append(or_(T.bbps_operator_id.ilike(p_like), T.bbps_txn_id.ilike(p_like), T.fetch_ref_id.ilike(p_like)))
 
         if search and search.strip():
             like = f"%{search.strip()}%"
-            stmt = stmt.where(
+            clauses.append(
                 or_(
-                    BbpsTransactionModel.order_id.ilike(like),
-                    BbpsTransactionModel.masked_identifier.ilike(like),
-                    BbpsTransactionModel.bill_number.ilike(like),
-                    BbpsTransactionModel.customer_name.ilike(like),
-                    BbpsTransactionModel.biller_name.ilike(like),
-                    BbpsTransactionModel.bbps_operator_id.ilike(like),
+                    T.order_id.ilike(like),
+                    T.masked_identifier.ilike(like),
+                    T.bill_number.ilike(like),
+                    T.customer_name.ilike(like),
+                    T.biller_name.ilike(like),
+                    T.category_name.ilike(like),
+                    T.bbps_operator_id.ilike(like),
+                    T.bbps_txn_id.ilike(like),
+                    T.user_code.ilike(like),
+                    T.user_name.ilike(like),
                 )
             )
 
+        dt_start_utc, dt_end_utc = cls._parse_ist_date_bounds(date_from, date_to)
+        if dt_start_utc is not None:
+            clauses.append(T.created_at >= dt_start_utc)
+        if dt_end_utc is not None:
+            clauses.append(T.created_at <= dt_end_utc)
+
+        # 1. Single aggregate SQL query across ALL matching filtered records
+        active_fin_cond = (T.reversal_status != "REVERSED") & (T.bbps_status.in_(("SUCCESS", "PENDING")))
+        agg_stmt = select(
+            func.count(T.bbps_transactions_ref_id).label("total_count"),
+            func.coalesce(
+                func.sum(case(((T.reversal_status != "REVERSED") & (T.bbps_status == "SUCCESS"), 1), else_=0)), 0
+            ).label("successful"),
+            func.coalesce(
+                func.sum(case(((T.reversal_status != "REVERSED") & (T.bbps_status.in_(("FAILED", "DEBIT_FAILED"))), 1), else_=0)), 0
+            ).label("failed"),
+            func.coalesce(
+                func.sum(case(((T.reversal_status != "REVERSED") & (T.bbps_status.in_(("PENDING", "INITIATED", "PROCESSING"))), 1), else_=0)), 0
+            ).label("pending"),
+            func.coalesce(
+                func.sum(case((T.reversal_status == "REVERSED", 1), else_=0)), 0
+            ).label("reversed"),
+            func.coalesce(func.sum(case((active_fin_cond, T.bill_amount), else_=0)), 0).label("total_bill_amount"),
+            func.coalesce(func.sum(case((active_fin_cond, T.service_charge), else_=0)), 0).label("total_convenience_fee"),
+            func.coalesce(func.sum(case((active_fin_cond, T.gst_amount), else_=0)), 0).label("total_gst"),
+            func.coalesce(func.sum(case((active_fin_cond, T.total_debit), else_=0)), 0).label("total_wallet_debit"),
+        ).where(*clauses)
+
+        agg = (await db.execute(agg_stmt)).first()
+        total_records = int(agg.total_count or 0) if agg else 0
+        succ = int(agg.successful or 0) if agg else 0
+        fail = int(agg.failed or 0) if agg else 0
+        pend = int(agg.pending or 0) if agg else 0
+        rev = int(agg.reversed or 0) if agg else 0
+        tot_bill = _d2(agg.total_bill_amount if agg else 0)
+        tot_fee = _d2(agg.total_convenience_fee if agg else 0)
+        tot_gst = _d2(agg.total_gst if agg else 0)
+        tot_chg = _d2(tot_fee + tot_gst)
+        tot_debit = _d2(agg.total_wallet_debit if agg else 0)
+
+        # 2. Whitelisted sorting + server-side pagination
+        sort_map = {
+            "created_at": T.created_at,
+            "order_id": T.order_id,
+            "category_name": T.category_name,
+            "biller_name": T.biller_name,
+            "bill_number": T.bill_number,
+            "bill_amount": T.bill_amount,
+            "service_charge": T.service_charge,
+            "gst_amount": T.gst_amount,
+            "total_debit": T.total_debit,
+            "bbps_status": T.bbps_status,
+        }
+        sort_col = sort_map.get(_safe_str(sort_by), T.created_at)
+        is_asc = _safe_str(sort_dir).lower() == "asc"
+        order_exprs = (
+            (asc(sort_col), asc(T.bbps_transactions_ref_id))
+            if is_asc
+            else (desc(sort_col), desc(T.bbps_transactions_ref_id))
+        )
+
         rows = (
-            await db.execute(stmt.order_by(desc(BbpsTransactionModel.created_at)).limit(limit))
+            await db.execute(
+                select(T)
+                .where(*clauses)
+                .order_by(*order_exprs)
+                .limit(safe_limit)
+                .offset(offset)
+            )
         ).scalars().all()
-
-        # Optional IST/ISO date range filtering in memory for cross-DB portability (SQLite + Postgres)
-        df = _safe_str(date_from)[:10] if date_from else None
-        dt = _safe_str(date_to)[:10] if date_to else None
-        filtered: List[BbpsTransactionModel] = []
-        for r in rows:
-            d_str = r.created_at.strftime("%Y-%m-%d") if r.created_at else ""
-            if df and d_str and d_str < df:
-                continue
-            if dt and d_str and d_str > dt:
-                continue
-            filtered.append(r)
-
-        comp = (
-            await db.execute(select(CompanyModel).where(CompanyModel.company_ref_id == company_ref_id))
-        ).scalars().first()
-        company_name = (comp.display_name or comp.company_name) if comp else f"Company #{company_ref_id}"
 
         cat_by_ref = {
             c.bbps_categories_ref_id: c.category_code
             for c in (await db.execute(select(BbpsCategoryModel))).scalars().all()
         }
+        ret_by_uuid, ret_by_ref = await cls._build_utility_retailer_lookup(
+            db, rows, allowed_cmp_ids=target_cmp_ids
+        )
+        ist = timezone(timedelta(hours=5, minutes=30))
 
         items: List[Dict[str, Any]] = []
-        succ = fail = pend = rev = 0
-        tot_bill = Decimal("0.00")
-        tot_chg = Decimal("0.00")
-        tot_debit = Decimal("0.00")
-
-        for r in filtered:
+        for idx, r in enumerate(rows):
             ser = cls.serialize_transaction(r)
-            ser["company_name"] = company_name
+            cid = int(r.company_ref_id)
+            cmeta = all_comp_meta.get(cid, {})
+            comp_name = cmeta.get("company_name") or f"Company #{cid}"
+            dom_list = all_domains_by_cmp.get(cid, [])
+            resolved_domain = (
+                selected_domain
+                if (selected_domain and selected_domain in dom_list)
+                else (
+                    dom_list[0]
+                    if dom_list
+                    else (_safe_str(domain_scope).lower() or "--")
+                )
+            )
+            ret_name, ret_code = cls._resolve_utility_retailer_display(
+                r, by_uuid=ret_by_uuid, by_ref=ret_by_ref, company_name=comp_name
+            )
+            created_dt = r.created_at
+            if created_dt is not None:
+                dt_aware = created_dt if created_dt.tzinfo else created_dt.replace(tzinfo=timezone.utc)
+                dt_ist = dt_aware.astimezone(ist)
+                d_str = dt_ist.strftime("%d %b %Y")
+                t_str = dt_ist.strftime("%I:%M %p")
+            else:
+                d_str, t_str = "--", "--"
+
+            ser["s_no"] = offset + idx + 1
+            ser["company_name"] = comp_name
+            ser["company_code"] = cmeta.get("company_code") or ""
+            ser["domain_name"] = resolved_domain
+            ser["retailer_name"] = ret_name
+            ser["retailer_code"] = ret_code
             ser["category_code"] = cat_by_ref.get(r.category_ref_id, "UTILITY")
+            ser["date"] = d_str
+            ser["time"] = t_str
+            ser["date_time"] = f"{d_str} {t_str}" if d_str != "--" else "--"
             items.append(ser)
-            st = (r.bbps_status or "").upper()
-            if r.reversal_status == "REVERSED":
-                rev += 1
-            elif st == "SUCCESS":
-                succ += 1
-            elif st == "PENDING":
-                pend += 1
-            elif st in ("FAILED", "DEBIT_FAILED"):
-                fail += 1
-            if st in ("SUCCESS", "PENDING"):
-                tot_bill += _d2(r.bill_amount)
-                tot_chg += _d2(r.service_charge) + _d2(r.gst_amount)
-                tot_debit += _d2(r.total_debit)
+
+        # 3. Scoped filter options (Company -> Domain -> Retailer isolation)
+        filter_options: Dict[str, Any] = {}
+        if include_filter_options:
+            cat_opts = [
+                {
+                    "value": code,
+                    "label": meta["category_name"],
+                    "category_code": code,
+                    "category_name": meta["category_name"],
+                }
+                for code, meta in CATEGORY_METADATA.items()
+            ]
+            biller_stmt = select(
+                BbpsBillerMasterModel.biller_id,
+                BbpsBillerMasterModel.biller_name,
+                BbpsBillerMasterModel.category_ref_id,
+            ).where(BbpsBillerMasterModel.is_active == True)
+            biller_cmp_scope = target_cmp_ids[0] if (target_cmp_ids and len(target_cmp_ids) == 1 and target_cmp_ids[0] > 0) else (caller_cmp_ref_id or company_ref_id)
+            if biller_cmp_scope:
+                biller_stmt = biller_stmt.where(BbpsBillerMasterModel.company_ref_id == biller_cmp_scope)
+            if category_code and category_code.strip().upper() != "ALL":
+                matched_cat_ref = next((ref for ref, code in cat_by_ref.items() if code == category_code.strip().upper()), None)
+                if matched_cat_ref:
+                    biller_stmt = biller_stmt.where(BbpsBillerMasterModel.category_ref_id == matched_cat_ref)
+            biller_rows = (await db.execute(biller_stmt.order_by(BbpsBillerMasterModel.biller_name))).all()
+            seen_b: set[str] = set()
+            biller_opts: List[Dict[str, Any]] = []
+            for br in biller_rows:
+                if br.biller_id not in seen_b:
+                    seen_b.add(br.biller_id)
+                    biller_opts.append({
+                        "value": br.biller_id,
+                        "label": f"{br.biller_name} ({br.biller_id})",
+                        "biller_name": br.biller_name,
+                        "category_code": cat_by_ref.get(br.category_ref_id, "UTILITY"),
+                    })
+
+            filter_options = {
+                "categories": cat_opts,
+                "billers": biller_opts,
+                "statuses": [
+                    {"value": "SUCCESS", "label": "Success"},
+                    {"value": "PENDING", "label": "Pending"},
+                    {"value": "FAILED", "label": "Failed"},
+                    {"value": "REVERSED", "label": "Reversed"},
+                ],
+            }
+
+            if is_admin:
+                company_opts = [
+                    {
+                        "value": str(cid),
+                        "label": f"{meta['company_name']} ({meta['company_code']})" if meta.get("company_code") else meta["company_name"],
+                        "company_name": meta["company_name"],
+                        "company_code": meta.get("company_code") or "",
+                        "domains": all_domains_by_cmp.get(cid, []),
+                    }
+                    for cid, meta in sorted(all_comp_meta.items())
+                ]
+
+                dom_scope_cids = (
+                    [int(company_ref_id)]
+                    if company_ref_id is not None and int(company_ref_id) > 0
+                    else list(all_comp_meta.keys())
+                )
+                domain_opts: List[Dict[str, Any]] = []
+                seen_doms: set[str] = set()
+                for cid in dom_scope_cids:
+                    for dom in all_domains_by_cmp.get(cid, []):
+                        if dom not in seen_doms:
+                            seen_doms.add(dom)
+                            domain_opts.append({
+                                "value": dom,
+                                "label": dom,
+                                "company_ref_id": cid,
+                            })
+
+                # Strictly scope retailers dropdown to selected company_ref_id + domain_filter
+                ret_opt_stmt = select(RetailerModel).where(RetailerModel.is_deleted == False)
+                if target_cmp_ids is not None:
+                    if len(target_cmp_ids) == 1:
+                        ret_opt_stmt = ret_opt_stmt.where(RetailerModel.company_ref_id == target_cmp_ids[0])
+                    elif len(target_cmp_ids) > 1:
+                        ret_opt_stmt = ret_opt_stmt.where(RetailerModel.company_ref_id.in_(target_cmp_ids))
+                    else:
+                        ret_opt_stmt = ret_opt_stmt.where(RetailerModel.company_ref_id == -1)
+                ret_opt_rows = (await db.execute(ret_opt_stmt.order_by(RetailerModel.retailer_ref_id))).scalars().all()
+                ret_opts: List[Dict[str, Any]] = []
+                seen_ret_ids: set[int] = set()
+                for rr in ret_opt_rows:
+                    if rr.retailer_ref_id is None:
+                        continue
+                    rid = int(rr.retailer_ref_id)
+                    if rid in seen_ret_ids:
+                        continue
+                    seen_ret_ids.add(rid)
+                    rcid = int(rr.company_ref_id or 0)
+                    cname = all_comp_meta.get(rcid, {}).get("company_name", "")
+                    rname = _safe_str(getattr(rr, "store_name", None)) or _safe_str(getattr(rr, "owner_name", None)) or _safe_str(getattr(rr, "legal_name", None)) or f"Retailer #{rid}"
+                    if rname.upper() == cname.upper():
+                        rname = f"Retailer #{rid}"
+                    rcode = _safe_str(getattr(rr, "retailer_code", None)) or f"RET-{rid}"
+                    ret_opts.append({
+                        "value": str(rid),
+                        "label": f"{rname} ({rcode})",
+                        "retailer_name": rname,
+                        "retailer_code": rcode,
+                        "company_ref_id": rcid,
+                    })
+                ret_opts.sort(key=lambda x: str(x["retailer_name"]).lower())
+
+                filter_options["companies"] = company_opts
+                filter_options["domains"] = domain_opts
+                filter_options["retailers"] = ret_opts
+
+        total_pages = max(1, (total_records + safe_limit - 1) // safe_limit)
+        summary_data = {
+            "total_transactions": total_records,
+            "successful": succ,
+            "failed": fail,
+            "pending": pend,
+            "reversed": rev,
+            "total_bill_amount": float(tot_bill),
+            "total_convenience_fee": float(tot_fee),
+            "total_gst": float(tot_gst),
+            "total_charges": float(tot_chg),
+            "total_wallet_debit": float(tot_debit),
+        }
 
         return {
             "count": len(items),
-            "summary": {
-                "total_transactions": len(items),
-                "successful": succ,
-                "failed": fail,
-                "pending": pend,
-                "reversed": rev,
-                "total_bill_amount": float(tot_bill),
-                "total_charges": float(tot_chg),
-                "total_wallet_debit": float(tot_debit),
+            "summary": summary_data,
+            "footer_totals": summary_data,
+            "pagination": {
+                "page": safe_page,
+                "limit": safe_limit,
+                "total_records": total_records,
+                "total_pages": total_pages,
             },
+            "filter_options": filter_options,
             "items": items,
         }
 
@@ -1973,16 +2400,21 @@ class UtilityBbpsService:
         cls,
         db: AsyncSession,
         *,
-        company_ref_id: int,
+        company_ref_id: Optional[int],
         order_id: str,
         user_ref_id: Optional[int],
         user_type_ref_id: Optional[int],
         is_admin: bool,
+        is_super_admin: bool = False,
+        domain_scope: Optional[str] = None,
     ) -> Dict[str, Any]:
         stmt = select(BbpsTransactionModel).where(
-            BbpsTransactionModel.company_ref_id == company_ref_id,
             BbpsTransactionModel.order_id == order_id.strip(),
         )
+        if company_ref_id is not None:
+            stmt = stmt.where(BbpsTransactionModel.company_ref_id == company_ref_id)
+        elif not (is_admin and is_super_admin):
+            raise PermissionError("Company context is required.")
         if not is_admin:
             if user_ref_id is not None:
                 stmt = stmt.where(BbpsTransactionModel.user_ref_id == user_ref_id)
@@ -1993,9 +2425,23 @@ class UtilityBbpsService:
         if not txn:
             raise LookupError("Utility transaction not found.")
 
-        comp = (
-            await db.execute(select(CompanyModel).where(CompanyModel.company_ref_id == company_ref_id))
+        cid = int(txn.company_ref_id)
+        comp_meta, domains_by_cmp = await cls._load_company_domain_metadata(db, [cid])
+        cmeta = comp_meta.get(cid, {})
+        comp_name = cmeta.get("company_name") or f"Company #{cid}"
+        dom_list = domains_by_cmp.get(cid, [])
+        ret_by_uuid, ret_by_ref = await cls._build_utility_retailer_lookup(db, [txn], allowed_cmp_ids=[cid])
+        ret_name, ret_code = cls._resolve_utility_retailer_display(
+            txn, by_uuid=ret_by_uuid, by_ref=ret_by_ref, company_name=comp_name
+        )
+        cat_row = (
+            await db.execute(
+                select(BbpsCategoryModel).where(BbpsCategoryModel.category_ref_id == txn.category_ref_id)
+                if hasattr(BbpsCategoryModel, "category_ref_id")
+                else select(BbpsCategoryModel).where(BbpsCategoryModel.bbps_categories_ref_id == txn.category_ref_id)
+            )
         ).scalars().first()
+
         fetches = (
             await db.execute(
                 select(BbpsBillFetchHistoryModel).where(
@@ -2019,7 +2465,12 @@ class UtilityBbpsService:
         ).scalars().all()
 
         out = cls.serialize_transaction(txn)
-        out["company_name"] = (comp.display_name or comp.company_name) if comp else f"Company #{company_ref_id}"
+        out["company_name"] = comp_name
+        out["company_code"] = cmeta.get("company_code") or ""
+        out["domain_name"] = dom_list[0] if dom_list else (_safe_str(domain_scope).lower() or "--")
+        out["retailer_name"] = ret_name
+        out["retailer_code"] = ret_code
+        out["category_code"] = cat_row.category_code if cat_row else "UTILITY"
         out["fetch_history"] = [
             {"fetch_ref_id": f.fetch_ref_id, "request": f.request_payload, "response": f.response_payload, "created_at": f.created_at.isoformat() if f.created_at else None}
             for f in fetches
@@ -2053,47 +2504,58 @@ class UtilityBbpsService:
 
     @classmethod
     def export_report_bytes(
-        cls, *, rows: List[Dict[str, Any]], fmt: str = "csv"
+        cls, *, rows: List[Dict[str, Any]], fmt: str = "csv", is_admin: bool = True
     ) -> Tuple[bytes, str, str]:
-        headers = [
-            "Transaction Date",
-            "Transaction ID",
-            "Company",
-            "Retailer",
-            "Service Category",
-            "Biller Name",
-            "Customer Reference",
-            "Bill Number",
-            "Bill Amount",
-            "Convenience Charges",
-            "Tax (GST)",
-            "Total Amount",
-            "Commission",
-            "Retailer Debit",
-            "Provider Reference",
-            "Transaction Status",
-            "Payment Status",
-        ]
-        matrix = [
-            [
-                r.get("created_at") or "",
-                r.get("order_id") or "",
-                r.get("company_name") or f"Company #{r.get('company_ref_id')}",
-                r.get("retailer_name") or r.get("retailer_code") or f"User #{r.get('user_ref_id')}",
-                r.get("category_name") or "",
-                r.get("biller_name") or "",
-                r.get("masked_identifier") or "",
-                r.get("bill_number") or "",
-                r.get("bill_amount") or 0,
-                r.get("service_charge") or 0,
-                r.get("gst_amount") or 0,
-                r.get("total_debit") or 0,
-                r.get("commission_amount") or 0,
-                r.get("total_debit") if r.get("wallet_debit_status") == "SUCCESS" else 0,
-                r.get("bbps_operator_id") or r.get("bbps_txn_id") or "",
-                "REVERSED" if r.get("reversal_status") == "REVERSED" else (r.get("bbps_status") or ""),
-                r.get("wallet_debit_status") or "",
+        headers = (
+            ["Transaction Date", "Transaction ID"]
+            + (["Company", "Domain", "Retailer Name", "Retailer Reference"] if is_admin else [])
+            + [
+                "Service Category",
+                "Biller Name",
+                "Customer Reference",
+                "Bill Reference",
+                "Bill Date",
+                "Due Date",
+                "Bill Amount",
+                "Convenience Fee",
+                "GST",
+                "Total Wallet Debit",
+                "Commission",
+                "Provider Reference",
+                "Transaction Status",
+                "Wallet Debit Status",
             ]
+        )
+        matrix = [
+            (
+                [r.get("date_time") or r.get("created_at") or "", r.get("order_id") or ""]
+                + (
+                    [
+                        r.get("company_name") or f"Company #{r.get('company_ref_id')}",
+                        r.get("domain_name") or "--",
+                        r.get("retailer_name") or f"Retailer #{r.get('user_ref_id')}",
+                        r.get("retailer_code") or f"RET-{r.get('user_ref_id')}",
+                    ]
+                    if is_admin
+                    else []
+                )
+                + [
+                    r.get("category_name") or "",
+                    r.get("biller_name") or "",
+                    r.get("masked_identifier") or "",
+                    r.get("bill_number") or "",
+                    r.get("bill_date") or "",
+                    r.get("due_date") or "",
+                    r.get("bill_amount") or 0,
+                    r.get("service_charge") or 0,
+                    r.get("gst_amount") or 0,
+                    r.get("total_debit") if r.get("wallet_debit_status") == "SUCCESS" else (r.get("total_debit") or 0),
+                    r.get("commission_amount") or 0,
+                    r.get("bbps_operator_id") or r.get("bbps_txn_id") or "",
+                    "REVERSED" if r.get("reversal_status") == "REVERSED" else (r.get("bbps_status") or ""),
+                    r.get("wallet_debit_status") or "",
+                ]
+            )
             for r in rows
         ]
 

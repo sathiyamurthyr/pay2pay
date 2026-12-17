@@ -51,6 +51,15 @@ async def resolve_utility_identity(
     sub_uuid = uuid.UUID(str(payload.get("sub") or identity.user_public_id))
     user_ref_id = int(identity.retailer_ref_id or identity.user_ref_id or 0)
     user_type_ref_id = int(identity.user_type_ref_id or (1 if identity.is_admin else 2))
+    role_upper = str(payload.get("role") or payload.get("user_type") or "").upper()
+    roles_upper = [str(r).upper() for r in (payload.get("roles") or [])]
+    is_super_admin = bool(identity.is_super_admin) or (
+        bool(identity.is_admin)
+        and (
+            role_upper in ("SUPER_ADMIN", "SUPERADMIN", "PLATFORM_ADMIN", "ROOT_ADMIN")
+            or any(r in ("SUPER_ADMIN", "SUPERADMIN", "PLATFORM_ADMIN", "ROOT_ADMIN") for r in roles_upper)
+        )
+    )
 
     return {
         "company_ref_id": cmp_ref_id,
@@ -61,7 +70,42 @@ async def resolve_utility_identity(
         "retailer_name": getattr(identity, "retailer_name", None) or identity.actor_email or identity.retailer_code,
         "actor_email": identity.actor_email or identity.retailer_code or "retailer",
         "is_admin": bool(identity.is_admin),
+        "is_super_admin": is_super_admin,
+        "domain_host": extract_host(request) or "default",
     }
+
+
+def _resolve_utility_report_scope(
+    caller: Dict[str, Any],
+    *,
+    portal: Optional[str],
+    cmp_ref_id: Optional[int],
+    company_ref_id: Optional[int],
+    retailer_ref_id: Optional[int],
+    all_companies: bool,
+) -> tuple[bool, Optional[int], Optional[int]]:
+    is_admin_portal = (portal or "").strip().lower() == "admin" and bool(caller.get("is_admin"))
+    # Backwards-compat: if admin caller accesses /transactions directly without portal param, treat as admin
+    if portal is None and bool(caller.get("is_admin")):
+        is_admin_portal = True
+    if not is_admin_portal:
+        return False, int(caller["company_ref_id"]), int(caller["user_ref_id"])
+    requested_cmp = cmp_ref_id if cmp_ref_id is not None else company_ref_id
+    if all_companies:
+        if not caller.get("is_super_admin"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Cross-company utility report access denied.",
+            )
+        return True, None, retailer_ref_id
+    caller_cmp = int(caller["company_ref_id"])
+    if requested_cmp is not None and int(requested_cmp) != caller_cmp and not caller.get("is_super_admin"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cross-company utility report access denied.",
+        )
+    target_cmp = int(requested_cmp) if requested_cmp is not None else caller_cmp
+    return True, target_cmp, retailer_ref_id
 
 
 def _map_err(exc: Exception) -> HTTPException:
@@ -454,46 +498,87 @@ async def list_utility_transactions(
     category_code: Optional[str] = Query(None),
     biller_id: Optional[str] = Query(None),
     status_filter: Optional[str] = Query(None, alias="status"),
+    order_id: Optional[str] = Query(None),
+    customer_ref: Optional[str] = Query(None),
+    bill_number: Optional[str] = Query(None),
+    provider_ref: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
     date_from: Optional[str] = Query(None),
     date_to: Optional[str] = Query(None),
+    from_date: Optional[str] = Query(None),
+    to_date: Optional[str] = Query(None),
+    portal: Optional[str] = Query(None),
+    cmp_ref_id: Optional[int] = Query(None, ge=1),
+    company_ref_id: Optional[int] = Query(None, ge=1),
+    domain: Optional[str] = Query(None),
     retailer_ref_id: Optional[int] = Query(None, ge=1),
+    all_companies: bool = Query(False),
+    sort_by: str = Query("created_at"),
+    sort_dir: str = Query("desc"),
+    page: int = Query(1, ge=1),
     limit: int = Query(100, ge=1, le=500),
     caller: Dict[str, Any] = Depends(resolve_utility_identity),
     db: AsyncSession = Depends(get_db),
 ):
-    effective_user_ref = retailer_ref_id if caller["is_admin"] else caller["user_ref_id"]
-    data = await UtilityBbpsService.list_transactions(
-        db,
-        company_ref_id=caller["company_ref_id"],
-        user_ref_id=effective_user_ref,
-        user_type_ref_id=None if caller["is_admin"] else caller["user_type_ref_id"],
-        is_admin=caller["is_admin"],
-        category_code=category_code,
-        biller_id=biller_id,
-        status_filter=status_filter,
-        search=search,
-        date_from=date_from,
-        date_to=date_to,
-        limit=limit,
+    is_admin_portal, target_cmp, target_user_ref = _resolve_utility_report_scope(
+        caller,
+        portal=portal,
+        cmp_ref_id=cmp_ref_id,
+        company_ref_id=company_ref_id,
+        retailer_ref_id=retailer_ref_id,
+        all_companies=all_companies,
     )
-    return {"code": 200, "success": True, **data}
+    eff_from = date_from or from_date
+    eff_to = date_to or to_date
+    try:
+        data = await UtilityBbpsService.list_transactions(
+            db,
+            company_ref_id=target_cmp,
+            user_ref_id=target_user_ref,
+            user_type_ref_id=None if is_admin_portal else caller["user_type_ref_id"],
+            is_admin=is_admin_portal,
+            is_super_admin=bool(caller.get("is_super_admin")),
+            caller_cmp_ref_id=int(caller["company_ref_id"]),
+            domain_filter=domain if is_admin_portal else None,
+            domain_scope=caller.get("domain_host"),
+            category_code=category_code,
+            biller_id=biller_id,
+            status_filter=status_filter,
+            order_id=order_id,
+            customer_ref=customer_ref,
+            bill_number=bill_number,
+            provider_ref=provider_ref,
+            search=search,
+            date_from=eff_from,
+            date_to=eff_to,
+            sort_by=sort_by,
+            sort_dir=sort_dir,
+            page=page,
+            limit=limit,
+        )
+        return {"code": 200, "success": True, **data}
+    except Exception as exc:
+        raise _map_err(exc)
 
 
 @router.get("/transactions/{order_id}")
 async def get_utility_transaction_detail(
     order_id: str,
+    portal: Optional[str] = Query(None),
     caller: Dict[str, Any] = Depends(resolve_utility_identity),
     db: AsyncSession = Depends(get_db),
 ):
+    is_admin_portal = bool(caller.get("is_admin")) and (portal is None or portal.strip().lower() == "admin")
     try:
         txn = await UtilityBbpsService.get_transaction_detail(
             db,
-            company_ref_id=caller["company_ref_id"],
+            company_ref_id=None if (is_admin_portal and caller.get("is_super_admin")) else caller["company_ref_id"],
             order_id=order_id,
-            user_ref_id=None if caller["is_admin"] else caller["user_ref_id"],
-            user_type_ref_id=None if caller["is_admin"] else caller["user_type_ref_id"],
-            is_admin=caller["is_admin"],
+            user_ref_id=None if is_admin_portal else caller["user_ref_id"],
+            user_type_ref_id=None if is_admin_portal else caller["user_type_ref_id"],
+            is_admin=is_admin_portal,
+            is_super_admin=bool(caller.get("is_super_admin")),
+            domain_scope=caller.get("domain_host"),
         )
         return {"code": 200, "success": True, "transaction": txn}
     except Exception as exc:
@@ -506,30 +591,59 @@ async def export_utility_report(
     category_code: Optional[str] = Query(None),
     biller_id: Optional[str] = Query(None),
     status_filter: Optional[str] = Query(None, alias="status"),
+    order_id: Optional[str] = Query(None),
+    customer_ref: Optional[str] = Query(None),
+    bill_number: Optional[str] = Query(None),
+    provider_ref: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
     date_from: Optional[str] = Query(None),
     date_to: Optional[str] = Query(None),
+    from_date: Optional[str] = Query(None),
+    to_date: Optional[str] = Query(None),
+    portal: Optional[str] = Query(None),
+    cmp_ref_id: Optional[int] = Query(None, ge=1),
+    company_ref_id: Optional[int] = Query(None, ge=1),
+    domain: Optional[str] = Query(None),
     retailer_ref_id: Optional[int] = Query(None, ge=1),
+    all_companies: bool = Query(False),
     caller: Dict[str, Any] = Depends(resolve_utility_identity),
     db: AsyncSession = Depends(get_db),
 ):
-    effective_user_ref = retailer_ref_id if caller["is_admin"] else caller["user_ref_id"]
+    is_admin_portal, target_cmp, target_user_ref = _resolve_utility_report_scope(
+        caller,
+        portal=portal,
+        cmp_ref_id=cmp_ref_id,
+        company_ref_id=company_ref_id,
+        retailer_ref_id=retailer_ref_id,
+        all_companies=all_companies,
+    )
+    eff_from = date_from or from_date
+    eff_to = date_to or to_date
     data = await UtilityBbpsService.list_transactions(
         db,
-        company_ref_id=caller["company_ref_id"],
-        user_ref_id=effective_user_ref,
-        user_type_ref_id=None if caller["is_admin"] else caller["user_type_ref_id"],
-        is_admin=caller["is_admin"],
+        company_ref_id=target_cmp,
+        user_ref_id=target_user_ref,
+        user_type_ref_id=None if is_admin_portal else caller["user_type_ref_id"],
+        is_admin=is_admin_portal,
+        is_super_admin=bool(caller.get("is_super_admin")),
+        caller_cmp_ref_id=int(caller["company_ref_id"]),
+        domain_filter=domain if is_admin_portal else None,
+        domain_scope=caller.get("domain_host"),
         category_code=category_code,
         biller_id=biller_id,
         status_filter=status_filter,
+        order_id=order_id,
+        customer_ref=customer_ref,
+        bill_number=bill_number,
+        provider_ref=provider_ref,
         search=search,
-        date_from=date_from,
-        date_to=date_to,
-        limit=1000,
+        date_from=eff_from,
+        date_to=eff_to,
+        limit=5000,
+        include_filter_options=False,
     )
     content, media_type, fname = UtilityBbpsService.export_report_bytes(
-        rows=data["items"], fmt=fmt
+        rows=data["items"], fmt=fmt, is_admin=is_admin_portal
     )
     return Response(
         content=content,
