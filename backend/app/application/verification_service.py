@@ -1,3 +1,4 @@
+import re
 import uuid
 from datetime import datetime, timezone, timedelta
 from typing import Optional, Dict, Any, List
@@ -45,11 +46,14 @@ class VerificationService:
         pan_number: Optional[str] = None,
         gst_number: Optional[str] = None,
         state: Optional[str] = "Tamil Nadu",
-        district: Optional[str] = "Chennai"
+        district: Optional[str] = "Chennai",
+        tenant_id: Optional[uuid.UUID] = None,
+        company_id: Optional[uuid.UUID] = None,
+        company_code: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Creates a new verification request upon Step 12 submission."""
-        
-        # Check if already exists
+        """Creates or updates verification request upon final submission with strict company isolation."""
+        eff_tid = tenant_id or DEFAULT_TENANT_ID
+
         q = await db.execute(
             select(RetailerVerificationModel).where(
                 RetailerVerificationModel.registration_id == registration_id
@@ -57,20 +61,27 @@ class VerificationService:
         )
         existing = q.scalar_one_or_none()
         if existing:
+            if company_id and not existing.company_id:
+                existing.company_id = company_id
+            if tenant_id and (not existing.tenant_id or existing.tenant_id == DEFAULT_TENANT_ID):
+                existing.tenant_id = tenant_id
             return {
                 "status": "EXISTS",
                 "verification_id": str(existing.id),
                 "verification_status": existing.verification_status
             }
 
-        # Calculate initial risk category
         risk_score = 15 if not is_business else 25
         risk_category = "LOW" if risk_score < 30 else "MEDIUM"
+        cc = (company_code or "").upper()
+        prefix = "N4U-R" if cc == "NEAR4YOU" else ("SMSP-R" if cc == "SMSPAY" else "RET-")
+        clean_suffix = re.sub(r"\D", "", str(mobile_number or ""))[-6:] or registration_id[-6:]
 
         verif = RetailerVerificationModel(
-            tenant_id=DEFAULT_TENANT_ID,
+            tenant_id=eff_tid,
+            company_id=company_id,
             registration_id=registration_id,
-            retailer_id=f"RET-{registration_id[-6:]}",
+            retailer_id=f"{prefix}{clean_suffix}",
             mobile_number=mobile_number,
             email=email,
             retailer_name=retailer_name,
@@ -94,7 +105,8 @@ class VerificationService:
 
         # Add Workflow SLA
         wf = VerificationWorkflowModel(
-            tenant_id=DEFAULT_TENANT_ID,
+            tenant_id=eff_tid,
+            company_id=company_id,
             verification_id=str(verif.id),
             registration_id=registration_id,
             current_step="ADMIN_REVIEW",
@@ -106,7 +118,8 @@ class VerificationService:
 
         # Default Review Scores
         rev = VerificationReviewModel(
-            tenant_id=DEFAULT_TENANT_ID,
+            tenant_id=eff_tid,
+            company_id=company_id,
             verification_id=str(verif.id),
             pan_verified=True,
             gst_verified=is_business,
@@ -120,7 +133,8 @@ class VerificationService:
 
         # System Notification for Admin
         notif = VerificationNotificationModel(
-            tenant_id=DEFAULT_TENANT_ID,
+            tenant_id=eff_tid,
+            company_id=company_id,
             verification_id=str(verif.id),
             recipient_type="ADMIN",
             channel="IN_APP",
@@ -446,9 +460,14 @@ class VerificationService:
             )
             draft_rec = r_draft_q.scalars().first()
             if draft_rec:
+                if company_ref_id is not None and draft_rec.company_id:
+                    c_row = (await db.execute(select(CompanyModel.public_id).where(CompanyModel.company_ref_id == company_ref_id))).first()
+                    if c_row and draft_rec.company_id != c_row[0]:
+                        return {"status": "ERROR", "message": "Forbidden: Verification record belongs to another company."}
                 draft_data = draft_rec.draft_data or {}
                 verif = RetailerVerificationModel(
-                    tenant_id=DEFAULT_TENANT_ID,
+                    tenant_id=draft_rec.tenant_id or DEFAULT_TENANT_ID,
+                    company_id=draft_rec.company_id,
                     public_id=draft_rec.public_id if hasattr(draft_rec, "public_id") and draft_rec.public_id else uuid.uuid4(),
                     registration_id=draft_rec.registration_id,
                     retailer_id=f"RET-{draft_rec.registration_id[-6:]}" if draft_rec.registration_id else f"RET-{draft_rec.mobile_number[-6:]}",
@@ -1060,9 +1079,14 @@ class VerificationService:
             draft_rec = r_draft_q.scalars().first()
 
             if draft_rec:
+                if company_ref_id is not None and draft_rec.company_id:
+                    c_row = (await db.execute(select(CompanyModel.public_id).where(CompanyModel.company_ref_id == company_ref_id))).first()
+                    if c_row and draft_rec.company_id != c_row[0]:
+                        return {"status": "ERROR", "message": "Forbidden: Verification record belongs to another company."}
                 draft_data = draft_rec.draft_data or {}
                 verif = RetailerVerificationModel(
-                    tenant_id=DEFAULT_TENANT_ID,
+                    tenant_id=draft_rec.tenant_id or DEFAULT_TENANT_ID,
+                    company_id=draft_rec.company_id,
                     public_id=draft_rec.public_id if hasattr(draft_rec, "public_id") and draft_rec.public_id else uuid.uuid4(),
                     registration_id=draft_rec.registration_id,
                     retailer_id=f"RET-{draft_rec.registration_id[-6:]}" if draft_rec.registration_id else f"RET-{draft_rec.mobile_number[-6:]}",
@@ -1215,8 +1239,13 @@ class VerificationService:
 
             return {"status": "ERROR", "message": f"Verification request for identifier '{verification_id}' not found."}
 
-        prev_v_status = verif.verification_status
-        prev_a_status = verif.account_status
+        prev_v_status = (verif.verification_status or "").upper()
+        prev_a_status = (verif.account_status or "").upper()
+
+        if action_clean in ("APPROVE", "APPROVED") and prev_v_status == "APPROVED":
+            return {"status": "ERROR", "message": "This retailer application has already been approved."}
+        if action_clean in ("REJECT", "REJECTED") and prev_v_status == "REJECTED":
+            return {"status": "ERROR", "message": "This retailer application has already been rejected."}
 
         if action_clean in ("APPROVE", "APPROVED"):
             verif.verification_status = "APPROVED"
@@ -1294,8 +1323,14 @@ class VerificationService:
                             await HierarchyMappingService.apply_default_retailer_hierarchy(
                                 db=db,
                                 retailer=r_model,
-                                actor_email=admin_id or "admin@pay2pay.in",
+                                actor_email=admin_id or "admin@sathus.in",
                                 force_if_unmapped=True
+                            )
+                            from app.infrastructure.db.models import RetailerApprovalModel
+                            await db.execute(
+                                update(RetailerApprovalModel)
+                                .where(RetailerApprovalModel.retailer_id == r_model.public_id)
+                                .values(status="APPROVED", approved_by_email=admin_id or "admin@sathus.in")
                             )
                         except Exception as map_err:
                             logger.warning(f"Error ensuring retailer hierarchy mapping on approval: {map_err}")
@@ -1345,7 +1380,7 @@ class VerificationService:
             except Exception:
                 pass
             try:
-                from app.infrastructure.db.models import RetailerModel
+                from app.infrastructure.db.models import RetailerModel, RetailerApprovalModel
                 await db.execute(
                     update(RetailerModel)
                     .where(
@@ -1357,6 +1392,17 @@ class VerificationService:
                     )
                     .values(status="REJECTED", is_active=False)
                 )
+            except Exception:
+                pass
+            try:
+                from app.infrastructure.db.auth_models import AuthUserModel
+                clean_m_rej = re.sub(r"\D", "", str(verif.mobile_number or ""))[-10:]
+                if clean_m_rej:
+                    await db.execute(
+                        update(AuthUserModel)
+                        .where(AuthUserModel.mobile_number.in_([clean_m_rej, f"91{clean_m_rej}", f"+91{clean_m_rej}"]))
+                        .values(account_status="REJECTED", is_active=False)
+                    )
             except Exception:
                 pass
         elif action_clean in ("ON_HOLD", "HOLD"):
@@ -1390,9 +1436,13 @@ class VerificationService:
         verif.assigned_admin_id = admin_id
         verif.last_reviewed_at = datetime.now(timezone.utc)
 
+        eff_tid = verif.tenant_id or DEFAULT_TENANT_ID
+        eff_cid = verif.company_id
+
         # Log Status History
         hist = VerificationStatusHistoryModel(
-            tenant_id=DEFAULT_TENANT_ID,
+            tenant_id=eff_tid,
+            company_id=eff_cid,
             verification_id=str(verif.id),
             previous_status=prev_v_status,
             new_status=verif.verification_status,
@@ -1403,7 +1453,8 @@ class VerificationService:
 
         # Log Immutable Security Audit Record
         audit = VerificationAuditModel(
-            tenant_id=DEFAULT_TENANT_ID,
+            tenant_id=eff_tid,
+            company_id=eff_cid,
             verification_id=str(verif.id),
             action=action_clean,
             admin_id=admin_id,
@@ -1416,9 +1467,10 @@ class VerificationService:
 
         # Retailer Notification
         notif_title = f"Retailer Application {verif.verification_status}"
-        notif_msg = f"Your Pay2Pay Retailer verification status is now {verif.verification_status}. Admin Remarks: {remarks.strip()}"
+        notif_msg = f"Your retailer verification status is now {verif.verification_status}. Admin Remarks: {remarks.strip()}"
         notif = VerificationNotificationModel(
-            tenant_id=DEFAULT_TENANT_ID,
+            tenant_id=eff_tid,
+            company_id=eff_cid,
             verification_id=str(verif.id),
             recipient_type="RETAILER",
             channel="IN_APP",

@@ -8,8 +8,8 @@ import { useCompanyBranding } from "@/hooks/useCompanyBranding";
 
 function RegistrationLayoutContent({ children }: { children: React.ReactNode }) {
   const branding = useCompanyBranding();
-  const brandPrimary = branding.primary_colour || "#2563EB";
-  const brandSecondary = branding.secondary_colour || "#1E40AF";
+  const brandPrimary = branding.primary_colour || "#A20A3A";
+  const brandSecondary = branding.secondary_colour || "#FF9933";
   const {
     currentStep,
     completedSteps,

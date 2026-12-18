@@ -22,7 +22,7 @@ from app.infrastructure.adapters.cashfree_aadhaar_adapter import cashfree_aadhaa
 from app.infrastructure.adapters.whatsapp_service import whatsapp_service
 from app.infrastructure.adapters.email_service import email_service
 from app.application.storage_service import BackblazeStorageService
-from app.infrastructure.db.models import RetailerModel, RetailerContactModel, SuperDistributorModel, DistributorModel
+from app.infrastructure.db.models import CompanyModel, RetailerModel, RetailerContactModel, SuperDistributorModel, DistributorModel
 from app.infrastructure.db.verification_models import RetailerVerificationModel
 from app.infrastructure.db.auth_models import AuthUserModel
 from app.infrastructure.db.registration_models import (
@@ -145,18 +145,353 @@ STEP_NAMES_MAP = {
 class ProgressiveOnboardingService:
 
     @staticmethod
+    def normalize_indian_mobile(mobile_number: str) -> Optional[str]:
+        """Normalizes and validates a 10-digit Indian mobile number (starts with 6-9)."""
+        digits = re.sub(r"\D", "", str(mobile_number or ""))
+        if len(digits) == 12 and digits.startswith("91"):
+            digits = digits[2:]
+        elif len(digits) == 11 and digits.startswith("0"):
+            digits = digits[1:]
+        if len(digits) != 10 or not re.match(r"^[6-9]\d{9}$", digits):
+            return None
+        return digits
+
+    @staticmethod
+    async def resolve_company_identity(
+        db: AsyncSession,
+        company_ref_id: Optional[int] = None,
+        explicit_company_id: Optional[str] = None,
+        explicit_tenant_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Resolves authoritative CompanyModel metadata (company_id, company_ref_id,
+        tenant_id, tenant_ref_id, company_code, display_name) from the DB.
+        Prefers server-resolved company_ref_id from request host over client payloads.
+        """
+        comp_row: Optional[CompanyModel] = None
+        try:
+            async with db.begin_nested():
+                if company_ref_id is not None:
+                    comp_row = (
+                        await db.execute(
+                            select(CompanyModel).where(
+                                CompanyModel.company_ref_id == int(company_ref_id),
+                                CompanyModel.is_deleted == False,
+                            ).limit(1)
+                        )
+                    ).scalars().first()
+
+                if comp_row is None and explicit_company_id:
+                    try:
+                        cid_uuid = uuid.UUID(str(explicit_company_id))
+                        comp_row = (
+                            await db.execute(
+                                select(CompanyModel).where(
+                                    CompanyModel.public_id == cid_uuid,
+                                    CompanyModel.is_deleted == False,
+                                ).limit(1)
+                            )
+                        ).scalars().first()
+                    except Exception:
+                        comp_row = (
+                            await db.execute(
+                                select(CompanyModel).where(
+                                    func.upper(CompanyModel.company_code) == str(explicit_company_id).strip().upper(),
+                                    CompanyModel.is_deleted == False,
+                                ).limit(1)
+                            )
+                        ).scalars().first()
+
+                if comp_row is None and explicit_tenant_id:
+                    try:
+                        tid_uuid = uuid.UUID(str(explicit_tenant_id))
+                        if tid_uuid != DEFAULT_TENANT_ID:
+                            comp_row = (
+                                await db.execute(
+                                    select(CompanyModel).where(
+                                        CompanyModel.tenant_id == tid_uuid,
+                                        CompanyModel.is_deleted == False,
+                                    ).limit(1)
+                                )
+                            ).scalars().first()
+                    except Exception:
+                        pass
+        except Exception as exc:
+            logger.warning(f"[resolve_company_identity] Company lookup fallback: {exc}")
+
+        if comp_row is not None:
+            return {
+                "company_ref_id": comp_row.company_ref_id,
+                "company_id": comp_row.public_id,
+                "tenant_id": comp_row.tenant_id or DEFAULT_TENANT_ID,
+                "tenant_ref_id": comp_row.tenant_ref_id,
+                "company_code": comp_row.company_code,
+                "display_name": comp_row.display_name or comp_row.company_name or comp_row.company_code,
+                "company_name": comp_row.company_name or comp_row.display_name or "Platform",
+            }
+
+        fallback_tid = DEFAULT_TENANT_ID
+        if explicit_tenant_id:
+            try:
+                fallback_tid = uuid.UUID(str(explicit_tenant_id))
+            except Exception:
+                fallback_tid = DEFAULT_TENANT_ID
+
+        return {
+            "company_ref_id": company_ref_id,
+            "company_id": None,
+            "tenant_id": fallback_tid,
+            "tenant_ref_id": None,
+            "company_code": None,
+            "display_name": "Retailer Portal",
+            "company_name": "Retailer Portal",
+        }
+
+    @staticmethod
+    async def check_entity_uniqueness_safe(
+        db: AsyncSession,
+        mobile: Optional[str] = None,
+        email: Optional[str] = None,
+        target_user_type_ref_id: int = 2,
+    ) -> Dict[str, Any]:
+        """
+        Savepoint-protected cross-entity uniqueness check across Super Distributor (4),
+        Distributor (3), and Retailer (2). Never aborts the outer AsyncSession transaction
+        even when optional PostgreSQL stored procedures are unavailable.
+        """
+        clean_m = ProgressiveOnboardingService.normalize_indian_mobile(mobile) if mobile else None
+        if not clean_m and mobile:
+            raw_d = re.sub(r"\D", "", str(mobile))
+            clean_m = raw_d[-10:] if len(raw_d) >= 10 else raw_d or None
+        clean_e = str(email or "").strip().lower() or None
+        target_ref = int(target_user_type_ref_id or 2)
+
+        # 1. Try stored procedure inside a savepoint
+        try:
+            async with db.begin_nested():
+                sp_chk = await db.execute(
+                    text(
+                        "SELECT row_to_json(public.sp_check_entity_uniqueness("
+                        "CAST(:mobile AS VARCHAR), CAST(:email AS VARCHAR), CAST(:target_type AS INTEGER)))"
+                    ),
+                    {"mobile": clean_m or "", "email": clean_e, "target_type": target_ref},
+                )
+                sp_res = sp_chk.scalar()
+                if isinstance(sp_res, dict):
+                    return sp_res
+        except Exception as sp_err:
+            logger.debug(f"[SP UNIQUENESS FALLBACK] Savepoint rolled back cleanly: {sp_err}")
+
+        # 2. Authoritative ORM/SQL fallback inside its own savepoint
+        mobile_variants = [clean_m, f"91{clean_m}", f"+91{clean_m}", f"+91 {clean_m}"] if clean_m else []
+        matched_rec: Optional[Dict[str, Any]] = None
+        email_rec: Optional[Dict[str, Any]] = None
+
+        try:
+            async with db.begin_nested():
+                # Super Distributor (4)
+                if mobile_variants:
+                    sd_m = (
+                        await db.execute(
+                            select(SuperDistributorModel).where(
+                                SuperDistributorModel.mobile.in_(mobile_variants),
+                                SuperDistributorModel.is_deleted == False,
+                            ).limit(1)
+                        )
+                    ).scalars().first()
+                    if sd_m:
+                        matched_rec = {
+                            "user_type_ref_id": 4,
+                            "user_type_name": "Super Distributor",
+                            "status": (sd_m.status or "ACTIVE").upper(),
+                            "owner_name": sd_m.owner_name,
+                            "business_name": sd_m.business_name or "Super Distributor",
+                        }
+                if clean_e:
+                    sd_e = (
+                        await db.execute(
+                            select(SuperDistributorModel).where(
+                                func.lower(func.trim(SuperDistributorModel.email)) == clean_e,
+                                SuperDistributorModel.is_deleted == False,
+                            ).limit(1)
+                        )
+                    ).scalars().first()
+                    if sd_e:
+                        email_rec = {
+                            "user_type_ref_id": 4,
+                            "user_type_name": "Super Distributor",
+                            "status": (sd_e.status or "ACTIVE").upper(),
+                            "owner_name": sd_e.owner_name,
+                            "business_name": sd_e.business_name or "Super Distributor",
+                        }
+
+                # Distributor (3)
+                if not matched_rec and mobile_variants:
+                    d_m = (
+                        await db.execute(
+                            select(DistributorModel).where(
+                                DistributorModel.mobile.in_(mobile_variants),
+                                DistributorModel.is_deleted == False,
+                            ).limit(1)
+                        )
+                    ).scalars().first()
+                    if d_m:
+                        matched_rec = {
+                            "user_type_ref_id": 3,
+                            "user_type_name": "Distributor",
+                            "status": (d_m.status or "ACTIVE").upper(),
+                            "owner_name": d_m.owner_name,
+                            "business_name": d_m.business_name or "Distributor",
+                        }
+                if not email_rec and clean_e:
+                    d_e = (
+                        await db.execute(
+                            select(DistributorModel).where(
+                                func.lower(func.trim(DistributorModel.email)) == clean_e,
+                                DistributorModel.is_deleted == False,
+                            ).limit(1)
+                        )
+                    ).scalars().first()
+                    if d_e:
+                        email_rec = {
+                            "user_type_ref_id": 3,
+                            "user_type_name": "Distributor",
+                            "status": (d_e.status or "ACTIVE").upper(),
+                            "owner_name": d_e.owner_name,
+                            "business_name": d_e.business_name or "Distributor",
+                        }
+
+                # Retailer (2)
+                if not matched_rec and mobile_variants:
+                    r_m = (
+                        await db.execute(
+                            select(RetailerContactModel, RetailerModel)
+                            .join(RetailerModel, RetailerContactModel.retailer_id == RetailerModel.public_id)
+                            .where(
+                                RetailerContactModel.mobile.in_(mobile_variants),
+                                RetailerModel.is_deleted == False,
+                            ).limit(1)
+                        )
+                    ).first()
+                    if r_m:
+                        rc_obj, rm_obj = r_m
+                        matched_rec = {
+                            "user_type_ref_id": 2,
+                            "user_type_name": "Retailer",
+                            "status": (rm_obj.status or "PENDING_APPROVAL").upper(),
+                            "owner_name": rm_obj.owner_name or rc_obj.primary_contact,
+                            "business_name": rm_obj.store_name or rm_obj.legal_name or "Retailer",
+                        }
+                if not email_rec and clean_e:
+                    r_e = (
+                        await db.execute(
+                            select(RetailerContactModel, RetailerModel)
+                            .join(RetailerModel, RetailerContactModel.retailer_id == RetailerModel.public_id)
+                            .where(
+                                func.lower(func.trim(RetailerContactModel.email)) == clean_e,
+                                RetailerModel.is_deleted == False,
+                            ).limit(1)
+                        )
+                    ).first()
+                    if r_e:
+                        rc_e, rm_e = r_e
+                        email_rec = {
+                            "user_type_ref_id": 2,
+                            "user_type_name": "Retailer",
+                            "status": (rm_e.status or "PENDING_APPROVAL").upper(),
+                            "owner_name": rm_e.owner_name or rc_e.primary_contact,
+                            "business_name": rm_e.store_name or rm_e.legal_name or "Retailer",
+                        }
+        except Exception as fb_err:
+            logger.warning(f"[ENTITY UNIQUENESS FALLBACK ERROR] {fb_err}")
+
+        if matched_rec and matched_rec["user_type_ref_id"] != target_ref:
+            return {
+                "is_valid": False,
+                "status": "CONFLICT",
+                "mobile_exists": True,
+                "mobile_conflict": True,
+                "existing_entity_type": matched_rec["user_type_name"],
+                "existing_user_type_ref_id": matched_rec["user_type_ref_id"],
+                "existing_status": matched_rec["status"],
+                "existing_name": matched_rec["owner_name"],
+                "email_exists": email_rec is not None,
+                "email_conflict": email_rec is not None,
+                "message": (
+                    f"Mobile number {clean_m} is already registered as a {matched_rec['user_type_name']} "
+                    f"({matched_rec['business_name']}). The same mobile number cannot be registered across multiple entity types."
+                ),
+            }
+
+        if matched_rec and matched_rec["user_type_ref_id"] == target_ref:
+            st = matched_rec["status"]
+            mapped_status = (
+                "ALREADY_ACTIVE" if st in ("ACTIVE", "APPROVED")
+                else "PENDING_APPROVAL" if st in ("PENDING_APPROVAL", "UNDER_REVIEW")
+                else "REJECTED" if st == "REJECTED"
+                else "INCOMPLETE"
+            )
+            return {
+                "is_valid": st in ("DRAFT", "PENDING_KYC"),
+                "status": mapped_status,
+                "mobile_exists": True,
+                "mobile_conflict": False,
+                "existing_entity_type": matched_rec["user_type_name"],
+                "existing_user_type_ref_id": matched_rec["user_type_ref_id"],
+                "existing_status": st,
+                "existing_name": matched_rec["owner_name"],
+                "email_exists": email_rec is not None,
+                "email_conflict": False,
+                "message": f"Mobile number is already registered for this {matched_rec['user_type_name']} account.",
+            }
+
+        if email_rec:
+            return {
+                "is_valid": False,
+                "status": "EMAIL_CONFLICT",
+                "mobile_exists": False,
+                "mobile_conflict": False,
+                "existing_entity_type": email_rec["user_type_name"],
+                "existing_user_type_ref_id": email_rec["user_type_ref_id"],
+                "existing_status": email_rec["status"],
+                "existing_name": email_rec["owner_name"],
+                "email_exists": True,
+                "email_conflict": True,
+                "message": (
+                    f"Email address {clean_e} is already registered for an existing "
+                    f"{email_rec['user_type_name']} ({email_rec['business_name']})."
+                ),
+            }
+
+        return {
+            "is_valid": True,
+            "status": "AVAILABLE",
+            "mobile_exists": False,
+            "mobile_conflict": False,
+            "existing_entity_type": None,
+            "existing_user_type_ref_id": None,
+            "existing_status": None,
+            "existing_name": None,
+            "email_exists": False,
+            "email_conflict": False,
+            "message": "Contact details are available for registration.",
+        }
+
+    @staticmethod
     async def resolve_retailer_registration_state(
         db: AsyncSession,
         mobile_number: str,
         tenant_id: Optional[str] = None,
-        target_user_type_ref_id: Optional[int] = 2
+        target_user_type_ref_id: Optional[int] = 2,
+        company_id: Optional[uuid.UUID] = None,
+        company_ref_id: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
         Authoritative server-side resolution of Entity Registration & Onboarding State.
         Separately evaluates:
-        0. Cross-entity uniqueness across Super Distributor, Distributor, Retailer via sp_check_entity_uniqueness.
+        0. Cross-entity uniqueness across Super Distributor, Distributor, Retailer.
         1. Does mobile exist?
-        2. Does onboarding/application draft exist?
+        2. Does onboarding/application draft exist (company-isolated)?
         3. What is the real onboarding progress (completed steps / total steps)?
         4. Is onboarding actually completed?
         5. Has KYC been completed?
@@ -164,9 +499,9 @@ class ProgressiveOnboardingService:
         7. Is retailer/entity account ACTIVE?
         8. Is login allowed?
         """
-        clean_mobile = re.sub(r"\D", "", str(mobile_number))
-        if len(clean_mobile) != 10:
-            return {"status": "ERROR", "message": "Mobile number must be exactly 10 digits."}
+        clean_mobile = ProgressiveOnboardingService.normalize_indian_mobile(mobile_number)
+        if not clean_mobile:
+            return {"status": "ERROR", "message": "Please enter a valid 10-digit Indian mobile number starting with 6-9."}
 
         tid = DEFAULT_TENANT_ID
         if tenant_id:
@@ -175,55 +510,88 @@ class ProgressiveOnboardingService:
             except Exception:
                 tid = DEFAULT_TENANT_ID
 
-        # 0. Cross-entity uniqueness check using database Stored Procedure
+        # 0. Cross-entity uniqueness check (savepoint + ORM fallback)
         target_ref_id = int(target_user_type_ref_id or 2)
-        try:
-            sp_chk = await db.execute(
-                text("SELECT row_to_json(public.sp_check_entity_uniqueness(:mobile, NULL, :target_type))"),
-                {"mobile": clean_mobile, "target_type": target_ref_id}
-            )
-            sp_res = sp_chk.scalar()
-            if sp_res and sp_res.get("is_valid") is False and sp_res.get("mobile_conflict"):
-                return {
-                    "status": "ERROR",
-                    "state": "CONFLICT",
-                    "flow": "RESTRICTED",
-                    "exists": True,
-                    "mobile_exists": True,
-                    "mobile_conflict": True,
-                    "can_register": False,
-                    "can_resume": False,
-                    "requires_otp": False,
-                    "existing_entity_type": sp_res.get("existing_entity_type"),
-                    "existing_user_type_ref_id": sp_res.get("existing_user_type_ref_id"),
-                    "message": sp_res.get("message") or "Mobile number already exists under another entity type."
-                }
-        except Exception as sp_err:
-            print(f"[SP UNIQUENESS ERROR] {sp_err}")
+        sp_res = await ProgressiveOnboardingService.check_entity_uniqueness_safe(
+            db, mobile=clean_mobile, email=None, target_user_type_ref_id=target_ref_id
+        )
+        if sp_res and sp_res.get("is_valid") is False and sp_res.get("mobile_conflict"):
+            return {
+                "status": "ERROR",
+                "state": "CONFLICT",
+                "flow": "RESTRICTED",
+                "exists": True,
+                "mobile_exists": True,
+                "mobile_conflict": True,
+                "can_register": False,
+                "can_resume": False,
+                "requires_otp": False,
+                "existing_entity_type": sp_res.get("existing_entity_type"),
+                "existing_user_type_ref_id": sp_res.get("existing_user_type_ref_id"),
+                "message": sp_res.get("message") or "Mobile number already exists under another entity type."
+            }
 
         # 1. Query Retailer & Retailer Contact
-        c_stmt = select(RetailerContactModel).where(
-            RetailerContactModel.mobile.in_([clean_mobile, f"+91{clean_mobile}", f"+91 {clean_mobile}"])
+        mobile_variants = [clean_mobile, f"91{clean_mobile}", f"+91{clean_mobile}", f"+91 {clean_mobile}"]
+        c_stmt = (
+            select(RetailerContactModel, RetailerModel)
+            .join(RetailerModel, RetailerContactModel.retailer_id == RetailerModel.public_id)
+            .where(
+                RetailerContactModel.mobile.in_(mobile_variants),
+                RetailerModel.is_deleted == False,
+            )
+            .order_by(RetailerModel.id.desc())
         )
+        contact_row = (await db.execute(c_stmt)).first()
+        contact = contact_row[0] if contact_row else None
+        retailer = contact_row[1] if contact_row else None
 
-        contact = (await db.execute(c_stmt)).scalars().first()
-        
-        retailer = None
-        if contact and contact.retailer_id:
-            r_stmt = select(RetailerModel).where(RetailerModel.public_id == contact.retailer_id)
-            retailer = (await db.execute(r_stmt)).scalars().first()
+        # Prevent cross-company collision if retailer is already active under a different company
+        if retailer and company_ref_id is not None and retailer.company_ref_id is not None and int(retailer.company_ref_id) != int(company_ref_id):
+            return {
+                "status": "ERROR",
+                "state": "CONFLICT",
+                "flow": "RESTRICTED",
+                "exists": True,
+                "mobile_exists": True,
+                "mobile_conflict": True,
+                "can_register": False,
+                "can_resume": False,
+                "requires_otp": False,
+                "message": "This mobile number is already registered with another company portal."
+            }
 
-        # 2. Query Registration Draft
-        d_stmt = select(RegistrationDraftModel).where(
-            RegistrationDraftModel.tenant_id == tid,
-            RegistrationDraftModel.mobile_number == clean_mobile
-        )
+        # 2. Query Registration Draft (company-scoped, allowing legacy unlinked DEFAULT_TENANT_ID resume)
+        if company_id is not None:
+            d_stmt = (
+                select(RegistrationDraftModel)
+                .where(
+                    RegistrationDraftModel.mobile_number == clean_mobile,
+                    or_(
+                        RegistrationDraftModel.company_id == company_id,
+                        (RegistrationDraftModel.company_id.is_(None) & RegistrationDraftModel.tenant_id.in_([tid, DEFAULT_TENANT_ID])),
+                    ),
+                )
+                .order_by(RegistrationDraftModel.last_activity_at.desc())
+            )
+        else:
+            d_stmt = (
+                select(RegistrationDraftModel)
+                .where(
+                    RegistrationDraftModel.tenant_id == tid,
+                    RegistrationDraftModel.mobile_number == clean_mobile,
+                )
+                .order_by(RegistrationDraftModel.last_activity_at.desc())
+            )
         draft = (await db.execute(d_stmt)).scalars().first()
 
         # 3. Query Auth User
         u_stmt = select(AuthUserModel).where(
-            AuthUserModel.tenant_id == tid,
-            AuthUserModel.mobile_number == clean_mobile
+            AuthUserModel.mobile_number.in_(mobile_variants),
+            or_(
+                AuthUserModel.company_id == company_id if company_id is not None else AuthUserModel.tenant_id == tid,
+                AuthUserModel.tenant_id.in_([tid, DEFAULT_TENANT_ID]),
+            ),
         )
         user = (await db.execute(u_stmt)).scalars().first()
 
@@ -395,13 +763,22 @@ class ProgressiveOnboardingService:
         db: AsyncSession,
         mobile_number: str,
         tenant_id: Optional[str] = None,
-        user_type_ref_id: Optional[int] = 2
+        user_type_ref_id: Optional[int] = 2,
+        company_id: Optional[uuid.UUID] = None,
+        company_ref_id: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
         PRE-OTP VALIDATION: Read-only check of mobile registration status.
         Does NOT send OTP, does NOT create DB records.
         """
-        return await ProgressiveOnboardingService.resolve_retailer_registration_state(db, mobile_number, tenant_id, user_type_ref_id)
+        return await ProgressiveOnboardingService.resolve_retailer_registration_state(
+            db,
+            mobile_number,
+            tenant_id=tenant_id,
+            target_user_type_ref_id=user_type_ref_id,
+            company_id=company_id,
+            company_ref_id=company_ref_id,
+        )
 
     @staticmethod
     async def send_otp(
@@ -409,15 +786,18 @@ class ProgressiveOnboardingService:
         mobile_number: str,
         validation_token: str,
         tenant_id: Optional[str] = None,
-        user_type_ref_id: Optional[int] = 2
+        user_type_ref_id: Optional[int] = 2,
+        company_id: Optional[uuid.UUID] = None,
+        company_ref_id: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
         OTP DISPATCH ENDPOINT: Requires short-lived server validation token.
-        Dispatches dynamic OTP via WhatsApp and returns current onboarding resolution.
+        Dispatches dynamic OTP via WhatsApp (or safe in-app notice when external WhatsApp is disabled)
+        and creates/updates company-scoped registration draft.
         """
-        clean_mobile = re.sub(r"\D", "", str(mobile_number))
-        if len(clean_mobile) != 10:
-            return {"status": "ERROR", "message": "Mobile number must be exactly 10 digits."}
+        clean_mobile = ProgressiveOnboardingService.normalize_indian_mobile(mobile_number)
+        if not clean_mobile:
+            return {"status": "ERROR", "message": "Please enter a valid 10-digit Indian mobile number starting with 6-9."}
 
         # Verify short-lived validation token
         if not validation_token or not verify_validation_token(clean_mobile, validation_token):
@@ -431,7 +811,16 @@ class ProgressiveOnboardingService:
                 tid = DEFAULT_TENANT_ID
 
         # Resolve State
-        state_info = await ProgressiveOnboardingService.resolve_retailer_registration_state(db, clean_mobile, str(tid), user_type_ref_id)
+        state_info = await ProgressiveOnboardingService.resolve_retailer_registration_state(
+            db,
+            clean_mobile,
+            tenant_id=str(tid),
+            target_user_type_ref_id=user_type_ref_id,
+            company_id=company_id,
+            company_ref_id=company_ref_id,
+        )
+        if state_info.get("status") == "ERROR":
+            return state_info
         if state_info.get("flow") == "LOGIN":
             return {"status": "ERROR", "message": "Your account is already active. Please login to continue."}
         if state_info.get("flow") == "RESTRICTED":
@@ -441,9 +830,10 @@ class ProgressiveOnboardingService:
 
         # Generate dynamic 6-digit OTP code and dispatch via WhatsApp
         otp_code = f"{random.randint(100000, 999999)}"
+        otp_expires_at = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
         wa_dispatch_status = "PENDING"
         try:
-            wa_res = await whatsapp_service.send_otp(clean_mobile, otp_code)
+            wa_res = await whatsapp_service.send_otp(clean_mobile, otp_code, company_context=company_ref_id)
             if wa_res.get("disabled"):
                 wa_dispatch_status = "DISABLED"
             else:
@@ -451,11 +841,24 @@ class ProgressiveOnboardingService:
         except Exception:
             wa_dispatch_status = "FAILED"
 
-        # Search existing Registration Draft
-        d_stmt = select(RegistrationDraftModel).where(
-            RegistrationDraftModel.tenant_id == tid,
-            RegistrationDraftModel.mobile_number == clean_mobile
-        )
+        # Search existing Registration Draft (company-scoped or legacy unlinked draft for same mobile)
+        if company_id is not None:
+            d_stmt = (
+                select(RegistrationDraftModel)
+                .where(
+                    RegistrationDraftModel.mobile_number == clean_mobile,
+                    or_(
+                        RegistrationDraftModel.company_id == company_id,
+                        (RegistrationDraftModel.company_id.is_(None) & RegistrationDraftModel.tenant_id.in_([tid, DEFAULT_TENANT_ID])),
+                    ),
+                )
+                .order_by(RegistrationDraftModel.last_activity_at.desc())
+            )
+        else:
+            d_stmt = select(RegistrationDraftModel).where(
+                RegistrationDraftModel.tenant_id == tid,
+                RegistrationDraftModel.mobile_number == clean_mobile
+            )
         existing_draft = (await db.execute(d_stmt)).scalars().first()
 
         target_ref = int(user_type_ref_id or 2)
@@ -464,7 +867,14 @@ class ProgressiveOnboardingService:
             draft_data = dict(existing_draft.draft_data or {})
             draft_data["otp_code"] = otp_code
             draft_data["otp_created_at"] = datetime.now(timezone.utc).isoformat()
+            draft_data["otp_expires_at"] = otp_expires_at
+            draft_data["otp_attempts"] = 0
             draft_data["user_type_ref_id"] = target_ref
+            if company_ref_id is not None:
+                draft_data["company_ref_id"] = int(company_ref_id)
+            if company_id is not None:
+                existing_draft.company_id = company_id
+                existing_draft.tenant_id = tid
             existing_draft.draft_data = draft_data
             existing_draft.last_activity_at = datetime.now(timezone.utc)
             try:
@@ -479,6 +889,7 @@ class ProgressiveOnboardingService:
             try:
                 draft = RegistrationDraftModel(
                     tenant_id=tid,
+                    company_id=company_id,
                     registration_id=reg_id,
                     mobile_number=clean_mobile,
                     current_step=1,
@@ -489,17 +900,22 @@ class ProgressiveOnboardingService:
                         "mobile_number": clean_mobile,
                         "correlation_id": correlation_id,
                         "otp_code": otp_code,
-                        "user_type_ref_id": target_ref
+                        "otp_created_at": datetime.now(timezone.utc).isoformat(),
+                        "otp_expires_at": otp_expires_at,
+                        "otp_attempts": 0,
+                        "user_type_ref_id": target_ref,
+                        **({"company_ref_id": int(company_ref_id)} if company_ref_id is not None else {}),
                     }
                 )
                 db.add(draft)
 
                 audit = RegistrationAuditModel(
                     tenant_id=tid,
+                    company_id=company_id,
                     registration_id=reg_id,
                     event_type="MOBILE_DRAFT_CREATED",
                     ip_address="127.0.0.1",
-                    details={"mobile_number": clean_mobile, "whatsapp_status": wa_dispatch_status, "user_type_ref_id": target_ref}
+                    details={"mobile_number": clean_mobile, "whatsapp_status": wa_dispatch_status, "user_type_ref_id": target_ref, "company_ref_id": company_ref_id}
                 )
                 db.add(audit)
 
@@ -507,26 +923,38 @@ class ProgressiveOnboardingService:
             except Exception:
                 await db.rollback()
                 re_stmt = select(RegistrationDraftModel).where(
-                    RegistrationDraftModel.tenant_id == tid,
                     RegistrationDraftModel.mobile_number == clean_mobile
-                )
+                ).order_by(RegistrationDraftModel.last_activity_at.desc())
                 retry_draft = (await db.execute(re_stmt)).scalars().first()
                 if retry_draft:
                     reg_id = retry_draft.registration_id
                     draft_d = dict(retry_draft.draft_data or {})
                     draft_d["otp_code"] = otp_code
+                    draft_d["otp_created_at"] = datetime.now(timezone.utc).isoformat()
+                    draft_d["otp_expires_at"] = otp_expires_at
+                    draft_d["otp_attempts"] = 0
                     draft_d["user_type_ref_id"] = target_ref
+                    if company_ref_id is not None:
+                        draft_d["company_ref_id"] = int(company_ref_id)
+                    if company_id is not None:
+                        retry_draft.company_id = company_id
+                        retry_draft.tenant_id = tid
                     retry_draft.draft_data = draft_d
                     try:
                         await db.commit()
                     except Exception:
                         await db.rollback()
 
-        return {
+        resp: Dict[str, Any] = {
             "status": "SUCCESS",
-            "message": "OTP dispatched to your WhatsApp number.",
+            "message": (
+                "Verification code generated (external WhatsApp OTP delivery is currently paused)."
+                if wa_dispatch_status == "DISABLED"
+                else "OTP dispatched to your WhatsApp number."
+            ),
             "registration_id": reg_id,
             "whatsapp_status": wa_dispatch_status,
+            "otp_delivery_mode": "IN_APP_FALLBACK" if wa_dispatch_status == "DISABLED" else "WHATSAPP",
             "state": state_info["state"],
             "flow": state_info["flow"],
             "current_step": state_info.get("current_step", 1),
@@ -538,44 +966,89 @@ class ProgressiveOnboardingService:
             "next_route": state_info.get("next_route", "/register/mobile-otp"),
             "masked_mobile": state_info.get("masked_mobile", f"******{clean_mobile[-4:]}")
         }
+        if wa_dispatch_status == "DISABLED":
+            resp["otp_fallback_code"] = otp_code
+        return resp
 
     @staticmethod
     async def check_mobile(
         db: AsyncSession,
         mobile_number: str,
         tenant_id: Optional[str] = None,
-        company_id: Optional[str] = None,
-        user_type_ref_id: Optional[int] = 2
+        company_id: Optional[uuid.UUID] = None,
+        user_type_ref_id: Optional[int] = 2,
+        company_ref_id: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
-        Check mobile: validates cross-entity mobile uniqueness via SP and sends OTP.
+        Check mobile: validates cross-entity mobile uniqueness and sends OTP.
         """
-        val_res = await ProgressiveOnboardingService.validate_mobile(db, mobile_number, tenant_id, user_type_ref_id)
+        val_res = await ProgressiveOnboardingService.validate_mobile(
+            db,
+            mobile_number,
+            tenant_id=tenant_id,
+            user_type_ref_id=user_type_ref_id,
+            company_id=company_id,
+            company_ref_id=company_ref_id,
+        )
         if val_res.get("requires_otp") is False or val_res.get("status") == "ERROR":
             return val_res
         tok = val_res.get("validation_token", "")
-        return await ProgressiveOnboardingService.send_otp(db, mobile_number, tok, tenant_id, user_type_ref_id)
+        return await ProgressiveOnboardingService.send_otp(
+            db,
+            mobile_number,
+            tok,
+            tenant_id=tenant_id,
+            user_type_ref_id=user_type_ref_id,
+            company_id=company_id,
+            company_ref_id=company_ref_id,
+        )
 
     @staticmethod
     async def verify_mobile_otp(db: AsyncSession, registration_id: str, otp_code: str) -> Dict[str, Any]:
         """
-        Step 2: Verify mobile WhatsApp OTP and resolve registration state.
+        Step 2: Verify mobile OTP against stored draft OTP with attempt limit & expiry.
         """
-        d_stmt = select(RegistrationDraftModel).where(RegistrationDraftModel.registration_id == registration_id)
+        d_stmt = select(RegistrationDraftModel).where(
+            (RegistrationDraftModel.registration_id == registration_id)
+            | (RegistrationDraftModel.mobile_number == re.sub(r"\D", "", str(registration_id or ""))[-10:])
+        )
         draft = (await db.execute(d_stmt)).scalars().first()
         if not draft:
             return {"status": "ERROR", "message": "Invalid registration ID."}
 
         clean_mobile = draft.mobile_number
-        stored_otp = (draft.draft_data or {}).get("otp_code")
-        clean_code = str(otp_code).strip()
-        is_valid_otp = (
-            stored_otp and clean_code == str(stored_otp).strip()
-        )
-        if not is_valid_otp:
-            return {"status": "ERROR", "message": "Invalid OTP code. Please check your WhatsApp messages and try again."}
+        draft_data = dict(draft.draft_data or {})
+        attempts = int(draft_data.get("otp_attempts") or 0)
+        if attempts >= 5:
+            return {"status": "ERROR", "message": "Maximum OTP attempts exceeded. Please request a new verification code."}
 
-        # Mark mobile verified in draft
+        exp_raw = draft_data.get("otp_expires_at")
+        if exp_raw:
+            try:
+                if datetime.fromisoformat(str(exp_raw)) < datetime.now(timezone.utc):
+                    return {"status": "ERROR", "message": "Verification code has expired. Please request a new OTP."}
+            except Exception:
+                pass
+
+        stored_otp = draft_data.get("otp_code")
+        clean_code = str(otp_code or "").strip()
+        is_valid_otp = bool(stored_otp and len(clean_code) == 6 and hmac.compare_digest(clean_code, str(stored_otp).strip()))
+        if not is_valid_otp:
+            draft_data["otp_attempts"] = attempts + 1
+            draft.draft_data = draft_data
+            try:
+                await db.commit()
+            except Exception:
+                await db.rollback()
+            remaining = max(0, 5 - (attempts + 1))
+            return {"status": "ERROR", "message": f"Invalid OTP code. {remaining} attempt(s) remaining."}
+
+        # Mark mobile verified and clear one-time OTP
+        draft_data.pop("otp_code", None)
+        draft_data["otp_attempts"] = 0
+        draft_data["mobile_verified"] = True
+        draft.draft_data = draft_data
+
         completed = set(draft.completed_steps or [])
         completed.add(1)
         completed.add(2)
@@ -598,7 +1071,14 @@ class ProgressiveOnboardingService:
             await db.rollback()
 
         target_ref = int((draft.draft_data or {}).get("user_type_ref_id", 2))
-        state_info = await ProgressiveOnboardingService.resolve_retailer_registration_state(db, clean_mobile, str(draft.tenant_id or DEFAULT_TENANT_ID), target_ref)
+        state_info = await ProgressiveOnboardingService.resolve_retailer_registration_state(
+            db,
+            clean_mobile,
+            str(draft.tenant_id or DEFAULT_TENANT_ID),
+            target_ref,
+            company_id=draft.company_id,
+            company_ref_id=(draft.draft_data or {}).get("company_ref_id"),
+        )
 
         if state_info.get("flow") == "RESUME_ONBOARDING":
             return {
@@ -703,23 +1183,18 @@ class ProgressiveOnboardingService:
 
         target_ref = int(target_user_type_ref_id or 2)
 
-        # Cross-entity email uniqueness check using Stored Procedure
-        try:
-            sp_chk = await db.execute(
-                text("SELECT row_to_json(public.sp_check_entity_uniqueness(NULL, :email, :target_type))"),
-                {"email": clean_email, "target_type": target_ref}
-            )
-            sp_res = sp_chk.scalar()
-            if sp_res and sp_res.get("is_valid") is False and sp_res.get("email_conflict"):
-                return {
-                    "status": "ERROR",
-                    "conflict": True,
-                    "email_conflict": True,
-                    "existing_entity_type": sp_res.get("existing_entity_type"),
-                    "message": sp_res.get("message") or f"Email address {clean_email} is already registered under another entity."
-                }
-        except Exception as sp_err:
-            print(f"[SP EMAIL UNIQUENESS ERROR] {sp_err}")
+        # Cross-entity email uniqueness check (savepoint + ORM fallback)
+        sp_res = await ProgressiveOnboardingService.check_entity_uniqueness_safe(
+            db, mobile=None, email=clean_email, target_user_type_ref_id=target_ref
+        )
+        if sp_res and sp_res.get("is_valid") is False and sp_res.get("email_conflict"):
+            return {
+                "status": "ERROR",
+                "conflict": True,
+                "email_conflict": True,
+                "existing_entity_type": sp_res.get("existing_entity_type"),
+                "message": sp_res.get("message") or f"Email address {clean_email} is already registered under another entity."
+            }
 
         clean_reg_id = str(registration_id or "").strip()
         d_stmt = select(RegistrationDraftModel).where(
@@ -868,13 +1343,14 @@ class ProgressiveOnboardingService:
 
         # Also sync AuthUserModel password_hash
         try:
-            clean_m = re.sub(r"\D", "", str(draft.mobile_number))[-10:]
-            u_stmt = select(AuthUserModel).where(
-                AuthUserModel.mobile_number.in_([clean_m, f"91{clean_m}", f"+91{clean_m}"])
-            )
-            au = (await db.execute(u_stmt)).scalars().first()
-            if au:
-                au.password_hash = draft_data["password_hash"]
+            async with db.begin_nested():
+                clean_m = re.sub(r"\D", "", str(draft.mobile_number))[-10:]
+                u_stmt = select(AuthUserModel).where(
+                    AuthUserModel.mobile_number.in_([clean_m, f"91{clean_m}", f"+91{clean_m}"])
+                )
+                au = (await db.execute(u_stmt)).scalars().first()
+                if au:
+                    au.password_hash = draft_data["password_hash"]
         except Exception:
             pass
 
@@ -1749,7 +2225,10 @@ class ProgressiveOnboardingService:
         registration_id: str,
         target_user_type_ref_id: Optional[int] = None,
         mapped_sd_id: Optional[str] = None,
-        mapped_dist_id: Optional[str] = None
+        mapped_dist_id: Optional[str] = None,
+        company_id: Optional[uuid.UUID] = None,
+        company_ref_id: Optional[int] = None,
+        tenant_id: Optional[uuid.UUID] = None,
     ) -> Dict[str, Any]:
         """Final Submit: Re-validate cross-entity uniqueness, lock draft status to KYC_SUBMITTED, synchronize SD/Distributor/Retailer, and trigger Admin Verification."""
         d_stmt = select(RegistrationDraftModel).where(RegistrationDraftModel.registration_id == registration_id)
@@ -1758,6 +2237,23 @@ class ProgressiveOnboardingService:
             return {"status": "ERROR", "message": "Invalid registration ID."}
 
         draft_d = dict(draft.draft_data or {})
+        resolved_comp = await ProgressiveOnboardingService.resolve_company_identity(
+            db,
+            company_ref_id=company_ref_id if company_ref_id is not None else draft_d.get("company_ref_id"),
+            explicit_company_id=str(company_id or draft.company_id or "") or None,
+            explicit_tenant_id=str(tenant_id or draft.tenant_id or "") or None,
+        )
+        eff_company_id = resolved_comp.get("company_id") or draft.company_id or company_id
+        eff_company_ref_id = resolved_comp.get("company_ref_id")
+        eff_tenant_id = resolved_comp.get("tenant_id") or draft.tenant_id or DEFAULT_TENANT_ID
+        comp_display_name = resolved_comp.get("display_name") or "Retailer Portal"
+
+        if eff_company_id is not None:
+            draft.company_id = eff_company_id
+        if eff_tenant_id and (not draft.tenant_id or draft.tenant_id == DEFAULT_TENANT_ID):
+            draft.tenant_id = eff_tenant_id
+        if eff_company_ref_id is not None:
+            draft_d["company_ref_id"] = int(eff_company_ref_id)
         if mapped_sd_id:
             draft_d["mapped_sd_id"] = str(mapped_sd_id)
         if mapped_dist_id:
@@ -1777,24 +2273,19 @@ class ProgressiveOnboardingService:
 
         clean_m = re.sub(r"\D", "", str(draft.mobile_number))[-10:]
 
-        # 1. Final server-side re-validation of cross-entity uniqueness via SP
-        try:
-            sp_chk = await db.execute(
-                text("SELECT row_to_json(public.sp_check_entity_uniqueness(:mobile, :email, :target_type))"),
-                {"mobile": clean_m, "email": draft.email, "target_type": user_type_ref_id}
-            )
-            sp_res = sp_chk.scalar()
-            if sp_res and sp_res.get("is_valid") is False and (sp_res.get("mobile_conflict") or sp_res.get("email_conflict")):
-                return {
-                    "status": "ERROR",
-                    "conflict": True,
-                    "existing_entity_type": sp_res.get("existing_entity_type"),
-                    "message": sp_res.get("message") or "Contact conflict detected with an existing entity."
-                }
-        except Exception as sp_err:
-            print(f"[FINAL SUBMIT SP UNIQUENESS ERROR] {sp_err}")
+        # 1. Final server-side re-validation of cross-entity uniqueness
+        sp_res = await ProgressiveOnboardingService.check_entity_uniqueness_safe(
+            db, mobile=clean_m, email=draft.email, target_user_type_ref_id=user_type_ref_id
+        )
+        if sp_res and sp_res.get("is_valid") is False and (sp_res.get("mobile_conflict") or sp_res.get("email_conflict")):
+            return {
+                "status": "ERROR",
+                "conflict": True,
+                "existing_entity_type": sp_res.get("existing_entity_type"),
+                "message": sp_res.get("message") or "Contact conflict detected with an existing entity."
+            }
 
-        application_ref = f"APP-P2P-{uuid.uuid4().hex[:8].upper()}"
+        application_ref = f"APP-{(resolved_comp.get('company_code') or 'REG')[:4].upper()}-{uuid.uuid4().hex[:8].upper()}"
         draft.status = "KYC_SUBMITTED"
         draft.current_step = 13
         completed = set(draft.completed_steps or [])
@@ -1804,14 +2295,16 @@ class ProgressiveOnboardingService:
         draft.last_activity_at = datetime.now(timezone.utc)
 
         audit = RegistrationAuditModel(
-            tenant_id=draft.tenant_id or DEFAULT_TENANT_ID,
+            tenant_id=eff_tenant_id,
+            company_id=eff_company_id,
             registration_id=registration_id,
             event_type="KYC_APPLICATION_SUBMITTED",
             ip_address="127.0.0.1",
             details={
                 "application_ref": application_ref,
                 "user_type_ref_id": user_type_ref_id,
-                "entity_name": entity_name
+                "entity_name": entity_name,
+                "company_ref_id": eff_company_ref_id,
             }
         )
         db.add(audit)
@@ -1845,154 +2338,167 @@ class ProgressiveOnboardingService:
             pan_number=pan_val,
             gst_number=gst_val,
             state=state_val,
-            district=district_val
+            district=district_val,
+            tenant_id=eff_tenant_id,
+            company_id=eff_company_id,
+            company_code=resolved_comp.get("company_code"),
         )
 
         # Synchronize into SuperDistributorModel, DistributorModel, or RetailerModel
         try:
-            if user_type_ref_id == 4:
-                # Super Distributor
-                stmt = select(SuperDistributorModel).where(
-                    (SuperDistributorModel.mobile == clean_m) | (SuperDistributorModel.email == draft.email)
-                )
-                sd_entity = (await db.execute(stmt)).scalars().first()
-                if not sd_entity:
-                    sd_code = f"SD{random.randint(10000, 99999)}"
-                    max_sd_ref = (await db.execute(text("SELECT COALESCE(MAX(super_distributor_ref_id), 0) + 1 FROM public.super_distributor"))).scalar()
-                    sd_entity = SuperDistributorModel(
-                        super_distributor_ref_id=max_sd_ref,
-                        tenant_id=draft.tenant_id or DEFAULT_TENANT_ID,
-                        company_id=draft.tenant_id or DEFAULT_TENANT_ID,
-                        super_distributor_code=sd_code,
-                        business_name=shop_n,
-                        owner_name=ret_name,
-                        mobile=clean_m,
-                        email=draft.email or f"{clean_m}@pay2pay.in",
-                        gst_number=gst_val,
-                        pan_number=pan_val,
-                        bank_account_number=bank_acc_val,
-                        ifsc=bank_ifsc_val,
-                        state=state_val,
-                        city=city_val,
-                        address=street_val,
-                        pincode=pincode_val,
-                        status="PENDING_APPROVAL"
+            async with db.begin_nested():
+                if user_type_ref_id == 4:
+                    # Super Distributor
+                    stmt = select(SuperDistributorModel).where(
+                        (SuperDistributorModel.mobile == clean_m) | (SuperDistributorModel.email == draft.email)
                     )
-                    db.add(sd_entity)
-                else:
-                    sd_entity.status = "PENDING_APPROVAL"
-                    sd_entity.business_name = shop_n
-                    sd_entity.owner_name = ret_name
-            elif user_type_ref_id == 3:
-                # Distributor
-                parent_sd_id = draft_d.get("mapped_super_distributor_id") or draft_d.get("mapped_sd_id")
-                parent_sd_uuid = None
-                parent_sd_ref = None
-                parent_comp_id = draft.tenant_id or DEFAULT_TENANT_ID
-                if parent_sd_id:
-                    try:
-                        p_uuid = uuid.UUID(str(parent_sd_id))
-                        p_sd = (await db.execute(select(SuperDistributorModel).where(SuperDistributorModel.public_id == p_uuid))).scalars().first()
-                        if p_sd:
-                            parent_sd_uuid = p_sd.public_id
-                            parent_sd_ref = p_sd.super_distributor_ref_id
-                            if p_sd.company_id:
-                                parent_comp_id = p_sd.company_id
-                    except Exception as ex_sd:
-                        print(f"[SD RESOLVE ERROR] {ex_sd}")
+                    sd_entity = (await db.execute(stmt)).scalars().first()
+                    if not sd_entity:
+                        sd_code = f"SD{random.randint(10000, 99999)}"
+                        max_sd_ref = (await db.execute(text("SELECT COALESCE(MAX(super_distributor_ref_id), 0) + 1 FROM public.super_distributor"))).scalar()
+                        sd_entity = SuperDistributorModel(
+                            super_distributor_ref_id=max_sd_ref,
+                            tenant_id=eff_tenant_id,
+                            company_id=eff_company_id or eff_tenant_id,
+                            super_distributor_code=sd_code,
+                            business_name=shop_n,
+                            owner_name=ret_name,
+                            mobile=clean_m,
+                            email=draft.email or f"{clean_m}@near4you.store",
+                            gst_number=gst_val,
+                            pan_number=pan_val,
+                            bank_account_number=bank_acc_val,
+                            ifsc=bank_ifsc_val,
+                            state=state_val,
+                            city=city_val,
+                            address=street_val,
+                            pincode=pincode_val,
+                            status="PENDING_APPROVAL"
+                        )
+                        db.add(sd_entity)
+                    else:
+                        sd_entity.status = "PENDING_APPROVAL"
+                        sd_entity.business_name = shop_n
+                        sd_entity.owner_name = ret_name
+                        if eff_company_id:
+                            sd_entity.company_id = eff_company_id
+                elif user_type_ref_id == 3:
+                    # Distributor
+                    parent_sd_id = draft_d.get("mapped_super_distributor_id") or draft_d.get("mapped_sd_id")
+                    parent_sd_uuid = None
+                    parent_sd_ref = None
+                    parent_comp_id = eff_company_id or eff_tenant_id
+                    if parent_sd_id:
+                        try:
+                            p_uuid = uuid.UUID(str(parent_sd_id))
+                            p_sd = (await db.execute(select(SuperDistributorModel).where(SuperDistributorModel.public_id == p_uuid))).scalars().first()
+                            if p_sd:
+                                parent_sd_uuid = p_sd.public_id
+                                parent_sd_ref = p_sd.super_distributor_ref_id
+                                if p_sd.company_id:
+                                    parent_comp_id = p_sd.company_id
+                        except Exception as ex_sd:
+                            print(f"[SD RESOLVE ERROR] {ex_sd}")
 
-                stmt = select(DistributorModel).where(
-                    (DistributorModel.mobile == clean_m) | (DistributorModel.email == draft.email)
-                )
-                dist_entity = (await db.execute(stmt)).scalars().first()
-                if not dist_entity:
-                    dist_code = f"DIST{random.randint(10000, 99999)}"
-                    max_dist_ref = (await db.execute(text("SELECT COALESCE(MAX(distributor_ref_id), 0) + 1 FROM public.distributor"))).scalar()
-                    dist_entity = DistributorModel(
-                        distributor_ref_id=max_dist_ref,
-                        tenant_id=draft.tenant_id or DEFAULT_TENANT_ID,
-                        company_id=parent_comp_id,
-                        distributor_code=dist_code,
-                        business_name=shop_n,
-                        owner_name=ret_name,
-                        mobile=clean_m,
-                        email=draft.email or f"{clean_m}@pay2pay.in",
-                        gst_number=gst_val,
-                        pan_number=pan_val,
-                        bank_account_number=bank_acc_val,
-                        ifsc=bank_ifsc_val,
-                        state=state_val,
-                        city=city_val,
-                        address=street_val,
-                        pincode=pincode_val,
-                        mapped_super_distributor_id=parent_sd_uuid,
-                        super_distributor_ref_id=parent_sd_ref,
-                        status="PENDING_APPROVAL"
+                    stmt = select(DistributorModel).where(
+                        (DistributorModel.mobile == clean_m) | (DistributorModel.email == draft.email)
                     )
-                    db.add(dist_entity)
+                    dist_entity = (await db.execute(stmt)).scalars().first()
+                    if not dist_entity:
+                        dist_code = f"DIST{random.randint(10000, 99999)}"
+                        max_dist_ref = (await db.execute(text("SELECT COALESCE(MAX(distributor_ref_id), 0) + 1 FROM public.distributor"))).scalar()
+                        dist_entity = DistributorModel(
+                            distributor_ref_id=max_dist_ref,
+                            tenant_id=eff_tenant_id,
+                            company_id=parent_comp_id,
+                            distributor_code=dist_code,
+                            business_name=shop_n,
+                            owner_name=ret_name,
+                            mobile=clean_m,
+                            email=draft.email or f"{clean_m}@near4you.store",
+                            gst_number=gst_val,
+                            pan_number=pan_val,
+                            bank_account_number=bank_acc_val,
+                            ifsc=bank_ifsc_val,
+                            state=state_val,
+                            city=city_val,
+                            address=street_val,
+                            pincode=pincode_val,
+                            mapped_super_distributor_id=parent_sd_uuid,
+                            super_distributor_ref_id=parent_sd_ref,
+                            status="PENDING_APPROVAL"
+                        )
+                        db.add(dist_entity)
+                    else:
+                        dist_entity.status = "PENDING_APPROVAL"
+                        dist_entity.business_name = shop_n
+                        dist_entity.owner_name = ret_name
+                        if parent_sd_uuid:
+                            dist_entity.mapped_super_distributor_id = parent_sd_uuid
+                            dist_entity.super_distributor_ref_id = parent_sd_ref
+                            dist_entity.company_id = parent_comp_id
                 else:
-                    dist_entity.status = "PENDING_APPROVAL"
-                    dist_entity.business_name = shop_n
-                    dist_entity.owner_name = ret_name
-                    if parent_sd_uuid:
-                        dist_entity.mapped_super_distributor_id = parent_sd_uuid
-                        dist_entity.super_distributor_ref_id = parent_sd_ref
-                        dist_entity.company_id = parent_comp_id
-            else:
-                # Retailer
-                from app.application.services import RetailerManagementService
-                await RetailerManagementService.sync_verifications_to_retailers(db, DEFAULT_TENANT_ID)
+                    # Retailer
+                    from app.application.services import RetailerManagementService
+                    await RetailerManagementService.sync_verifications_to_retailers(
+                        db, eff_tenant_id, company_id=eff_company_id, company_ref_id=eff_company_ref_id
+                    )
 
-                # Link parent Distributor if specified
-                parent_dist_id = draft_d.get("mapped_distributor_id") or draft_d.get("mapped_dist_id")
-                if parent_dist_id:
-                    try:
-                        p_dist_uuid = uuid.UUID(str(parent_dist_id))
-                        p_dist = (await db.execute(select(DistributorModel).where(DistributorModel.public_id == p_dist_uuid))).scalars().first()
-                        if p_dist:
-                            ret_stmt = select(RetailerModel).join(
-                                RetailerContactModel, RetailerContactModel.retailer_id == RetailerModel.public_id
-                            ).where(
-                                (RetailerContactModel.mobile == clean_m) | (RetailerContactModel.email == draft.email)
-                            )
-                            ret_obj = (await db.execute(ret_stmt)).scalars().first()
-                            if ret_obj:
-                                ret_obj.mapped_distributor_id = p_dist.public_id
-                                ret_obj.distributor_ref_id = p_dist.distributor_ref_id
-                                ret_obj.mapped_super_distributor_id = p_dist.mapped_super_distributor_id
-                                ret_obj.super_distributor_ref_id = p_dist.super_distributor_ref_id
-                                if p_dist.company_id:
-                                    ret_obj.company_id = p_dist.company_id
-                    except Exception as ex_dist:
-                        print(f"[RETAILER DIST MAP ERROR] {ex_dist}")
+                    # Link parent Distributor if specified
+                    parent_dist_id = draft_d.get("mapped_distributor_id") or draft_d.get("mapped_dist_id")
+                    if parent_dist_id:
+                        try:
+                            p_dist_uuid = uuid.UUID(str(parent_dist_id))
+                            p_dist = (await db.execute(select(DistributorModel).where(DistributorModel.public_id == p_dist_uuid))).scalars().first()
+                            if p_dist:
+                                ret_stmt = select(RetailerModel).join(
+                                    RetailerContactModel, RetailerContactModel.retailer_id == RetailerModel.public_id
+                                ).where(
+                                    (RetailerContactModel.mobile == clean_m) | (RetailerContactModel.email == draft.email)
+                                )
+                                ret_obj = (await db.execute(ret_stmt)).scalars().first()
+                                if ret_obj:
+                                    ret_obj.mapped_distributor_id = p_dist.public_id
+                                    ret_obj.distributor_ref_id = p_dist.distributor_ref_id
+                                    ret_obj.mapped_super_distributor_id = p_dist.mapped_super_distributor_id
+                                    ret_obj.super_distributor_ref_id = p_dist.super_distributor_ref_id
+                                    if p_dist.company_id and not ret_obj.company_id:
+                                        ret_obj.company_id = p_dist.company_id
+                        except Exception as ex_dist:
+                            print(f"[RETAILER DIST MAP ERROR] {ex_dist}")
         except Exception as sync_ex:
             print(f"[ENTITY SYNC EXCEPTION] {sync_ex}")
 
         # Ensure AuthUserModel is linked with the onboarding password hash & MPIN
         try:
-            from app.infrastructure.db.auth_models import AuthUserModel
-            from app.infrastructure.db.models import RetailerContactModel, RetailerModel
-            pass_h = draft_d.get("password_hash")
-            if clean_m and pass_h:
-                auth_u = (await db.execute(select(AuthUserModel).where(AuthUserModel.mobile_number.in_([clean_m, f"91{clean_m}", f"+91{clean_m}"])))).scalars().first()
-                if auth_u:
-                    auth_u.password_hash = pass_h
-                    auth_u.role = role_name
-                else:
-                    ret_chk = (await db.execute(select(RetailerContactModel, RetailerModel).join(RetailerModel, RetailerContactModel.retailer_id == RetailerModel.public_id).where(RetailerContactModel.mobile.in_([clean_m, f"+91{clean_m}", f"91{clean_m}"])))).first()
-                    entity_uuid = ret_chk[1].public_id if ret_chk else uuid.uuid4()
-                    auth_u = AuthUserModel(
-                        user_id=entity_uuid,
-                        mobile_number=clean_m,
-                        full_name=ret_name,
-                        email=draft.email or f"{clean_m}@pay2pay.in",
-                        password_hash=pass_h,
-                        role=role_name,
-                        account_status="PENDING_APPROVAL",
-                        tenant_id=draft.tenant_id or DEFAULT_TENANT_ID,
-                        company_id=draft.tenant_id or DEFAULT_TENANT_ID
-                    )
-                    db.add(auth_u)
+            async with db.begin_nested():
+                from app.infrastructure.db.auth_models import AuthUserModel
+                from app.infrastructure.db.models import RetailerContactModel, RetailerModel
+                pass_h = draft_d.get("password_hash")
+                if clean_m and pass_h:
+                    auth_u = (await db.execute(select(AuthUserModel).where(AuthUserModel.mobile_number.in_([clean_m, f"91{clean_m}", f"+91{clean_m}"])))).scalars().first()
+                    if auth_u:
+                        auth_u.password_hash = pass_h
+                        auth_u.role = role_name
+                        if eff_company_id:
+                            auth_u.company_id = eff_company_id
+                        if eff_tenant_id:
+                            auth_u.tenant_id = eff_tenant_id
+                    else:
+                        ret_chk = (await db.execute(select(RetailerContactModel, RetailerModel).join(RetailerModel, RetailerContactModel.retailer_id == RetailerModel.public_id).where(RetailerContactModel.mobile.in_([clean_m, f"+91{clean_m}", f"91{clean_m}"])))).first()
+                        entity_uuid = ret_chk[1].public_id if ret_chk else uuid.uuid4()
+                        auth_u = AuthUserModel(
+                            user_id=entity_uuid,
+                            mobile_number=clean_m,
+                            full_name=ret_name,
+                            email=draft.email or f"{clean_m}@near4you.store",
+                            password_hash=pass_h,
+                            role=role_name,
+                            account_status="PENDING_APPROVAL",
+                            tenant_id=eff_tenant_id,
+                            company_id=eff_company_id or eff_tenant_id,
+                        )
+                        db.add(auth_u)
         except Exception as e:
             print(f"Error persisting AuthUserModel on submit: {e}")
 
@@ -2000,10 +2506,11 @@ class ProgressiveOnboardingService:
 
         return {
             "status": "SUCCESS",
-            "message": f"Congratulations! Your Pay2Pay {entity_name} Application has been submitted and is pending Admin Approval.",
+            "message": f"Congratulations! Your {comp_display_name} {entity_name} Application has been submitted and is pending Admin Approval.",
             "application_ref": application_ref,
             "entity_type": entity_name,
             "user_type_ref_id": user_type_ref_id,
+            "company_ref_id": eff_company_ref_id,
             "approval_status": "PENDING_APPROVAL",
             "estimated_hours": 4,
             "registration_id": registration_id
@@ -2016,17 +2523,10 @@ class ProgressiveOnboardingService:
         email: Optional[str] = None,
         user_type_ref_id: int = 2
     ) -> Dict[str, Any]:
-        """Direct invocation of public.sp_check_entity_uniqueness for cross-entity validation."""
-        clean_m = re.sub(r"\D", "", str(mobile or ""))[-10:] if mobile else None
-        clean_e = str(email or "").strip().lower() if email else None
-        target_ref = int(user_type_ref_id or 2)
-
-        res = await db.execute(
-            text("SELECT row_to_json(public.sp_check_entity_uniqueness(:mobile, :email, :target_type))"),
-            {"mobile": clean_m, "email": clean_e, "target_type": target_ref}
+        """Cross-entity validation across Super Distributor, Distributor, and Retailer (savepoint + ORM fallback)."""
+        return await ProgressiveOnboardingService.check_entity_uniqueness_safe(
+            db, mobile=mobile, email=email, target_user_type_ref_id=user_type_ref_id
         )
-        data = res.scalar() or {}
-        return data
 
     @staticmethod
     async def get_entity_types(db: AsyncSession) -> List[Dict[str, Any]]:
@@ -2111,7 +2611,10 @@ class ProgressiveOnboardingService:
     @staticmethod
     async def save_single_page_draft(
         db: AsyncSession,
-        payload: Dict[str, Any]
+        payload: Dict[str, Any],
+        company_id: Optional[uuid.UUID] = None,
+        tenant_id: Optional[uuid.UUID] = None,
+        company_ref_id: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Saves or updates entire single-page onboarding form data directly to database without relying on localStorage."""
         clean_reg_id = str(payload.get("registration_id") or "").strip()
@@ -2123,23 +2626,33 @@ class ProgressiveOnboardingService:
         )
         draft = (await db.execute(d_stmt)).scalars().first()
 
+        eff_tid = tenant_id or DEFAULT_TENANT_ID
+        safe_payload = dict(payload)
+        if company_ref_id is not None:
+            safe_payload["company_ref_id"] = int(company_ref_id)
+
         if not draft:
             reg_id = clean_reg_id or f"REG-{uuid.uuid4().hex[:10].upper()}"
             draft = RegistrationDraftModel(
-                tenant_id=DEFAULT_TENANT_ID,
+                tenant_id=eff_tid,
+                company_id=company_id,
                 registration_id=reg_id,
                 mobile_number=clean_mobile or "0000000000",
                 current_step=1,
                 completed_steps=[],
                 status="DRAFT",
                 is_business=False,
-                draft_data=payload
+                draft_data=safe_payload
             )
             db.add(draft)
         else:
             draft_d = dict(draft.draft_data or {})
-            draft_d.update(payload)
+            draft_d.update(safe_payload)
             draft.draft_data = draft_d
+            if company_id is not None:
+                draft.company_id = company_id
+            if tenant_id is not None:
+                draft.tenant_id = tenant_id
             if payload.get("email"):
                 draft.email = str(payload["email"]).strip().lower()
             if payload.get("mobile_number"):

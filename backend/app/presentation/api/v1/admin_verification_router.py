@@ -41,22 +41,29 @@ router = APIRouter(
 
 
 async def _emit_verification_notification(verification_id: str, action: str, remarks: str):
-    """Safely emits a KYC verification status notification."""
+    """Safely emits KYC verification in-app and email notifications for Approve/Reject."""
     try:
         from app.application.notification_event_service import notification_event_service, kyc_notification_event
+        from app.infrastructure.adapters.email_service import email_service
         from app.core.database import AsyncSessionLocal
         from app.infrastructure.db.verification_models import RetailerVerificationModel
-        from app.infrastructure.db.models import RetailerModel
+        from app.infrastructure.db.models import RetailerModel, CompanyModel
         from sqlalchemy import select, or_
 
         async with AsyncSessionLocal() as ndb:
+            conds = [
+                RetailerVerificationModel.registration_id == verification_id,
+                RetailerVerificationModel.retailer_id == verification_id,
+            ]
+            try:
+                conds.append(RetailerVerificationModel.public_id == uuid.UUID(str(verification_id)))
+            except Exception:
+                pass
+            if str(verification_id).isdigit():
+                conds.append(RetailerVerificationModel.id == int(verification_id))
+
             v_res = await ndb.execute(
-                select(RetailerVerificationModel).where(
-                    or_(
-                        RetailerVerificationModel.registration_id == verification_id,
-                        RetailerVerificationModel.retailer_id == verification_id,
-                    )
-                )
+                select(RetailerVerificationModel).where(or_(*conds))
             )
             verif = v_res.scalars().first()
             if not verif:
@@ -75,21 +82,40 @@ async def _emit_verification_notification(verification_id: str, action: str, rem
             ret_obj = (await ndb.execute(r_stmt)).scalars().first()
             u_id = ret_obj.public_id if ret_obj else user_target_id
             t_id = (ret_obj.tenant_id if ret_obj else verif.tenant_id) or uuid.UUID("00000000-0000-0000-0000-000000000001")
+            comp_id = (getattr(ret_obj, "company_id", None) if ret_obj else None) or verif.company_id
+            comp_ref_id = getattr(ret_obj, "company_ref_id", None) if ret_obj else None
+            if comp_ref_id is None and comp_id:
+                c_row = (await ndb.execute(select(CompanyModel.company_ref_id).where(CompanyModel.public_id == comp_id))).first()
+                if c_row:
+                    comp_ref_id = c_row[0]
 
             event = kyc_notification_event(
                 user_id=u_id,
                 tenant_id=t_id,
-                company_id=getattr(ret_obj, "company_id", None) if ret_obj else None,
+                company_id=comp_id,
                 kyc_ref=verif.registration_id or verif.retailer_id or str(verification_id),
                 event_status=event_status,
                 kyc_type="KYC & Onboarding Verification",
                 usertype_ref_id=getattr(ret_obj, "user_type_ref_id", 2) if ret_obj else 2,
                 user_ref_id=str(getattr(ret_obj, "retailer_ref_id", verif.retailer_id or "")),
                 tenant_ref_id=getattr(ret_obj, "tenant_ref_id", None) if ret_obj else None,
-                company_ref_id=getattr(ret_obj, "company_ref_id", None) if ret_obj else None,
+                company_ref_id=comp_ref_id,
                 reason=remarks,
             )
             await notification_event_service.emit(ndb, event)
+
+            if verif.email and "@" in str(verif.email) and act_clean in ("APPROVE", "APPROVED", "REJECT", "REJECTED"):
+                status_label = "APPROVED" if act_clean in ("APPROVE", "APPROVED") else "REJECTED"
+                try:
+                    await email_service.send_account_status_email(
+                        to_email=str(verif.email).strip(),
+                        recipient_name=verif.retailer_name or "Retailer Partner",
+                        account_status=status_label,
+                        reason=remarks,
+                        company_context=comp_ref_id,
+                    )
+                except Exception as mail_err:
+                    logger.warning(f"[_emit_verification_notification] Non-blocking status email failed: {mail_err}")
     except Exception as err:
         logger.warning(f"[_emit_verification_notification] Non-blocking KYC notification skipped: {err}")
 

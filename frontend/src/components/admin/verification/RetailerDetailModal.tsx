@@ -311,8 +311,8 @@ export const RetailerDetailModal: React.FC<RetailerDetailModalProps> = ({ detail
         <div className="fixed inset-0 z-60 bg-[#FAF8F9]/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-white border border-slate-200 rounded-3xl p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
-                Confirm Decision: <span className="text-blue-600">{actionType}</span>
+              <h3 className="text-base font-black text-[#292329] flex items-center gap-2">
+                Confirm Decision: <span className="text-[#A20A3A]">{actionType}</span>
               </h3>
               <button onClick={() => setActionType(null)} className="text-[#625B60] hover:text-slate-700">
                 <X className="w-5 h-5" />
@@ -342,11 +342,11 @@ export const RetailerDetailModal: React.FC<RetailerDetailModalProps> = ({ detail
               />
             </div>
 
-            <button
-              onClick={handleExecuteAction}
-              disabled={submitting || remarks.trim().length < 5}
-              className="w-full py-3 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs shadow-md shadow-blue-600/25 transition-all flex items-center justify-center gap-2 disabled:opacity-50"
-            >
+              <button
+                onClick={handleExecuteAction}
+                disabled={submitting || remarks.trim().length < 5}
+                className="w-full py-3 rounded-2xl bg-[#A20A3A] hover:bg-[#85072F] text-white font-extrabold text-xs shadow-md shadow-[#A20A3A]/20 transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+              >
               {submitting ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />

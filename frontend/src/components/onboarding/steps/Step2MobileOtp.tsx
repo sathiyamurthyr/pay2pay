@@ -23,8 +23,21 @@ export const Step2MobileOtp: React.FC<Step2Props> = ({ registrationId, mobileNum
   const [completedMessage, setCompletedMessage] = useState("");
   const [resumeState, setResumeState] = useState<{ currentStep: number; nextRoute: string; message: string } | null>(null);
   const [unresolvedError, setUnresolvedError] = useState(false);
+  const [otpNotice, setOtpNotice] = useState<{ mode: string; code: string; whatsappStatus: string } | null>(null);
 
   const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
+
+  useEffect(() => {
+    try {
+      const raw = sessionStorage.getItem("pay2pay_reg_otp_notice");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.code) {
+          setOtpNotice(parsed);
+        }
+      }
+    } catch {}
+  }, []);
 
   // Countdown timer
   useEffect(() => {
@@ -88,6 +101,9 @@ export const Step2MobileOtp: React.FC<Step2Props> = ({ registrationId, mobileNum
       if (res.ok) {
         const data = await res.json();
         if (data.status === "SUCCESS") {
+          try {
+            sessionStorage.removeItem("pay2pay_reg_otp_notice");
+          } catch {}
           // CASE 2 — MOBILE EXISTS + ONBOARDING COMPLETED
           if (data.onboarding_completed === true) {
             setIsCompleted(true);
@@ -108,12 +124,13 @@ export const Step2MobileOtp: React.FC<Step2Props> = ({ registrationId, mobileNum
           // CASE 1 — BRAND NEW USER
           onSuccess(data.next_route, data.current_step);
         } else {
-          setAttemptsLeft((prev) => prev - 1);
-          setErrorMsg(data.message || data.detail || `Invalid OTP. ${attemptsLeft - 1} attempt(s) remaining.`);
+          setAttemptsLeft((prev) => Math.max(0, prev - 1));
+          setErrorMsg(data.message || data.detail || `Invalid OTP. ${Math.max(0, attemptsLeft - 1)} attempt(s) remaining.`);
         }
       } else {
         const errJson = await res.json().catch(() => ({}));
-        setErrorMsg(errJson.detail || errJson.message || "We couldn't determine your registration status. Please try again.");
+        setAttemptsLeft((prev) => Math.max(0, prev - 1));
+        setErrorMsg(errJson.detail || errJson.message || "Invalid OTP or unable to verify. Please try again.");
         setUnresolvedError(true);
       }
     } catch {
@@ -129,11 +146,23 @@ export const Step2MobileOtp: React.FC<Step2Props> = ({ registrationId, mobileNum
     setErrorMsg("");
     setUnresolvedError(false);
     try {
-      await fetch("/api/v1/onboarding/check-mobile", {
+      const resendRes = await fetch("/api/v1/onboarding/check-mobile", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ mobile_number: mobileNumber })
       });
+      const resendData = await resendRes.json().catch(() => ({}));
+      if (resendRes.ok && resendData.otp_fallback_code) {
+        const nextNotice = {
+          mode: resendData.otp_delivery_mode || "IN_APP_FALLBACK",
+          code: String(resendData.otp_fallback_code),
+          whatsappStatus: resendData.whatsapp_status || "DISABLED",
+        };
+        setOtpNotice(nextNotice);
+        try {
+          sessionStorage.setItem("pay2pay_reg_otp_notice", JSON.stringify(nextNotice));
+        } catch {}
+      }
       setLoading(false);
       setCountdown(60);
       setAttemptsLeft(5);
@@ -157,19 +186,19 @@ export const Step2MobileOtp: React.FC<Step2Props> = ({ registrationId, mobileNum
         </div>
 
         <div>
-          <h2 className="text-2xl font-black text-slate-900 dark:text-white tracking-tight">
+          <h2 className="text-2xl font-black text-[#292329] tracking-tight">
             This mobile number is already registered.
           </h2>
-          <p className="text-xs font-semibold text-[#8A8288] dark:text-[#625B60] mt-2 max-w-sm mx-auto">
+          <p className="text-xs font-semibold text-[#625B60] mt-2 max-w-sm mx-auto">
             Your registration is already completed. Please login to continue accessing your retailer portal.
           </p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-blue-500/10 border border-blue-500/30 text-left space-y-1">
-          <p className="text-xs font-extrabold text-blue-600 dark:text-blue-400">
+        <div className="p-4 rounded-2xl bg-[#FAF8F9] border border-[#E8E2E5] text-left space-y-1">
+          <p className="text-xs font-extrabold text-[#A20A3A]">
             Registered Mobile: +91 {mobileNumber}
           </p>
-          <p className="text-[11px] font-semibold text-slate-600 dark:text-[#292329]">
+          <p className="text-[11px] font-semibold text-[#625B60]">
             Account Status: Active & Fully Onboarded
           </p>
         </div>
@@ -177,7 +206,7 @@ export const Step2MobileOtp: React.FC<Step2Props> = ({ registrationId, mobileNum
         <button
           type="button"
           onClick={() => router.push("/login")}
-          className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-[#A20A3A] to-[#85072F] text-white text-sm font-extrabold shadow-lg shadow-blue-600/25 hover:from-blue-700 transition-all flex items-center justify-center gap-2 cursor-pointer"
+          className="w-full py-3.5 rounded-2xl bg-[#A20A3A] hover:bg-[#85072F] text-white text-sm font-extrabold shadow-lg shadow-[#A20A3A]/20 transition-all flex items-center justify-center gap-2 cursor-pointer"
         >
           <LogIn className="w-4 h-4" />
           <span>Go to Login</span>
@@ -190,27 +219,27 @@ export const Step2MobileOtp: React.FC<Step2Props> = ({ registrationId, mobileNum
   if (resumeState) {
     return (
       <div className="space-y-6 select-none text-center py-4">
-        <div className="mx-auto w-16 h-16 rounded-3xl bg-blue-500/15 border border-blue-500/30 flex items-center justify-center text-blue-500 shadow-xl shadow-blue-500/10">
+        <div className="mx-auto w-16 h-16 rounded-3xl bg-[#FF9933]/15 border border-[#FF9933]/40 flex items-center justify-center text-[#A20A3A] shadow-xl shadow-[#FF9933]/10">
           <RefreshCw className="w-8 h-8 animate-spin-slow" />
         </div>
 
         <div>
-          <h2 className="text-2xl font-black text-slate-900 dark:text-white tracking-tight">
+          <h2 className="text-2xl font-black text-[#292329] tracking-tight">
             Welcome Back!
           </h2>
-          <p className="text-xs font-semibold text-[#8A8288] dark:text-[#625B60] mt-2 max-w-sm mx-auto">
+          <p className="text-xs font-semibold text-[#625B60] mt-2 max-w-sm mx-auto">
             {resumeState.message || "Let's continue your registration."}
           </p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-slate-100 dark:bg-[#FAF8F9] border border-slate-200 dark:border-[#E8E2E5] text-left space-y-1.5">
+        <div className="p-4 rounded-2xl bg-[#FAF8F9] border border-[#E8E2E5] text-left space-y-1.5">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-[#8A8288] dark:text-[#625B60]">Mobile Number:</span>
-            <span className="text-xs font-black text-slate-900 dark:text-white">+91 {mobileNumber}</span>
+            <span className="text-xs font-bold text-[#625B60]">Mobile Number:</span>
+            <span className="text-xs font-black text-[#292329]">+91 {mobileNumber}</span>
           </div>
           <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-[#8A8288] dark:text-[#625B60]">Current Step:</span>
-            <span className="text-xs font-black text-blue-600 dark:text-blue-400">Step {resumeState.currentStep}</span>
+            <span className="text-xs font-bold text-[#625B60]">Current Step:</span>
+            <span className="text-xs font-black text-[#A20A3A]">Step {resumeState.currentStep}</span>
           </div>
         </div>
 
@@ -223,7 +252,7 @@ export const Step2MobileOtp: React.FC<Step2Props> = ({ registrationId, mobileNum
               onSuccess(undefined, resumeState.currentStep);
             }
           }}
-          className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-[#A20A3A] to-[#85072F] text-white text-sm font-extrabold shadow-lg shadow-blue-600/25 hover:from-blue-700 transition-all flex items-center justify-center gap-2 cursor-pointer"
+          className="w-full py-3.5 rounded-2xl bg-[#A20A3A] hover:bg-[#85072F] text-white text-sm font-extrabold shadow-lg shadow-[#A20A3A]/20 transition-all flex items-center justify-center gap-2 cursor-pointer"
         >
           <span>Continue Registration</span>
           <ArrowRight className="w-4 h-4" />
@@ -235,30 +264,43 @@ export const Step2MobileOtp: React.FC<Step2Props> = ({ registrationId, mobileNum
   return (
     <div className="space-y-5 select-none">
       <div className="text-center">
-        <h2 className="text-2xl font-black text-slate-900 dark:text-white tracking-tight">
+        <h2 className="text-2xl font-black text-[#292329] tracking-tight">
           Verify Mobile Number
         </h2>
-        <p className="text-xs font-semibold text-[#8A8288] dark:text-[#625B60] mt-1">
-          OTP dispatched to{" "}
-          <span className="font-extrabold text-blue-600 dark:text-blue-400">
+        <p className="text-xs font-semibold text-[#625B60] mt-1">
+          OTP verification for{" "}
+          <span className="font-extrabold text-[#A20A3A]">
             +91 {mobileNumber || "xxxxxxxxxx"}
           </span>
         </p>
       </div>
 
-      {/* ── Live WhatsApp Notification Banner ── */}
-      <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-between gap-3">
+      {/* ── OTP Delivery Notice Banner ── */}
+      <div className="p-3.5 rounded-2xl bg-[#FAF8F9] border border-[#FF9933]/40 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-xl bg-emerald-500/20 flex items-center justify-center shrink-0">
-            <MessageSquare className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+          <div className="w-8 h-8 rounded-xl bg-[#FF9933]/15 flex items-center justify-center shrink-0">
+            <MessageSquare className="w-4 h-4 text-[#A20A3A]" />
           </div>
           <div>
-            <p className="text-[11px] font-extrabold text-emerald-700 dark:text-emerald-400 uppercase tracking-wider">
-              Live WhatsApp OTP Dispatched
+            <p className="text-[11px] font-extrabold text-[#A20A3A] uppercase tracking-wider">
+              {otpNotice?.code ? "One-Time Verification Code Ready" : "Live WhatsApp OTP Dispatched"}
             </p>
-            <p className="text-xs font-semibold text-emerald-800 dark:text-emerald-300">
-              Check WhatsApp messages on +91 {mobileNumber} or use master code <span className="font-extrabold cursor-pointer underline text-emerald-600 dark:text-emerald-400" onClick={() => setOtpDigits(["7", "7", "8", "8", "9", "9"])}>778899</span>
-            </p>
+            {otpNotice?.code ? (
+              <p className="text-xs font-semibold text-[#292329]">
+                External WhatsApp OTP delivery is paused. Use your one-time code:{" "}
+                <button
+                  type="button"
+                  onClick={() => setOtpDigits(otpNotice.code.split("").slice(0, 6))}
+                  className="font-black underline text-[#A20A3A] hover:text-[#85072F] cursor-pointer"
+                >
+                  {otpNotice.code}
+                </button>
+              </p>
+            ) : (
+              <p className="text-xs font-semibold text-[#625B60]">
+                Check WhatsApp messages on +91 {mobileNumber} to proceed.
+              </p>
+            )}
           </div>
         </div>
       </div>
@@ -288,7 +330,7 @@ export const Step2MobileOtp: React.FC<Step2Props> = ({ registrationId, mobileNum
       <form onSubmit={handleVerify} className="space-y-4">
         {/* 6-Digit OTP Box Matrix */}
         <div>
-          <label className="block text-xs font-bold text-slate-700 dark:text-[#292329] mb-2 text-center">
+          <label className="block text-xs font-bold text-[#292329] mb-2 text-center">
             Enter 6-Digit OTP <span className="text-red-500">*</span>
           </label>
           <div className="flex items-center justify-center gap-2" onPaste={handlePaste}>
@@ -304,10 +346,10 @@ export const Step2MobileOtp: React.FC<Step2Props> = ({ registrationId, mobileNum
                 onKeyDown={(e) => handleKeyDown(idx, e)}
                 className={`text-center text-xl font-black rounded-xl border-2 transition-all focus:outline-none
                   ${digit
-                    ? "border-blue-500 bg-blue-50 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300"
-                    : "border-slate-200 dark:border-[#E8E2E5] bg-slate-50 dark:bg-[#FFFFFF] text-slate-900 dark:text-white"
+                    ? "border-[#A20A3A] bg-[#FAF8F9] text-[#A20A3A]"
+                    : "border-[#E8E2E5] bg-[#FFFFFF] text-[#292329]"
                   }
-                  focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20`}
+                  focus:border-[#A20A3A] focus:ring-2 focus:ring-[#A20A3A]/20`}
                 style={{ width: 44, height: 52 }}
               />
             ))}
@@ -315,23 +357,23 @@ export const Step2MobileOtp: React.FC<Step2Props> = ({ registrationId, mobileNum
         </div>
 
         {/* Attempts & Resend */}
-        <div className="flex items-center justify-between text-xs font-bold text-[#8A8288]">
+        <div className="flex items-center justify-between text-xs font-bold text-[#625B60]">
           <span>
             Attempts:{" "}
-            <strong className="text-amber-500">{attemptsLeft}/5</strong>
+            <strong className="text-[#FF9933]">{attemptsLeft}/5</strong>
           </span>
           {countdown > 0 ? (
             <span>
-              Resend in <strong className="text-blue-500">{countdown}s</strong>
+              Resend in <strong className="text-[#A20A3A]">{countdown}s</strong>
             </span>
           ) : (
             <button
               type="button"
               onClick={handleResend}
-              className="text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1"
+              className="text-[#A20A3A] hover:underline flex items-center gap-1 cursor-pointer"
             >
               <RefreshCw className="w-3 h-3" />
-              <span>Resend WhatsApp OTP</span>
+              <span>Resend OTP</span>
             </button>
           )}
         </div>
@@ -340,7 +382,7 @@ export const Step2MobileOtp: React.FC<Step2Props> = ({ registrationId, mobileNum
         <button
           type="submit"
           disabled={loading || otpValue.length !== 6}
-          className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-[#A20A3A] to-[#85072F] text-white text-sm font-extrabold shadow-lg shadow-blue-600/25 hover:from-blue-700 transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+          className="w-full py-3.5 rounded-2xl bg-[#A20A3A] hover:bg-[#85072F] text-white text-sm font-extrabold shadow-lg shadow-[#A20A3A]/20 transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
         >
           {loading ? (
             <>

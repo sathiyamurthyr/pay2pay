@@ -12,10 +12,17 @@ from app.application.progressive_onboarding_service import (
     generate_sales_link_token,
     decode_sales_link_token
 )
+from app.core.company_resolver import resolve_request_company_ref
 from app.application.storage_service import BackblazeStorageService
 from app.application.kyc_document_reader_service import KycDocumentReaderService, INDIAN_STATES
 
 router = APIRouter(prefix="/onboarding", tags=["Progressive Onboarding & KYC"])
+
+
+async def _resolve_request_onboarding_company(request: Request, db: AsyncSession) -> Dict[str, Any]:
+    """Authoritatively resolves Company & Tenant from HTTP host/domain without trusting client body company IDs."""
+    comp_ref = resolve_request_company_ref(request)
+    return await ProgressiveOnboardingService.resolve_company_identity(db, company_ref_id=comp_ref)
 
 
 class CheckMobilePayload(BaseModel):
@@ -364,9 +371,20 @@ async def validate_location(payload: LocationValidationPayload, db: AsyncSession
 
 
 @router.post("/save-draft")
-async def save_single_page_draft(payload: SinglePageDraftPayload, db: AsyncSession = Depends(get_db)):
+async def save_single_page_draft(
+    payload: SinglePageDraftPayload,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
     """Saves entire single-page onboarding state directly into database."""
-    return await ProgressiveOnboardingService.save_single_page_draft(db, payload.model_dump())
+    comp_ctx = await _resolve_request_onboarding_company(request, db)
+    return await ProgressiveOnboardingService.save_single_page_draft(
+        db,
+        payload.model_dump(),
+        company_id=comp_ctx.get("company_id"),
+        tenant_id=comp_ctx.get("tenant_id"),
+        company_ref_id=comp_ctx.get("company_ref_id"),
+    )
 
 
 @router.post("/sales-link/generate")
@@ -392,32 +410,38 @@ async def generate_sales_link(payload: GenerateSalesLinkPayload):
 
 
 @router.get("/sales-link/validate/{token}")
-async def validate_sales_link(token: str, db: AsyncSession = Depends(get_db)):
+async def validate_sales_link(token: str, request: Request, db: AsyncSession = Depends(get_db)):
     """Validates the sales registration link token and returns inherited sales/tenant/company context."""
     decoded = decode_sales_link_token(token)
     if not decoded:
         raise HTTPException(status_code=400, detail="Registration link is invalid or has expired. Please request a new registration link.")
-    
+
+    comp_ctx = await _resolve_request_onboarding_company(request, db)
+    if comp_ctx.get("company_id") and decoded.get("company_id"):
+        if str(decoded["company_id"]).strip().lower() != str(comp_ctx["company_id"]).strip().lower():
+            raise HTTPException(status_code=403, detail="Registration link belongs to a different company portal.")
+
     entity_names = {4: "Super Distributor", 3: "Distributor", 2: "Retailer"}
     ut_id = int(decoded.get("user_type_ref_id", 2))
     
     sales_rep_name = "Authorized Sales Representative"
     if decoded.get("sales_user_id"):
         try:
-            from sqlalchemy import text
-            su_stmt = text("SELECT full_name FROM public.sales_user WHERE public_id = :sid")
-            su_res = await db.execute(su_stmt, {"sid": uuid.UUID(decoded["sales_user_id"])})
-            su_name = su_res.scalar_one_or_none()
-            if su_name:
-                sales_rep_name = su_name
+            async with db.begin_nested():
+                su_stmt = text("SELECT full_name FROM public.sales_user WHERE public_id = :sid")
+                su_res = await db.execute(su_stmt, {"sid": uuid.UUID(decoded["sales_user_id"])})
+                su_name = su_res.scalar_one_or_none()
+                if su_name:
+                    sales_rep_name = su_name
         except Exception:
             pass
 
     return {
         "status": "SUCCESS",
         "valid": True,
-        "tenant_id": decoded.get("tenant_id"),
-        "company_id": decoded.get("company_id"),
+        "tenant_id": str(comp_ctx.get("tenant_id") or decoded.get("tenant_id") or ""),
+        "company_id": str(comp_ctx.get("company_id") or decoded.get("company_id") or ""),
+        "company_ref_id": comp_ctx.get("company_ref_id"),
         "sales_user_id": decoded.get("sales_user_id"),
         "sales_rep_name": sales_rep_name,
         "user_type_ref_id": ut_id,
@@ -428,9 +452,16 @@ async def validate_sales_link(token: str, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/validate-mobile")
-async def validate_mobile(payload: ValidateMobilePayload, db: AsyncSession = Depends(get_db)):
+async def validate_mobile(payload: ValidateMobilePayload, request: Request, db: AsyncSession = Depends(get_db)):
+    comp_ctx = await _resolve_request_onboarding_company(request, db)
+    eff_tid = str(comp_ctx["tenant_id"]) if comp_ctx.get("company_id") else (payload.tenant_id or str(comp_ctx["tenant_id"]))
     res = await ProgressiveOnboardingService.validate_mobile(
-        db, payload.mobile_number, tenant_id=payload.tenant_id, user_type_ref_id=payload.user_type_ref_id
+        db,
+        payload.mobile_number,
+        tenant_id=eff_tid,
+        user_type_ref_id=payload.user_type_ref_id,
+        company_id=comp_ctx.get("company_id"),
+        company_ref_id=comp_ctx.get("company_ref_id"),
     )
     if res.get("status") == "ERROR":
         raise HTTPException(status_code=400, detail=res["message"])
@@ -438,9 +469,17 @@ async def validate_mobile(payload: ValidateMobilePayload, db: AsyncSession = Dep
 
 
 @router.post("/send-otp")
-async def send_otp(payload: SendOtpPayload, db: AsyncSession = Depends(get_db)):
+async def send_otp(payload: SendOtpPayload, request: Request, db: AsyncSession = Depends(get_db)):
+    comp_ctx = await _resolve_request_onboarding_company(request, db)
+    eff_tid = str(comp_ctx["tenant_id"]) if comp_ctx.get("company_id") else (payload.tenant_id or str(comp_ctx["tenant_id"]))
     res = await ProgressiveOnboardingService.send_otp(
-        db, payload.mobile_number, payload.validation_token, tenant_id=payload.tenant_id, user_type_ref_id=payload.user_type_ref_id
+        db,
+        payload.mobile_number,
+        payload.validation_token,
+        tenant_id=eff_tid,
+        user_type_ref_id=payload.user_type_ref_id,
+        company_id=comp_ctx.get("company_id"),
+        company_ref_id=comp_ctx.get("company_ref_id"),
     )
     if res.get("status") == "ERROR":
         raise HTTPException(status_code=400, detail=res["message"])
@@ -456,19 +495,29 @@ async def check_mobile_get():
 
 
 @router.get("/check-mobile/{mobile_number}")
-async def check_mobile_by_param(mobile_number: str, db: AsyncSession = Depends(get_db)):
-    res = await ProgressiveOnboardingService.check_mobile(db, mobile_number)
+async def check_mobile_by_param(mobile_number: str, request: Request, db: AsyncSession = Depends(get_db)):
+    comp_ctx = await _resolve_request_onboarding_company(request, db)
+    res = await ProgressiveOnboardingService.check_mobile(
+        db,
+        mobile_number,
+        tenant_id=str(comp_ctx["tenant_id"]),
+        company_id=comp_ctx.get("company_id"),
+        company_ref_id=comp_ctx.get("company_ref_id"),
+    )
     return res
 
 
 @router.post("/check-mobile")
-async def check_mobile(payload: CheckMobilePayload, db: AsyncSession = Depends(get_db)):
+async def check_mobile(payload: CheckMobilePayload, request: Request, db: AsyncSession = Depends(get_db)):
+    comp_ctx = await _resolve_request_onboarding_company(request, db)
+    eff_tid = str(comp_ctx["tenant_id"]) if comp_ctx.get("company_id") else (payload.tenant_id or str(comp_ctx["tenant_id"]))
     res = await ProgressiveOnboardingService.check_mobile(
         db,
         payload.mobile_number,
-        tenant_id=payload.tenant_id,
-        company_id=payload.company_id,
-        user_type_ref_id=payload.user_type_ref_id
+        tenant_id=eff_tid,
+        company_id=comp_ctx.get("company_id"),
+        user_type_ref_id=payload.user_type_ref_id,
+        company_ref_id=comp_ctx.get("company_ref_id"),
     )
     if res.get("status") == "ERROR":
         raise HTTPException(status_code=400, detail=res["message"])
@@ -476,9 +525,16 @@ async def check_mobile(payload: CheckMobilePayload, db: AsyncSession = Depends(g
 
 
 @router.post("/send-whatsapp-otp")
-async def send_whatsapp_otp(payload: Dict[str, Any], db: AsyncSession = Depends(get_db)):
+async def send_whatsapp_otp(payload: Dict[str, Any], request: Request, db: AsyncSession = Depends(get_db)):
     mob = payload.get("mobile") or payload.get("mobile_number") or ""
-    res = await ProgressiveOnboardingService.check_mobile(db, mob)
+    comp_ctx = await _resolve_request_onboarding_company(request, db)
+    res = await ProgressiveOnboardingService.check_mobile(
+        db,
+        mob,
+        tenant_id=str(comp_ctx["tenant_id"]),
+        company_id=comp_ctx.get("company_id"),
+        company_ref_id=comp_ctx.get("company_ref_id"),
+    )
     if res.get("status") == "ERROR":
         raise HTTPException(status_code=400, detail=res.get("message") or "Failed to send WhatsApp OTP.")
     return res
@@ -502,23 +558,18 @@ async def check_email_get(email: str = Query(...), registration_id: Optional[str
     if "@" not in clean_email or "." not in clean_email:
         raise HTTPException(status_code=400, detail="Please enter a valid email address.")
 
-    try:
-        sp_chk = await db.execute(
-            text("SELECT row_to_json(public.sp_check_entity_uniqueness(NULL, :email, 2))"),
-            {"email": clean_email}
-        )
-        sp_res = sp_chk.scalar()
-        if sp_res and sp_res.get("is_valid") is False and sp_res.get("email_conflict"):
-            return {
-                "status": "ERROR",
-                "valid": False,
-                "conflict": True,
-                "email_conflict": True,
-                "existing_entity_type": sp_res.get("existing_entity_type"),
-                "message": sp_res.get("message") or f"Email address {clean_email} is already registered with another account."
-            }
-    except Exception as sp_err:
-        pass
+    sp_res = await ProgressiveOnboardingService.check_entity_uniqueness_safe(
+        db, mobile=None, email=clean_email, target_user_type_ref_id=2
+    )
+    if sp_res and sp_res.get("is_valid") is False and sp_res.get("email_conflict"):
+        return {
+            "status": "ERROR",
+            "valid": False,
+            "conflict": True,
+            "email_conflict": True,
+            "existing_entity_type": sp_res.get("existing_entity_type"),
+            "message": sp_res.get("message") or f"Email address {clean_email} is already registered with another account."
+        }
 
     return {
         "status": "SUCCESS",
@@ -777,13 +828,17 @@ async def resume_draft(
 
 
 @router.post("/submit")
-async def submit_registration(payload: SubmitPayload, db: AsyncSession = Depends(get_db)):
+async def submit_registration(payload: SubmitPayload, request: Request, db: AsyncSession = Depends(get_db)):
+    comp_ctx = await _resolve_request_onboarding_company(request, db)
     res = await ProgressiveOnboardingService.submit_registration(
         db,
         payload.registration_id,
         target_user_type_ref_id=payload.user_type_ref_id,
         mapped_sd_id=payload.mapped_sd_id,
-        mapped_dist_id=payload.mapped_dist_id
+        mapped_dist_id=payload.mapped_dist_id,
+        company_id=comp_ctx.get("company_id"),
+        company_ref_id=comp_ctx.get("company_ref_id"),
+        tenant_id=comp_ctx.get("tenant_id"),
     )
     if res.get("status") == "ERROR":
         raise HTTPException(status_code=400, detail=res["message"])

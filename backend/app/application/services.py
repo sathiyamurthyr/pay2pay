@@ -2908,11 +2908,17 @@ class RetailerManagementService:
         return retailer
 
     @staticmethod
-    async def sync_verifications_to_retailers(db: AsyncSession, tenant_id: Optional[uuid.UUID] = None) -> int:
+    async def sync_verifications_to_retailers(
+        db: AsyncSession,
+        tenant_id: Optional[uuid.UUID] = None,
+        company_id: Optional[uuid.UUID] = None,
+        company_ref_id: Optional[int] = None,
+    ) -> int:
         """
         Synchronizes submitted retailer onboarding records from RetailerVerificationModel / RegistrationDraftModel
         into RetailerModel (and child contact, address, bank, KYC, wallet, approval models)
-        so that newly onboarded retailers immediately appear in the admin/distributor approval directory.
+        so that newly onboarded retailers immediately appear in the admin/distributor approval directory
+        with accurate company_id, company_ref_id, and tenant_id isolation.
         """
         from app.infrastructure.db.verification_models import RetailerVerificationModel
         from app.infrastructure.db.registration_models import (
@@ -2926,6 +2932,21 @@ class RetailerManagementService:
             return 0
 
         try:
+            all_companies = (
+                await db.execute(select(CompanyModel).where(CompanyModel.is_deleted == False))
+            ).scalars().all()
+            comp_by_pub = {c.public_id: c for c in all_companies if c.public_id}
+            comp_by_ref = {int(c.company_ref_id): c for c in all_companies if c.company_ref_id is not None}
+            comp_by_ten = {c.tenant_id: c for c in all_companies if c.tenant_id}
+
+            default_comp = None
+            if company_ref_id is not None and int(company_ref_id) in comp_by_ref:
+                default_comp = comp_by_ref[int(company_ref_id)]
+            elif company_id and company_id in comp_by_pub:
+                default_comp = comp_by_pub[company_id]
+            elif tenant_id and tenant_id in comp_by_ten:
+                default_comp = comp_by_ten[tenant_id]
+
             synced_count = 0
             for v in verifs:
                 clean_mobile = v.mobile_number.replace("+91", "").strip()
@@ -2945,6 +2966,49 @@ class RetailerManagementService:
                 )
                 existing_ret = (await db.execute(ret_chk_stmt)).scalars().first()
 
+                reg_id = v.registration_id
+                draft_rec = (await db.execute(select(RegistrationDraftModel).where(RegistrationDraftModel.registration_id == reg_id))).scalars().first()
+                draft_dd = (draft_rec.draft_data or {}) if draft_rec else {}
+
+                resolved_comp = None
+                if v.company_id and v.company_id in comp_by_pub:
+                    resolved_comp = comp_by_pub[v.company_id]
+                elif draft_rec and draft_rec.company_id and draft_rec.company_id in comp_by_pub:
+                    resolved_comp = comp_by_pub[draft_rec.company_id]
+                elif draft_dd.get("company_ref_id") is not None:
+                    try:
+                        resolved_comp = comp_by_ref.get(int(draft_dd["company_ref_id"]))
+                    except Exception:
+                        resolved_comp = None
+                elif v.tenant_id and v.tenant_id in comp_by_ten:
+                    resolved_comp = comp_by_ten[v.tenant_id]
+                elif existing_ret and existing_ret.company_ref_id is not None:
+                    resolved_comp = comp_by_ref.get(int(existing_ret.company_ref_id))
+                elif default_comp is not None:
+                    resolved_comp = default_comp
+
+                use_tenant = (
+                    (resolved_comp.tenant_id if resolved_comp and resolved_comp.tenant_id else None)
+                    or (v.tenant_id if v.tenant_id and str(v.tenant_id) != "00000000-0000-0000-0000-000000000001" else None)
+                    or (tenant_id if tenant_id and str(tenant_id) != "00000000-0000-0000-0000-000000000001" else None)
+                    or uuid.UUID("00000000-0000-0000-0000-000000000001")
+                )
+                use_company_id = (
+                    (resolved_comp.public_id if resolved_comp else None)
+                    or v.company_id
+                    or company_id
+                )
+                use_company_ref_id = (
+                    int(resolved_comp.company_ref_id)
+                    if resolved_comp and resolved_comp.company_ref_id is not None
+                    else company_ref_id
+                )
+                use_tenant_ref_id = (
+                    int(resolved_comp.tenant_ref_id)
+                    if resolved_comp and resolved_comp.tenant_ref_id is not None
+                    else None
+                )
+
                 v_status = (v.verification_status or "").upper()
                 if v_status in ("APPROVED", "ACTIVE"):
                     ret_status = "ACTIVE"
@@ -2956,14 +3020,12 @@ class RetailerManagementService:
                     ret_status = "PENDING_APPROVAL"
 
                 if not existing_ret:
-                    reg_id = v.registration_id
                     pan = (await db.execute(select(RegistrationPanModel).where(RegistrationPanModel.registration_id == reg_id))).scalars().first()
                     gst = (await db.execute(select(RegistrationGstModel).where(RegistrationGstModel.registration_id == reg_id))).scalars().first()
                     bank = (await db.execute(select(RegistrationBankModel).where(RegistrationBankModel.registration_id == reg_id))).scalars().first()
                     shop = (await db.execute(select(RegistrationShopModel).where(RegistrationShopModel.registration_id == reg_id))).scalars().first()
                     addr = (await db.execute(select(RegistrationAddressModel).where(RegistrationAddressModel.registration_id == reg_id))).scalars().first()
                     aadhaar_rec = (await db.execute(select(RegistrationAadhaarModel).where(RegistrationAadhaarModel.registration_id == reg_id).order_by(RegistrationAadhaarModel.created_date.desc()))).scalars().first()
-                    draft_rec = (await db.execute(select(RegistrationDraftModel).where(RegistrationDraftModel.registration_id == reg_id))).scalars().first()
 
                     reg_docs_q = await db.execute(select(RegistrationDocumentModel).where(RegistrationDocumentModel.registration_id == reg_id))
                     sync_docs = {d.doc_type: d.file_url for d in reg_docs_q.scalars().all() if d.doc_type and d.file_url}
@@ -2979,13 +3041,20 @@ class RetailerManagementService:
                             sync_docs["GST_CERT"] = dd["gst_certificate_url"]
 
                     new_ret_id = uuid.uuid4()
-                    use_tenant = v.tenant_id if (v.tenant_id and str(v.tenant_id) != "00000000-0000-0000-0000-000000000001") else (tenant_id or uuid.UUID("547aa7bb-a790-4fe2-bd5b-27214ed176c8"))
-                    ret_code = v.retailer_id if (v.retailer_id and v.retailer_id.startswith("P2P-R")) else f"P2P-R{random.randint(100000, 999999)}"
+                    cc_code = (resolved_comp.company_code or "").upper() if resolved_comp else ""
+                    code_prefix = "N4U-R" if cc_code == "NEAR4YOU" else ("SMSP-R" if cc_code == "SMSPAY" else "P2P-R")
+                    ret_code = (
+                        v.retailer_id
+                        if (v.retailer_id and (v.retailer_id.startswith("P2P-R") or v.retailer_id.startswith("N4U-R") or v.retailer_id.startswith("SMSP-R")))
+                        else f"{code_prefix}{clean_mobile[-6:] if len(clean_mobile) >= 6 else random.randint(100000, 999999)}"
+                    )
 
                     new_ret = RetailerModel(
                         public_id=new_ret_id,
                         tenant_id=use_tenant,
-                        company_id=use_tenant,
+                        tenant_ref_id=use_tenant_ref_id,
+                        company_id=use_company_id or use_tenant,
+                        company_ref_id=use_company_ref_id,
                         retailer_code=ret_code,
                         store_name=v.shop_name or (shop.shop_name if shop else None) or "Retailer Store",
                         legal_name=v.retailer_name or (pan.pan_holder_name if pan else "Retailer Partner"),
@@ -2993,20 +3062,27 @@ class RetailerManagementService:
                         business_category=shop.category if shop else "Recharge & FinTech",
                         store_type="PHYSICAL",
                         status=ret_status,
+                        is_active=(ret_status == "ACTIVE"),
                         created_by="Self-Onboarding Registration",
                         mpin_hash=(draft_rec.draft_data or {}).get("mpin_hash") if draft_rec else None,
                         is_deleted=False
                     )
                     db.add(new_ret)
+                    if use_company_id and not v.company_id:
+                        v.company_id = use_company_id
+                    if use_tenant and (not v.tenant_id or str(v.tenant_id) == "00000000-0000-0000-0000-000000000001"):
+                        v.tenant_id = use_tenant
+                    if not v.retailer_id or v.retailer_id.startswith("RET-"):
+                        v.retailer_id = ret_code
 
                     contact = RetailerContactModel(
                         public_id=uuid.uuid4(),
                         tenant_id=use_tenant,
-                        company_id=use_tenant,
+                        company_id=use_company_id or use_tenant,
                         retailer_id=new_ret_id,
                         primary_contact=v.retailer_name,
                         mobile=clean_mobile,
-                        email=v.email or f"{clean_mobile}@pay2pay.in",
+                        email=v.email or f"{clean_mobile}@near4you.store",
                         created_by="Self-Onboarding Registration"
                     )
                     db.add(contact)
@@ -3014,7 +3090,7 @@ class RetailerManagementService:
                     address = RetailerAddressModel(
                         public_id=uuid.uuid4(),
                         tenant_id=use_tenant,
-                        company_id=use_tenant,
+                        company_id=use_company_id or use_tenant,
                         retailer_id=new_ret_id,
                         state=addr.state if addr else (v.state or "Tamil Nadu"),
                         city=addr.city if addr else (v.district or "Chennai"),
@@ -3027,7 +3103,7 @@ class RetailerManagementService:
                     bank_obj = RetailerBankModel(
                         public_id=uuid.uuid4(),
                         tenant_id=use_tenant,
-                        company_id=use_tenant,
+                        company_id=use_company_id or use_tenant,
                         retailer_id=new_ret_id,
                         settlement_bank_name=bank.name_at_bank if bank else "Settlement Bank",
                         account_holder=bank.name_at_bank if bank else v.retailer_name,
@@ -3041,7 +3117,7 @@ class RetailerManagementService:
                     kyc_obj = RetailerKycModel(
                         public_id=uuid.uuid4(),
                         tenant_id=use_tenant,
-                        company_id=use_tenant,
+                        company_id=use_company_id or use_tenant,
                         retailer_id=new_ret_id,
                         pan_number=(v.pan_number or (pan.pan_number if pan else None) or "").upper(),
                         gst_number=(v.gst_number or (gst.gst_number if gst else None) or "").upper(),
@@ -3057,7 +3133,7 @@ class RetailerManagementService:
                     wallet_obj = RetailerWalletModel(
                         public_id=uuid.uuid4(),
                         tenant_id=use_tenant,
-                        company_id=use_tenant,
+                        company_id=use_company_id or use_tenant,
                         retailer_id=new_ret_id,
                         wallet_balance=0.0,
                         daily_transaction_limit=5000000.0,
@@ -3069,7 +3145,7 @@ class RetailerManagementService:
                     approval_obj = RetailerApprovalModel(
                         public_id=uuid.uuid4(),
                         tenant_id=use_tenant,
-                        company_id=use_tenant,
+                        company_id=use_company_id or use_tenant,
                         retailer_id=new_ret_id,
                         request_type="ONBOARDING",
                         status="APPROVED" if ret_status == "ACTIVE" else "PENDING",
@@ -3080,12 +3156,12 @@ class RetailerManagementService:
                     history_obj = RetailerStatusHistoryModel(
                         public_id=uuid.uuid4(),
                         tenant_id=use_tenant,
-                        company_id=use_tenant,
+                        company_id=use_company_id or use_tenant,
                         retailer_id=new_ret_id,
                         previous_status="DRAFT",
                         new_status=ret_status,
                         reason="Self-Registration Submission",
-                        changed_by_email="system@pay2pay.in",
+                        changed_by_email="system@sathus.in",
                         created_by="Self-Onboarding Registration"
                     )
                     db.add(history_obj)
@@ -3100,12 +3176,12 @@ class RetailerManagementService:
                             user_id=new_ret_id,
                             mobile_number=clean_mob,
                             full_name=v.retailer_name or (pan.pan_holder_name if pan else "Retailer Partner"),
-                            email=v.email or f"{clean_mob}@pay2pay.in",
+                            email=v.email or f"{clean_mob}@near4you.store",
                             password_hash=pass_hash or "",
                             role="RETAILER",
                             account_status="ACTIVE" if ret_status == "ACTIVE" else "PENDING_APPROVAL",
                             tenant_id=use_tenant,
-                            company_id=use_tenant
+                            company_id=use_company_id or use_tenant,
                         )
                         db.add(new_auth)
                     else:
@@ -3113,11 +3189,21 @@ class RetailerManagementService:
                             auth_chk.password_hash = pass_hash
                         if ret_status == "ACTIVE":
                             auth_chk.account_status = "ACTIVE"
+                        if use_company_id:
+                            auth_chk.company_id = use_company_id
 
                     synced_count += 1
                 else:
+                    if existing_ret.company_ref_id is None and use_company_ref_id is not None:
+                        existing_ret.company_ref_id = use_company_ref_id
+                        existing_ret.company_id = use_company_id or existing_ret.company_id
+                        existing_ret.tenant_id = use_tenant or existing_ret.tenant_id
+                        synced_count += 1
+                    if use_company_id and not v.company_id:
+                        v.company_id = use_company_id
                     if existing_ret.status == "PENDING_APPROVAL" and ret_status == "ACTIVE":
                         existing_ret.status = "ACTIVE"
+                        existing_ret.is_active = True
                         synced_count += 1
                     # Ensure AuthUserModel exists and is active
                     from app.infrastructure.db.auth_models import AuthUserModel

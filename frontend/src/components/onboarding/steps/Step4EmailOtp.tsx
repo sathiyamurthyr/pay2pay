@@ -88,28 +88,28 @@ export const Step4EmailOtp: React.FC<Step4Props> = ({ registrationId, email, onS
   return (
     <div className="space-y-5 select-none">
       <div className="text-center">
-        <h2 className="text-2xl font-black text-slate-900 dark:text-white tracking-tight">
+        <h2 className="text-2xl font-black text-[#292329] tracking-tight">
           Verify Email OTP
         </h2>
-        <p className="text-xs font-semibold text-[#8A8288] dark:text-[#625B60] mt-1">
+        <p className="text-xs font-semibold text-[#625B60] mt-1">
           Code dispatched to{" "}
-          <span className="font-extrabold text-blue-600 dark:text-blue-400">
+          <span className="font-extrabold text-[#A20A3A]">
             {activeEmail}
           </span>
         </p>
       </div>
 
       {/* ── Live Email Notification Banner ── */}
-      <div className="p-3.5 rounded-2xl bg-violet-500/10 border border-violet-500/30 flex items-center justify-between gap-3">
+      <div className="p-3.5 rounded-2xl bg-[#FAF8F9] border border-[#FF9933]/40 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-xl bg-violet-500/20 flex items-center justify-center shrink-0">
-            <Mail className="w-4 h-4 text-violet-600 dark:text-violet-400" />
+          <div className="w-8 h-8 rounded-xl bg-[#FF9933]/15 flex items-center justify-center shrink-0">
+            <Mail className="w-4 h-4 text-[#A20A3A]" />
           </div>
           <div>
-            <p className="text-[11px] font-extrabold text-violet-700 dark:text-violet-400 uppercase tracking-wider">
+            <p className="text-[11px] font-extrabold text-[#A20A3A] uppercase tracking-wider">
               Live Email OTP Dispatched
             </p>
-            <p className="text-xs font-semibold text-violet-800 dark:text-violet-300">
+            <p className="text-xs font-semibold text-[#292329]">
               Check your inbox at {activeEmail}
             </p>
           </div>
@@ -126,7 +126,7 @@ export const Step4EmailOtp: React.FC<Step4Props> = ({ registrationId, email, onS
       <form onSubmit={handleVerify} className="space-y-4">
         {/* 6-Digit OTP Box Matrix */}
         <div>
-          <label className="block text-xs font-bold text-slate-700 dark:text-[#292329] mb-2 text-center">
+          <label className="block text-xs font-bold text-[#292329] mb-2 text-center">
             Enter 6-Digit Email OTP <span className="text-red-500">*</span>
           </label>
           <div className="flex items-center justify-center gap-2" onPaste={handlePaste}>
@@ -142,10 +142,10 @@ export const Step4EmailOtp: React.FC<Step4Props> = ({ registrationId, email, onS
                 onKeyDown={(e) => handleKeyDown(idx, e)}
                 className={`text-center text-xl font-black rounded-xl border-2 transition-all focus:outline-none
                   ${digit
-                    ? "border-violet-500 bg-violet-50 dark:bg-violet-950/30 text-violet-700 dark:text-violet-300"
-                    : "border-slate-200 dark:border-[#E8E2E5] bg-slate-50 dark:bg-[#FFFFFF] text-slate-900 dark:text-white"
+                    ? "border-[#A20A3A] bg-[#FAF8F9] text-[#A20A3A]"
+                    : "border-[#E8E2E5] bg-[#FFFFFF] text-[#292329]"
                   }
-                  focus:border-violet-500 focus:ring-2 focus:ring-violet-500/20`}
+                  focus:border-[#A20A3A] focus:ring-2 focus:ring-[#A20A3A]/20`}
                 style={{ width: 44, height: 52 }}
               />
             ))}
@@ -153,10 +153,10 @@ export const Step4EmailOtp: React.FC<Step4Props> = ({ registrationId, email, onS
         </div>
 
         {/* Countdown / Resend */}
-        <div className="flex items-center justify-end text-xs font-bold text-[#8A8288]">
+        <div className="flex items-center justify-end text-xs font-bold text-[#625B60]">
           {countdown > 0 ? (
             <span>
-              Resend in <strong className="text-blue-500">{countdown}s</strong>
+              Resend in <strong className="text-[#A20A3A]">{countdown}s</strong>
             </span>
           ) : (
             <button
@@ -179,7 +179,7 @@ export const Step4EmailOtp: React.FC<Step4Props> = ({ registrationId, email, onS
                   setErrorMsg("Network error while resending OTP.");
                 }
               }}
-              className="text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 cursor-pointer"
+              className="text-[#A20A3A] hover:underline flex items-center gap-1 cursor-pointer"
             >
               <RefreshCw className="w-3 h-3" />
               <span>Resend Email OTP</span>
@@ -191,7 +191,7 @@ export const Step4EmailOtp: React.FC<Step4Props> = ({ registrationId, email, onS
         <button
           type="submit"
           disabled={loading || otpValue.length !== 6}
-          className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-[#A20A3A] to-[#85072F] text-white text-sm font-extrabold shadow-lg shadow-blue-600/25 hover:from-blue-700 transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+          className="w-full py-3.5 rounded-2xl bg-[#A20A3A] hover:bg-[#85072F] text-white text-sm font-extrabold shadow-lg shadow-[#A20A3A]/20 transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
         >
           {loading ? (
             <>

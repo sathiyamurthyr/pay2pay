@@ -69,25 +69,25 @@ function SuccessScreen({ appRef, estimatedApproval = "Usually within 2–24 hour
           </div>
         </div>
         <div className="text-center">
-          <h2 className="text-xl font-black text-slate-900 dark:text-white tracking-tight">
+          <h2 className="text-xl font-black text-[#292329] tracking-tight">
             Application Submitted Successfully
           </h2>
-          <p className="text-xs font-medium text-[#8A8288] dark:text-[#625B60] mt-1">
+          <p className="text-xs font-medium text-[#625B60] mt-1">
             Your application is now under review by the Near4You compliance team.
           </p>
         </div>
       </div>
 
       {/* ── Application ID ───────────────────────────────── */}
-      <div className="px-4 py-3 rounded-xl bg-blue-50 dark:bg-[#FAF8F9] border-2 border-blue-200 dark:border-[#E8E2E5]">
-        <p className="text-[10px] font-bold text-[#8A8288] dark:text-[#625B60] uppercase tracking-widest mb-1.5">
+      <div className="px-4 py-3 rounded-xl bg-[#FAF8F9] border-2 border-[#E8E2E5]">
+        <p className="text-[10px] font-bold text-[#625B60] uppercase tracking-widest mb-1.5">
           Application ID
         </p>
         <div className="flex items-center justify-between gap-2">
-          <p className="text-sm font-black text-slate-900 dark:text-white font-mono tracking-wider">{appId}</p>
+          <p className="text-sm font-black text-[#292329] font-mono tracking-wider">{appId}</p>
           <button
             onClick={copyRef}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 text-white text-[10px] font-bold hover:bg-blue-700 transition-colors"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#A20A3A] text-white text-[10px] font-bold hover:bg-[#85072F] transition-colors cursor-pointer"
           >
             {copied
               ? <><CheckCheck className="w-3 h-3" /> Copied</>
@@ -102,22 +102,22 @@ function SuccessScreen({ appRef, estimatedApproval = "Usually within 2–24 hour
           <div
             key={label}
             className={`px-3 py-2.5 rounded-xl border flex flex-col gap-1 ${
-              color === "emerald" ? "bg-emerald-50 border-emerald-200 dark:bg-emerald-500/10 dark:border-emerald-500/25" :
-              color === "amber"   ? "bg-amber-50  border-amber-200  dark:bg-amber-500/10  dark:border-amber-500/25"  :
-              color === "blue"    ? "bg-blue-50   border-blue-200   dark:bg-blue-500/10   dark:border-blue-500/25"   :
-                                   "bg-purple-50  border-purple-200  dark:bg-purple-500/10  dark:border-purple-500/25"
+              color === "emerald" ? "bg-emerald-50 border-emerald-200" :
+              color === "amber"   ? "bg-[#FFF7ED] border-[#FF9933]/40" :
+              color === "blue"    ? "bg-[#FAF8F9] border-[#A20A3A]/25" :
+                                   "bg-[#FAF8F9] border-[#E8E2E5]"
             }`}
           >
             <div className={`flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide ${
-              color === "emerald" ? "text-emerald-700 dark:text-emerald-400" :
-              color === "amber"   ? "text-amber-700   dark:text-amber-400"   :
-              color === "blue"    ? "text-blue-700    dark:text-blue-400"    :
-                                   "text-purple-700   dark:text-purple-400"
+              color === "emerald" ? "text-emerald-700" :
+              color === "amber"   ? "text-[#B45309]"   :
+              color === "blue"    ? "text-[#A20A3A]"   :
+                                   "text-[#A20A3A]"
             }`}>
               {icon}
               {label}
             </div>
-            <p className="text-xs font-extrabold text-slate-800 dark:text-white leading-tight">{value}</p>
+            <p className="text-xs font-extrabold text-[#292329] leading-tight">{value}</p>
           </div>
         ))}
       </div>
@@ -125,11 +125,11 @@ function SuccessScreen({ appRef, estimatedApproval = "Usually within 2–24 hour
       {/* ── What Happens Next card ────────────────────────── */}
       <div
         className="rounded-xl border-2 overflow-hidden"
-        style={{ background: "#EFF6FF", borderColor: "#3B82F6" }}
+        style={{ background: "#FAF8F9", borderColor: "#A20A3A" }}
       >
-        <div className="px-4 pt-3 pb-2 border-b border-blue-200" style={{ background: "#DBEAFE" }}>
-          <h3 className="text-sm font-extrabold text-blue-900 flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4 text-blue-600 shrink-0" />
+        <div className="px-4 pt-3 pb-2 border-b border-[#E8E2E5]" style={{ background: "#FFFFFF" }}>
+          <h3 className="text-sm font-extrabold text-[#A20A3A] flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-[#A20A3A] shrink-0" />
             What happens next?
           </h3>
         </div>
@@ -141,18 +141,18 @@ function SuccessScreen({ appRef, estimatedApproval = "Usually within 2–24 hour
             "After approval, DMT, AEPS, BBPS, Wallet and UPI services will be enabled automatically.",
           ].map((line, i) => (
             <li key={i} className="flex items-start gap-2.5">
-              <span className="mt-0.5 w-4 h-4 rounded-full bg-blue-600 text-white flex items-center justify-center text-[9px] font-black shrink-0">
+              <span className="mt-0.5 w-4 h-4 rounded-full bg-[#A20A3A] text-white flex items-center justify-center text-[9px] font-black shrink-0">
                 {i + 1}
               </span>
-              <p className="text-xs font-semibold text-blue-900 leading-relaxed">{line}</p>
+              <p className="text-xs font-semibold text-[#292329] leading-relaxed">{line}</p>
             </li>
           ))}
         </ul>
       </div>
 
       {/* ── Onboarding Progress Timeline ─────────────────── */}
-      <div className="px-4 py-3 rounded-xl bg-slate-50 dark:bg-[#FAF8F9] border border-slate-200 dark:border-[#E8E2E5]">
-        <p className="text-[10px] font-black text-[#8A8288] uppercase tracking-widest mb-3">Onboarding Progress</p>
+      <div className="px-4 py-3 rounded-xl bg-[#FAF8F9] border border-[#E8E2E5]">
+        <p className="text-[10px] font-black text-[#625B60] uppercase tracking-widest mb-3">Onboarding Progress</p>
         <div className="space-y-2">
           {timelineItems.map(({ label, status }) => (
             <div key={label} className="flex items-center gap-2.5">
@@ -161,25 +161,25 @@ function SuccessScreen({ appRef, estimatedApproval = "Usually within 2–24 hour
                   <CheckCircle2 className="w-3 h-3 text-white" strokeWidth={3} />
                 </div>
               ) : status === "pending" ? (
-                <div className="w-5 h-5 rounded-full bg-amber-400 flex items-center justify-center shrink-0">
+                <div className="w-5 h-5 rounded-full bg-[#FF9933] flex items-center justify-center shrink-0">
                   <Clock className="w-3 h-3 text-white" strokeWidth={2.5} />
                 </div>
               ) : (
-                <div className="w-5 h-5 rounded-full border-2 border-slate-300 dark:border-slate-600 shrink-0" />
+                <div className="w-5 h-5 rounded-full border-2 border-[#D4CCD0] shrink-0" />
               )}
               <span className={`text-xs font-semibold ${
-                status === "done"    ? "text-emerald-700 dark:text-emerald-400" :
-                status === "pending" ? "text-amber-700 dark:text-amber-400" :
-                                      "text-[#625B60] dark:text-slate-600"
+                status === "done"    ? "text-emerald-700" :
+                status === "pending" ? "text-[#B45309]"   :
+                                      "text-[#625B60]"
               }`}>
                 {status === "done" ? "✓ " : status === "pending" ? "⏳ " : "○ "}
                 {label}
               </span>
               {status === "done" && (
-                <span className="ml-auto text-[9px] font-bold text-emerald-600 dark:text-emerald-500 uppercase tracking-wide">Completed</span>
+                <span className="ml-auto text-[9px] font-bold text-emerald-600 uppercase tracking-wide">Completed</span>
               )}
               {status === "pending" && (
-                <span className="ml-auto text-[9px] font-bold text-amber-600 dark:text-amber-500 uppercase tracking-wide">Pending</span>
+                <span className="ml-auto text-[9px] font-bold text-[#FF9933] uppercase tracking-wide">Pending</span>
               )}
               {status === "upcoming" && (
                 <span className="ml-auto text-[9px] font-bold text-[#625B60] uppercase tracking-wide">Upcoming</span>
@@ -194,7 +194,7 @@ function SuccessScreen({ appRef, estimatedApproval = "Usually within 2–24 hour
         {/* Primary */}
         <button
           onClick={() => (window.location.href = "/login")}
-          className="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white text-sm font-extrabold transition-colors flex items-center justify-center gap-2 shadow-md shadow-blue-600/20"
+          className="w-full py-3 rounded-xl bg-[#A20A3A] hover:bg-[#85072F] text-white text-sm font-extrabold transition-colors flex items-center justify-center gap-2 shadow-md shadow-[#A20A3A]/20 cursor-pointer"
         >
           <LogIn className="w-4 h-4" />
           Sign In
@@ -203,9 +203,9 @@ function SuccessScreen({ appRef, estimatedApproval = "Usually within 2–24 hour
         {/* Secondary */}
         <button
           onClick={() => (window.location.href = `/track?id=${appId}`)}
-          className="w-full py-3 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#F5F2F4] dark:hover:bg-slate-700 text-slate-800 dark:text-white text-sm font-bold transition-colors flex items-center justify-center gap-2 border border-slate-200 dark:border-[#E8E2E5]"
+          className="w-full py-3 rounded-xl bg-[#FAF8F9] hover:bg-[#F3EEF0] text-[#292329] text-sm font-bold transition-colors flex items-center justify-center gap-2 border border-[#E8E2E5] cursor-pointer"
         >
-          <BadgeCheck className="w-4 h-4 text-blue-600" />
+          <BadgeCheck className="w-4 h-4 text-[#A20A3A]" />
           Track Application
         </button>
 
@@ -213,9 +213,9 @@ function SuccessScreen({ appRef, estimatedApproval = "Usually within 2–24 hour
         <button
           type="button"
           onClick={() => openContactSupportModal(appId)}
-          className="w-full py-3 rounded-xl bg-transparent border-2 border-slate-300 dark:border-[#E8E2E5] hover:border-blue-400 text-slate-600 dark:text-[#292329] text-sm font-bold transition-colors flex items-center justify-center gap-2"
+          className="w-full py-3 rounded-xl bg-white border-2 border-[#E8E2E5] hover:border-[#A20A3A] text-[#292329] text-sm font-bold transition-colors flex items-center justify-center gap-2 cursor-pointer"
         >
-          <Headphones className="w-4 h-4 text-blue-500" />
+          <Headphones className="w-4 h-4 text-[#FF9933]" />
           Contact Support
         </button>
       </div>

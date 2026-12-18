@@ -91,21 +91,21 @@ export const RetailerVerificationDashboard: React.FC = () => {
       {/* Top Header */}
       <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200">
         <div>
-          <h1 className="text-xl sm:text-2xl font-black text-slate-900 flex items-center gap-2.5 tracking-tight">
-            <ShieldCheck className="w-7 h-7 text-blue-600" />
+          <h1 className="text-xl sm:text-2xl font-black text-[#292329] flex items-center gap-2.5 tracking-tight">
+            <ShieldCheck className="w-7 h-7 text-[#A20A3A]" />
             Retailer Verification & Approval Portal
           </h1>
-          <p className="text-xs font-semibold text-slate-500 mt-1">
+          <p className="text-xs font-semibold text-[#625B60] mt-1">
             Enterprise Compliance Dashboard for NSDL, UIDAI, and Cashfree Retailer Verification Audits.
           </p>
         </div>
 
         <div className="flex items-center gap-3">
-          <div className="relative px-3.5 py-2 rounded-2xl bg-slate-50 border border-slate-200 flex items-center gap-2 text-xs font-extrabold text-slate-700 shadow-2xs">
-            <Bell className="w-4 h-4 text-blue-600" />
+          <div className="relative px-3.5 py-2 rounded-2xl bg-[#FAF8F9] border border-[#E8E2E5] flex items-center gap-2 text-xs font-extrabold text-[#292329] shadow-2xs">
+            <Bell className="w-4 h-4 text-[#A20A3A]" />
             <span>Notifications</span>
             {unreadNotifs > 0 && (
-              <span className="px-2 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-black">
+              <span className="px-2 py-0.5 rounded-full bg-[#A20A3A] text-white text-[10px] font-black">
                 {unreadNotifs}
               </span>
             )}
@@ -113,10 +113,10 @@ export const RetailerVerificationDashboard: React.FC = () => {
           <button
             onClick={fetchRequests}
             disabled={loading}
-            className="p-2.5 rounded-2xl bg-slate-50 border border-slate-200 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition-colors shadow-2xs disabled:opacity-50"
+            className="p-2.5 rounded-2xl bg-[#FAF8F9] border border-[#E8E2E5] hover:bg-white text-[#292329] transition-colors shadow-2xs disabled:opacity-50"
             title="Refresh Requests"
           >
-            <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin text-blue-600" : ""}`} />
+            <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin text-[#A20A3A]" : ""}`} />
           </button>
         </div>
       </div>
@@ -131,8 +131,8 @@ export const RetailerVerificationDashboard: React.FC = () => {
               onClick={() => setActiveTab(tab.id)}
               className={`px-4 py-2.5 rounded-2xl text-xs font-black shrink-0 transition-all flex items-center gap-2 ${
                 isActive
-                  ? "bg-blue-600 text-white shadow-md shadow-blue-600/25 ring-2 ring-blue-400 font-extrabold"
-                  : "bg-slate-50 border border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-100"
+                  ? "bg-[#A20A3A] text-white shadow-md shadow-[#A20A3A]/20 ring-2 ring-[#FF9933]/40 font-extrabold"
+                  : "bg-[#FAF8F9] border border-[#E8E2E5] text-[#625B60] hover:text-[#292329] hover:bg-white"
               }`}
             >
               <span>{tab.label}</span>
@@ -191,41 +191,41 @@ export const RetailerVerificationDashboard: React.FC = () => {
               {loading ? (
                 <tr>
                   <td colSpan={7} className="px-6 py-12 text-center text-slate-500 font-bold">
-                    <RefreshCw className="h-6 w-6 animate-spin mx-auto mb-2 text-blue-600" />
+                    <RefreshCw className="h-6 w-6 animate-spin mx-auto mb-2 text-[#A20A3A]" />
                     Loading verification requests...
                   </td>
                 </tr>
               ) : requests.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-6 py-12 text-center text-slate-500 font-bold">
-                    No retailer verification requests found under <span className="text-blue-600 font-extrabold">{activeTab}</span> status.
+                  <td colSpan={7} className="px-6 py-12 text-center text-[#625B60] font-bold">
+                    No retailer verification requests found under <span className="text-[#A20A3A] font-extrabold">{activeTab}</span> status.
                   </td>
                 </tr>
               ) : (
                 requests.map((item) => (
-                  <tr key={item.verification_id} className="hover:bg-slate-50/80 transition-colors">
+                  <tr key={item.verification_id} className="hover:bg-[#FAF8F9] transition-colors">
                     <td className="px-6 py-4">
                       <div className="flex items-center gap-3">
-                        <div className="w-9 h-9 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center font-bold text-blue-600 shrink-0">
+                        <div className="w-9 h-9 rounded-xl bg-[#FAF8F9] border border-[#E8E2E5] flex items-center justify-center font-bold text-[#A20A3A] shrink-0">
                           {item.is_business ? <Building2 className="w-4 h-4" /> : <User className="w-4 h-4" />}
                         </div>
                         <div>
-                          <p className="font-extrabold text-slate-900">{item.retailer_name}</p>
-                          <p className="text-[11px] text-slate-500">{item.shop_name}</p>
+                          <p className="font-extrabold text-[#292329]">{item.retailer_name}</p>
+                          <p className="text-[11px] text-[#625B60]">{item.shop_name}</p>
                         </div>
                       </div>
                     </td>
 
                     <td className="px-6 py-4">
-                      <p className="font-extrabold text-slate-800">+91 {item.mobile_number}</p>
-                      <p className="text-[11px] text-slate-500">{item.email || "N/A"}</p>
+                      <p className="font-extrabold text-[#292329]">+91 {item.mobile_number}</p>
+                      <p className="text-[11px] text-[#625B60]">{item.email || "N/A"}</p>
                     </td>
 
                     <td className="px-6 py-4">
                       <span className={`px-2.5 py-1 rounded-xl text-[10px] font-black uppercase border ${
                         item.is_business
-                          ? "bg-purple-50 border-purple-200 text-purple-700"
-                          : "bg-blue-50 border-blue-200 text-blue-700"
+                          ? "bg-[#FFF5EB] border-[#FF9933]/40 text-[#B45309]"
+                          : "bg-[#FAF8F9] border-[#A20A3A]/30 text-[#A20A3A]"
                       }`}>
                         {item.is_business ? "Business Entity" : "Individual"}
                       </span>
@@ -260,7 +260,7 @@ export const RetailerVerificationDashboard: React.FC = () => {
                     <td className="px-6 py-4 text-right">
                       <button
                         onClick={() => handleOpenDetail(item.verification_id)}
-                        className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-black text-xs shadow-xs transition-all flex items-center gap-1.5 ml-auto"
+                        className="px-3.5 py-1.5 rounded-xl bg-[#A20A3A] hover:bg-[#85072F] text-white font-black text-xs shadow-xs transition-all flex items-center gap-1.5 ml-auto cursor-pointer"
                       >
                         <Eye className="w-3.5 h-3.5" />
                         <span>Review 360</span>
