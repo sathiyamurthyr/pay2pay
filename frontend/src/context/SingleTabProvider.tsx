@@ -9,8 +9,12 @@ import { getAuthToken } from "@/context/SessionSecurityProvider";
 import { getInFlightFinancialTransactions } from "@/lib/recovery-manager";
 import {
   buildBroadcastChannelName,
+  getCurrentTabOwnershipState,
   getInMemoryTabId,
-  hasActiveCriticalTabWorkflow,
+  hasTabUserInteracted,
+  isIntentionalTabExit,
+  markIntentionalTabExit,
+  markTabUserInteracted,
   resolveTabPortalFromLocation,
   setCurrentTabOwnershipState,
   setCurrentTabPortalContext,
@@ -255,15 +259,6 @@ export const SingleTabProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       void sendHeartbeat();
     }, HEARTBEAT_INTERVAL_MS);
 
-    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
-      if (stateRef.current !== "ACTIVE") return;
-      const inFlight = getInFlightFinancialTransactions();
-      if (inFlight.length > 0 || hasActiveCriticalTabWorkflow()) {
-        e.preventDefault();
-        e.returnValue = "";
-      }
-    };
-
     const handlePageHide = () => {
       releaseServerOwnership();
     };
@@ -280,7 +275,6 @@ export const SingleTabProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
     });
 
-    window.addEventListener("beforeunload", handleBeforeUnload);
     window.addEventListener("pagehide", handlePageHide);
     window.addEventListener("unload", handlePageHide);
     window.addEventListener("online", handleOnline);
@@ -289,7 +283,6 @@ export const SingleTabProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       mountedRef.current = false;
       clearTimeout(initTimer);
       if (hbTimerRef.current) clearInterval(hbTimerRef.current);
-      window.removeEventListener("beforeunload", handleBeforeUnload);
       window.removeEventListener("pagehide", handlePageHide);
       window.removeEventListener("unload", handlePageHide);
       window.removeEventListener("online", handleOnline);
@@ -300,6 +293,73 @@ export const SingleTabProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       bcRef.current = null;
     };
   }, [authLoading, claimServerOwnership, releaseServerOwnership, sendHeartbeat, tabId, updateState, userScope]);
+
+  // Persistent global beforeunload protection for active authenticated tabs:
+  // - Registered after user interaction (or existing browser userActivation)
+  // - Independent of route changes and component re-renders (keyed only by isAuthenticated)
+  // - Never triggers on blocked secondary tabs or deliberate logout
+  // - Does NOT release ownership on beforeunload; pagehide/unload releases only after Leave confirmation
+  const isAuthenticated = Boolean(userScope && !authLoading);
+  const isAuthenticatedRef = useRef<boolean>(isAuthenticated);
+  isAuthenticatedRef.current = isAuthenticated;
+
+  useEffect(() => {
+    if (!isAuthenticated || typeof window === "undefined") return;
+    markIntentionalTabExit(false);
+
+    let beforeUnloadAttached = false;
+    const handleBeforeUnload = (event: BeforeUnloadEvent): string | undefined => {
+      if (!isAuthenticatedRef.current) return undefined;
+      if (isIntentionalTabExit()) return undefined;
+      if (stateRef.current !== "ACTIVE" && getCurrentTabOwnershipState() !== "ACTIVE") {
+        return undefined;
+      }
+      event.preventDefault();
+      event.returnValue = "";
+      return "";
+    };
+
+    const registerBeforeUnload = () => {
+      if (beforeUnloadAttached) return;
+      beforeUnloadAttached = true;
+      window.addEventListener("beforeunload", handleBeforeUnload);
+    };
+
+    const interactionEvents: Array<keyof WindowEventMap> = [
+      "pointerdown",
+      "mousedown",
+      "keydown",
+      "touchstart",
+      "input",
+      "click",
+    ];
+
+    const onFirstInteraction = () => {
+      markTabUserInteracted();
+      registerBeforeUnload();
+      interactionEvents.forEach((evt) => {
+        window.removeEventListener(evt, onFirstInteraction, true);
+      });
+    };
+
+    if (hasTabUserInteracted()) {
+      registerBeforeUnload();
+    } else {
+      interactionEvents.forEach((evt) => {
+        window.addEventListener(evt, onFirstInteraction, { capture: true, passive: true });
+      });
+    }
+
+    return () => {
+      interactionEvents.forEach((evt) => {
+        window.removeEventListener(evt, onFirstInteraction, true);
+      });
+      if (beforeUnloadAttached) {
+        window.removeEventListener("beforeunload", handleBeforeUnload);
+        beforeUnloadAttached = false;
+      }
+    };
+  }, [isAuthenticated]);
 
   const portalLabel = portal === "ADMIN" ? "Admin Portal" : "Retailer Portal";
   const inFlightTxns = getInFlightFinancialTransactions();

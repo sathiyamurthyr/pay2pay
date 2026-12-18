@@ -99,17 +99,38 @@ async function startSingleTabProxyServer() {
       }
 
       if (pathname.includes('/auth/me')) {
+        const isAdminPortal =
+          String(req.headers['x-portal-context'] || '').toUpperCase() === 'ADMIN' ||
+          String(req.headers['referer'] || '').includes('/admin');
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(
-          JSON.stringify({
-            authenticated: true,
-            id: '11111111-1111-1111-1111-111111111111',
-            user_ref_id: 101,
-            user_type_ref_id: 2,
-            company_ref_id: 1,
-            role: 'RETAILER',
-            full_name: 'Sathus Retailer',
-          })
+          JSON.stringify(
+            isAdminPortal
+              ? {
+                  authenticated: true,
+                  id: '33333333-3333-3333-3333-333333333333',
+                  public_id: '33333333-3333-3333-3333-333333333333',
+                  user_ref_id: 201,
+                  user_type_ref_id: 1,
+                  company_ref_id: 1,
+                  role: 'PLATFORM_ADMIN',
+                  roles: ['PLATFORM_ADMIN', 'ADMIN'],
+                  user_type: 'ADMIN',
+                  full_name: 'Sathus Admin',
+                }
+              : {
+                  authenticated: true,
+                  id: '11111111-1111-1111-1111-111111111111',
+                  public_id: '11111111-1111-1111-1111-111111111111',
+                  user_ref_id: 101,
+                  user_type_ref_id: 2,
+                  company_ref_id: 1,
+                  role: 'RETAILER',
+                  roles: ['RETAILER'],
+                  user_type: 'RETAILER',
+                  full_name: 'Sathus Retailer',
+                }
+          )
         );
         return;
       }
@@ -230,7 +251,29 @@ test.describe('Enterprise Single Browser Tab Enforcement', () => {
       // 3. Original Tab 1 MUST remain active and unblocked
       await expect(tab1.getByTestId('single-tab-blocked-screen')).toBeHidden();
 
-      // 4. Leave/close Tab 1 -> real sendBeacon / keepalive release hits server & BroadcastChannel notifies Tab 2
+      // 3b. Closing a blocked secondary tab must NOT trigger beforeunload confirmation (even after interaction)
+      let blockedTabPromptCount = 0;
+      tab2.on('dialog', async (dialog) => {
+        if (dialog.type() === 'beforeunload') {
+          blockedTabPromptCount += 1;
+          await dialog.accept();
+        }
+      });
+      await tab2.getByRole('button', { name: /Continue Here/i }).click();
+      await expect(tab2.getByTestId('single-tab-blocked-screen')).toBeVisible();
+      const tab2Duplicate = await context.newPage();
+      await tab2Duplicate.goto(`${serverCtrl.baseOrigin}/retailer/notifications`, { waitUntil: 'domcontentloaded' });
+      await expect(tab2Duplicate.getByTestId('single-tab-blocked-screen')).toBeVisible({ timeout: 15000 });
+      await tab2Duplicate.locator('body').click().catch(() => {});
+      await tab2Duplicate.close({ runBeforeUnload: true });
+      expect(blockedTabPromptCount).toBe(0);
+
+      // 4. Leave/close Tab 1 (accepting beforeunload if active) -> release hits server & BroadcastChannel notifies Tab 2
+      tab1.on('dialog', async (dialog) => {
+        if (dialog.type() === 'beforeunload') {
+          await dialog.accept();
+        }
+      });
       await tab1.goto('about:blank', { waitUntil: 'domcontentloaded' });
       await expect.poll(() => serverCtrl.getReleaseCount(), { timeout: 5000 }).toBeGreaterThan(0);
       await tab1.close();
@@ -259,12 +302,31 @@ test.describe('Enterprise Single Browser Tab Enforcement', () => {
 
   test('2. Separate Admin and Retailer portal tabs do NOT block each other', async ({ browser }) => {
     const serverCtrl = await startSingleTabProxyServer();
-    const context = await browser.newContext();
-    await attachAuthCookies(context, serverCtrl.baseOrigin);
+    const retailerContext = await browser.newContext();
+    const adminContext = await browser.newContext();
+    await attachAuthCookies(retailerContext, serverCtrl.baseOrigin);
+
+    const adminJwt =
+      'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIzMzMzMzMzMy0zMzMzLTMzMzMtMzMzMy0zMzMzMzMzMzMzMzMiLCJ0ZW5hbnRfaWQiOiIyMjIyMjIyMi0yMjIyLTIyMjItMjIyMi0yMjIyMjIyMjIyMjIiLCJyb2xlcyI6WyJQTEFURk9STV9BRE1JTiJdLCJ1c2VyX3R5cGVfcmVmX2lkIjoxLCJ1c2VyX3JlZl9pZCI6MjAxLCJleHAiOjk5OTk5OTk5OTl9.sig';
+    await adminContext.addCookies([
+      { name: 'p2p_admin_token', value: adminJwt, url: serverCtrl.baseOrigin },
+      { name: 'p2p_access_token', value: adminJwt, url: serverCtrl.baseOrigin },
+      { name: 'p2p_user_role', value: 'PLATFORM_ADMIN', url: serverCtrl.baseOrigin },
+      { name: 'p2p_account_access', value: 'ALLOWED', url: serverCtrl.baseOrigin },
+      { name: 'p2p_destination', value: 'DASHBOARD', url: serverCtrl.baseOrigin },
+    ]);
+    await adminContext.addInitScript(() => {
+      try {
+        sessionStorage.setItem('p2p_admin_role', 'PLATFORM_ADMIN');
+        sessionStorage.setItem('p2p_admin_user_type_ref_id', '1');
+        sessionStorage.setItem('p2p_admin_user_ref_id', '201');
+        sessionStorage.setItem('p2p_admin_company_id', '1');
+      } catch {}
+    });
 
     try {
       // Tab 1 -> Retailer Portal
-      const retailerTab = await context.newPage();
+      const retailerTab = await retailerContext.newPage();
       await retailerTab.goto(`${serverCtrl.baseOrigin}/retailer/notifications`, { waitUntil: 'domcontentloaded' });
       await expect(retailerTab.getByRole('main').getByText('Notification Center & Soundbox')).toBeVisible({
         timeout: 15000,
@@ -272,10 +334,7 @@ test.describe('Enterprise Single Browser Tab Enforcement', () => {
       await expect(retailerTab.getByTestId('single-tab-blocked-screen')).toBeHidden();
 
       // Tab 2 -> Admin Portal (distinct portal context)
-      const adminJwt =
-        'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIzMzMzMzMzMy0zMzMzLTMzMzMtMzMzMy0zMzMzMzMzMzMzMzMiLCJ0ZW5hbnRfaWQiOiIyMjIyMjIyMi0yMjIyLTIyMjItMjIyMi0yMjIyMjIyMjIyMjIiLCJyb2xlcyI6WyJBRE1JTiJdLCJ1c2VyX3R5cGVfcmVmX2lkIjoxLCJ1c2VyX3JlZl9pZCI6MjAxLCJleHAiOjk5OTk5OTk5OTl9.sig';
-      await context.addCookies([{ name: 'p2p_admin_token', value: adminJwt, url: serverCtrl.baseOrigin }]);
-      const adminTab = await context.newPage();
+      const adminTab = await adminContext.newPage();
       await adminTab.goto(`${serverCtrl.baseOrigin}/admin/reports/utility-transactions`, {
         waitUntil: 'domcontentloaded',
       });
@@ -283,13 +342,49 @@ test.describe('Enterprise Single Browser Tab Enforcement', () => {
       // Both tabs remain active and unblocked across distinct portals
       await expect(retailerTab.getByTestId('single-tab-blocked-screen')).toBeHidden();
       await expect(adminTab.getByTestId('single-tab-blocked-screen')).toBeHidden();
+      await expect.poll(() => serverCtrl.getOwner('RETAILER'), { timeout: 5000 }).not.toBeNull();
+      await expect.poll(() => serverCtrl.getOwner('ADMIN'), { timeout: 5000 }).not.toBeNull();
+
+      // Interact with Admin tab -> closing Admin tab prompts beforeunload; Cancel keeps Admin open; Leave closes & releases
+      await adminTab.locator('body').click({ position: { x: 10, y: 10 } });
+      let adminPrompts = 0;
+      let acceptAdminLeave = false;
+      adminTab.on('dialog', async (dialog) => {
+        if (dialog.type() === 'beforeunload') {
+          adminPrompts += 1;
+          if (acceptAdminLeave) {
+            await dialog.accept();
+          } else {
+            await dialog.dismiss();
+          }
+        }
+      });
+      await adminTab.close({ runBeforeUnload: true }).catch(() => {});
+      await expect.poll(() => adminPrompts, { timeout: 4000 }).toBe(1);
+      expect(serverCtrl.getOwner('ADMIN')).not.toBeNull();
+
+      acceptAdminLeave = true;
+      await adminTab.close({ runBeforeUnload: true });
+      await expect.poll(() => adminPrompts, { timeout: 4000 }).toBe(2);
+      await expect.poll(() => serverCtrl.getOwner('ADMIN'), { timeout: 5000 }).toBeNull();
+
+      // New Admin tab can acquire ownership cleanly after Leave
+      const adminTab2 = await adminContext.newPage();
+      await adminTab2.goto(`${serverCtrl.baseOrigin}/admin/reports/utility-transactions`, {
+        waitUntil: 'domcontentloaded',
+      });
+      await expect(adminTab2.getByTestId('single-tab-blocked-screen')).toBeHidden();
+      await expect.poll(() => serverCtrl.getOwner('ADMIN'), { timeout: 5000 }).not.toBeNull();
     } finally {
-      await context.close();
+      await retailerContext.close();
+      await adminContext.close();
       await serverCtrl.close();
     }
   });
 
-  test('3. Close confirmation triggers only when a critical financial workflow is active', async ({ browser }) => {
+  test('3. Active Retailer tab triggers beforeunload after user interaction, preserves lock on Cancel, releases on Leave, and allows new tab', async ({
+    browser,
+  }) => {
     const serverCtrl = await startSingleTabProxyServer();
     const context = await browser.newContext();
     await attachAuthCookies(context, serverCtrl.baseOrigin);
@@ -301,38 +396,42 @@ test.describe('Enterprise Single Browser Tab Enforcement', () => {
       await expect.poll(() => serverCtrl.getOwner('RETAILER'), { timeout: 5000 }).not.toBeNull();
 
       let beforeUnloadCount = 0;
+      let shouldLeave = false;
       tab1.on('dialog', async (dialog) => {
         if (dialog.type() === 'beforeunload') {
           beforeUnloadCount += 1;
-          await dialog.dismiss();
+          if (shouldLeave) {
+            await dialog.accept();
+          } else {
+            await dialog.dismiss();
+          }
         }
       });
 
-      // Normal navigation within SPA must NOT trigger confirmation
-      await tab1.getByRole('button', { name: /All/i }).first().click().catch(() => {});
+      // Interact with the Retailer application (satisfies browser user-activation requirement and normal SPA clicks don't prompt)
+      await tab1.getByRole('button', { name: /All/i }).first().click();
       expect(beforeUnloadCount).toBe(0);
 
-      // Simulate active BBPS/Utility payment in progress
-      await tab1.evaluate(() => {
-        sessionStorage.setItem(
-          'sathus_inflight_financial_txn',
-          JSON.stringify([{ id: 'TX_E2E_1', module: 'BBPS', startedAt: new Date().toISOString() }])
-        );
-      });
-
-      // Closing while financial transaction is active triggers native beforeunload prompt (dismissed keeps tab open)
+      // Simulate user clicking browser tab X -> native confirmation appears; Cancel keeps tab & lock active
       await tab1.close({ runBeforeUnload: true }).catch(() => {});
-      await expect.poll(() => beforeUnloadCount, { timeout: 4000 }).toBeGreaterThan(0);
+      await expect.poll(() => beforeUnloadCount, { timeout: 4000 }).toBe(1);
       expect(serverCtrl.getOwner('RETAILER')).not.toBeNull();
+      expect(serverCtrl.getReleaseCount()).toBe(0);
+      await expect(tab1.getByRole('main').getByText('Notification Center & Soundbox')).toBeVisible();
 
-      // Clear in-flight state -> closing proceeds without confirmation and releases server lease
-      beforeUnloadCount = 0;
-      await tab1.evaluate(() => {
-        sessionStorage.removeItem('sathus_inflight_financial_txn');
-      });
+      // Click X again and select Leave -> listener still active after Cancel/re-renders, tab closes & releases lease
+      shouldLeave = true;
       await tab1.close({ runBeforeUnload: true });
-      expect(beforeUnloadCount).toBe(0);
+      await expect.poll(() => beforeUnloadCount, { timeout: 4000 }).toBe(2);
       await expect.poll(() => serverCtrl.getReleaseCount(), { timeout: 5000 }).toBeGreaterThan(0);
+      expect(serverCtrl.getOwner('RETAILER')).toBeNull();
+
+      // Open portal again -> new tab cleanly acquires ownership
+      const newTab = await context.newPage();
+      await newTab.goto(`${serverCtrl.baseOrigin}/retailer/notifications`, { waitUntil: 'domcontentloaded' });
+      await expect(newTab.getByRole('main').getByText('Notification Center & Soundbox')).toBeVisible({ timeout: 15000 });
+      await expect(newTab.getByTestId('single-tab-blocked-screen')).toBeHidden();
+      await expect.poll(() => serverCtrl.getOwner('RETAILER'), { timeout: 5000 }).not.toBeNull();
     } finally {
       await context.close();
       await serverCtrl.close();

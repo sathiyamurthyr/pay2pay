@@ -41,6 +41,34 @@ let currentOwnershipState: TabOwnershipState = "CHECKING";
 
 // Active critical workflows kept strictly in memory (prevents closing mid-transaction / unsaved critical forms)
 const criticalWorkflowRegistry = new Set<string>();
+let tabUserInteracted = false;
+let intentionalTabExit = false;
+
+export function markTabUserInteracted(): void {
+  tabUserInteracted = true;
+}
+
+export function hasTabUserInteracted(): boolean {
+  if (tabUserInteracted) return true;
+  try {
+    if (typeof navigator !== "undefined") {
+      const ua = (navigator as unknown as { userActivation?: { hasBeenActive?: boolean } }).userActivation;
+      if (ua?.hasBeenActive) {
+        tabUserInteracted = true;
+        return true;
+      }
+    }
+  } catch {}
+  return false;
+}
+
+export function markIntentionalTabExit(intentional: boolean): void {
+  intentionalTabExit = intentional;
+}
+
+export function isIntentionalTabExit(): boolean {
+  return intentionalTabExit;
+}
 
 export function getInMemoryTabId(): string {
   return IN_MEMORY_TAB_ID;

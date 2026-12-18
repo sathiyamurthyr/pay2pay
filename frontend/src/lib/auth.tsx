@@ -9,6 +9,7 @@ import { collectSilentTelemetry, queuePendingLoginLocation } from "@/lib/telemet
 import {
   clearAllCriticalTabWorkflows,
   getInMemoryTabId,
+  markIntentionalTabExit,
   resolveTabPortalFromLocation,
 } from "@/lib/single-tab-manager";
 
@@ -400,6 +401,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const logout = () => {
     const tabId = getInMemoryTabId();
     const portal = typeof window !== "undefined" ? resolveTabPortalFromLocation(window.location.pathname) : "RETAILER";
+    markIntentionalTabExit(true);
     clearAllCriticalTabWorkflows();
 
     // A. Trigger backend session termination, active-tab lease release & revocation with keepalive
