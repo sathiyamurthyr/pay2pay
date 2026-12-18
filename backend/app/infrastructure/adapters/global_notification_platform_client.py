@@ -792,11 +792,13 @@ class GlobalNotificationPlatformClient:
         ip_address: Optional[str] = None,
         permission_status: Optional[str] = None,
         capture_source: Optional[str] = None,
+        location_source: Optional[str] = None,
         latitude: Optional[float] = None,
         longitude: Optional[float] = None,
         accuracy_meters: Optional[float] = None,
         location_address: Optional[str] = None,
         city: Optional[str] = None,
+        district: Optional[str] = None,
         state: Optional[str] = None,
         country: Optional[str] = None,
         postal_code: Optional[str] = None,
@@ -811,6 +813,7 @@ class GlobalNotificationPlatformClient:
 
         perm_upper = (permission_status or "UNAVAILABLE").strip().upper()
         src_upper = (capture_source or "NONE").strip().upper()
+        loc_src_upper = (location_source or "").strip().upper()
         has_coords = (
             latitude is not None
             and longitude is not None
@@ -833,7 +836,28 @@ class GlobalNotificationPlatformClient:
         dev_type_display = (device_type or "Unknown").replace("_", " ").title()
         ip_display = ip_address or "Unknown"
 
-        coarse_parts = [p for p in [city, state, postal_code, country] if p]
+        clean_city = (city or "").strip() or None
+        clean_district = (district or "").strip() or None
+        clean_state = (state or "").strip() or None
+        clean_country = (country or "").strip() or None
+        clean_postal = (postal_code or "").strip() or None
+
+        if clean_district and clean_state:
+            if clean_district.lower() == clean_state.lower() or (clean_city and clean_district.lower() == clean_city.lower()):
+                district_state_display = clean_state
+            else:
+                district_state_display = f"{clean_district}, {clean_state}"
+        else:
+            district_state_display = clean_state or clean_district
+
+        # Primary readable place line (never raw coordinates alone)
+        place_parts: List[str] = []
+        for candidate in (clean_city, district_state_display, clean_country):
+            if candidate and not any(candidate.lower() == p.lower() for p in place_parts):
+                place_parts.append(candidate)
+        place_summary = ", ".join(place_parts)
+
+        coarse_parts = [p for p in [clean_city, clean_state, clean_postal, clean_country] if p]
         coarse_region = ", ".join(coarse_parts)
 
         rows: List[tuple[str, Any]] = [
@@ -847,37 +871,137 @@ class GlobalNotificationPlatformClient:
             ("Location Permission", perm_display),
         ]
 
+        location_card_html = ""
+        location_card_text = ""
+
         if has_coords:
-            coords_display = f"{float(latitude):.6f}, {float(longitude):.6f}"
+            lat_str = f"{float(latitude):.6f}"
+            lng_str = f"{float(longitude):.6f}"
+            coords_display = f"{lat_str}, {lng_str}"
+            maps_url = f"https://www.google.com/maps?q={lat_str},{lng_str}"
             accuracy_display = f"±{float(accuracy_meters):.1f} m" if accuracy_meters is not None else "Not reported"
-            parts = [p for p in [location_address, city, state, postal_code, country] if p]
+
+            if place_summary:
+                card_place_display = place_summary
+            elif location_address:
+                card_place_display = location_address
+            else:
+                card_place_display = f"Verified GPS Region ({lat_str}, {lng_str})"
+
+            parts = [p for p in [location_address, clean_city, clean_state, clean_postal, clean_country] if p]
             if location_address:
-                extra = [p for p in [city, state, postal_code, country] if p and p.lower() not in location_address.lower()]
+                extra = [p for p in [clean_city, clean_state, clean_postal, clean_country] if p and p.lower() not in location_address.lower()]
                 address_display = ", ".join([location_address] + extra) if extra else location_address
             else:
-                address_display = ", ".join(parts) if parts else f"Verified Region: {coarse_region or coords_display}"
-            banner_html = f"<strong>Verified Sign-In Location:</strong> {html.escape(address_display)}"
-            banner_text = f"Verified Sign-In Location: {address_display}"
+                address_display = ", ".join(parts) if parts else card_place_display
+
+            banner_html = f"<strong>Verified Sign-In Location (GPS-Verified):</strong> {html.escape(address_display)}"
+            banner_text = f"Verified Sign-In Location (GPS-Verified): {address_display}"
             banner_tone = "success"
+
+            e_place = html.escape(card_place_display)
+            e_maps = html.escape(maps_url)
+            e_addr = html.escape(address_display)
+            location_card_html = (
+                "<tr><td style='padding:0 24px 16px 24px;'>"
+                "<table role='presentation' width='100%' cellpadding='0' cellspacing='0' "
+                "style='background-color:#FFFFFF;border:1.5px solid #A20A3A;border-top:4px solid #A20A3A;border-radius:12px;overflow:hidden;'>"
+                "<tr><td style='padding:16px 18px;'>"
+                "<table role='presentation' width='100%' cellpadding='0' cellspacing='0'>"
+                "<tr>"
+                "<td style='font-size:11px;font-weight:800;letter-spacing:0.8px;text-transform:uppercase;color:#A20A3A;'>Verified Login Location</td>"
+                "<td align='right'><span style='display:inline-block;background-color:#FFF4E8;color:#9A4D00;border:1px solid #FF9933;border-radius:999px;padding:2px 9px;font-size:10px;font-weight:800;text-transform:uppercase;'>GPS-Verified</span></td>"
+                "</tr>"
+                "</table>"
+                f"<a href='{e_maps}' target='_blank' rel='noopener noreferrer' style='display:block;text-decoration:none;margin-top:10px;'>"
+                f"<div style='font-size:16px;font-weight:800;color:#292329;line-height:1.35;'>{e_place}</div>"
+                f"<div style='margin-top:4px;font-size:12px;color:#625B60;line-height:1.45;'>{e_addr}</div>"
+                "<table role='presentation' width='100%' cellpadding='0' cellspacing='0' style='margin-top:10px;background-color:#FAF8F9;border:1px solid #E8E2E5;border-radius:8px;'>"
+                "<tr>"
+                f"<td style='padding:8px 12px;font-size:12px;color:#292329;font-family:Segoe UI,Arial,monospace;'><strong>Latitude:</strong> {lat_str}</td>"
+                f"<td style='padding:8px 12px;font-size:12px;color:#292329;font-family:Segoe UI,Arial,monospace;'><strong>Longitude:</strong> {lng_str}</td>"
+                "</tr>"
+                "</table>"
+                "</a>"
+                "<div style='margin-top:14px;'>"
+                f"<a href='{e_maps}' target='_blank' rel='noopener noreferrer' "
+                "style='display:inline-block;background-color:#A20A3A;color:#FFFFFF;border-bottom:2px solid #FF9933;"
+                "font-size:13px;font-weight:700;text-decoration:none;padding:10px 20px;border-radius:8px;'>"
+                "View Location on Google Maps</a>"
+                "</div>"
+                "</td></tr></table></td></tr>"
+            )
+            location_card_text = (
+                "Verified Login Location (GPS-Verified)\n"
+                f"{card_place_display}\n"
+                f"Latitude: {lat_str}\n"
+                f"Longitude: {lng_str}\n"
+                f"View Location on Google Maps: {maps_url}"
+            )
+
             rows.extend(
                 [
-                    ("Verified Location", address_display),
-                    ("Latitude & Longitude", coords_display),
+                    ("Location / City", clean_city or card_place_display),
+                    ("District / State", district_state_display),
+                    ("Country", clean_country),
+                    ("Latitude", lat_str),
+                    ("Longitude", lng_str),
+                    ("Coordinates (Lat, Lng)", coords_display),
                     ("Location Accuracy", accuracy_display),
+                    ("Location Source", "GPS-Verified (Browser GPS)"),
                 ]
             )
-        elif coarse_region:
-            address_display = coarse_region
-            banner_html = f"<strong>Verified Approximate Location:</strong> {html.escape(address_display)}"
-            banner_text = f"Verified Approximate Location: {address_display}"
+        elif place_summary or coarse_region:
+            approx_display = place_summary or coarse_region
+            banner_html = f"<strong>Approximate Sign-In Location (IP-Based):</strong> {html.escape(approx_display)}"
+            banner_text = f"Approximate Sign-In Location (IP-Based): {approx_display}"
             banner_tone = "neutral"
-            rows.append(("Verified Location (City / Region)", address_display))
+            e_approx = html.escape(approx_display)
+            location_card_html = (
+                "<tr><td style='padding:0 24px 16px 24px;'>"
+                "<table role='presentation' width='100%' cellpadding='0' cellspacing='0' "
+                "style='background-color:#FFFFFF;border:1px solid #FF9933;border-top:4px solid #FF9933;border-radius:12px;overflow:hidden;'>"
+                "<tr><td style='padding:14px 18px;'>"
+                "<table role='presentation' width='100%' cellpadding='0' cellspacing='0'>"
+                "<tr>"
+                "<td style='font-size:11px;font-weight:800;letter-spacing:0.8px;text-transform:uppercase;color:#9A4D00;'>Approximate Login Location</td>"
+                "<td align='right'><span style='display:inline-block;background-color:#FFF4E8;color:#9A4D00;border:1px solid #FF9933;border-radius:999px;padding:2px 9px;font-size:10px;font-weight:800;text-transform:uppercase;'>IP-Based</span></td>"
+                "</tr>"
+                "</table>"
+                f"<div style='margin-top:8px;font-size:15px;font-weight:800;color:#292329;'>{e_approx}</div>"
+                "<div style='margin-top:4px;font-size:11.5px;color:#625B60;'>Browser GPS location was not shared; approximate city/region resolved from login IP address.</div>"
+                "</td></tr></table></td></tr>"
+            )
+            location_card_text = (
+                "Approximate Login Location (IP-Based)\n"
+                f"{approx_display}\n"
+                "Browser GPS permission was not granted; approximate region resolved from login IP."
+            )
+            rows.extend(
+                [
+                    ("Location / City", clean_city),
+                    ("District / State", district_state_display),
+                    ("Country", clean_country),
+                    ("Location Source", "Approximate (IP-Based)" if loc_src_upper in ("", "IP_APPROXIMATE", "UNAVAILABLE") else loc_src_upper),
+                ]
+            )
         else:
-            address_display = "Current device location was not shared or could not be determined."
-            banner_html = "<strong>Location Notice:</strong> Current device location was not shared or could not be determined."
-            banner_text = "Location Notice: Current device location was not shared or could not be determined."
+            address_display = "Location unavailable. Current device location was not shared or could not be determined."
+            banner_html = "<strong>Location unavailable:</strong> Current device location was not shared or could not be determined."
+            banner_text = "Location unavailable: Current device location was not shared or could not be determined."
             banner_tone = "warning"
-            rows.append(("Verified Location", address_display))
+            location_card_html = (
+                "<tr><td style='padding:0 24px 16px 24px;'>"
+                "<table role='presentation' width='100%' cellpadding='0' cellspacing='0' "
+                "style='background-color:#FFFFFF;border:1px solid #E8E2E5;border-top:4px solid #FF9933;border-radius:12px;'>"
+                "<tr><td style='padding:14px 18px;'>"
+                "<div style='font-size:11px;font-weight:800;letter-spacing:0.8px;text-transform:uppercase;color:#A20A3A;'>Location Unavailable</div>"
+                "<div style='margin-top:6px;font-size:13px;font-weight:700;color:#292329;'>Location unavailable</div>"
+                "<div style='margin-top:4px;font-size:11.5px;color:#625B60;'>Current device location was not shared or could not be determined.</div>"
+                "</td></tr></table></td></tr>"
+            )
+            location_card_text = "Location unavailable — Current device location was not shared or could not be determined."
+            rows.append(("Login Location", address_display))
 
         e_support = html.escape(support_email)
         rendered = render_sathus_email(
@@ -892,6 +1016,8 @@ class GlobalNotificationPlatformClient:
             notice_banner_html=banner_html,
             notice_banner_text=banner_text,
             notice_tone=banner_tone,
+            extra_section_html=location_card_html,
+            extra_section_text=location_card_text,
             rows=rows,
             security_note_html=(
                 "<strong>Unrecognized sign-in activity?</strong> If you did not authorize this login, "
@@ -927,11 +1053,13 @@ class GlobalNotificationPlatformClient:
         ip_address: Optional[str] = None,
         permission_status: Optional[str] = None,
         capture_source: Optional[str] = None,
+        location_source: Optional[str] = None,
         latitude: Optional[float] = None,
         longitude: Optional[float] = None,
         accuracy_meters: Optional[float] = None,
         location_address: Optional[str] = None,
         city: Optional[str] = None,
+        district: Optional[str] = None,
         state: Optional[str] = None,
         country: Optional[str] = None,
         postal_code: Optional[str] = None,
@@ -955,11 +1083,13 @@ class GlobalNotificationPlatformClient:
             ip_address=ip_address,
             permission_status=permission_status,
             capture_source=capture_source,
+            location_source=location_source,
             latitude=latitude,
             longitude=longitude,
             accuracy_meters=accuracy_meters,
             location_address=location_address,
             city=city,
+            district=district,
             state=state,
             country=country,
             postal_code=postal_code,

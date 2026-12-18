@@ -767,6 +767,16 @@ async def submit_telemetry(
                 session_factory=session_factory,
             )
 
+        has_gps = (
+            login_event.location_permission_status == "GRANTED"
+            and loc_rec.latitude is not None
+            and loc_rec.longitude is not None
+        )
+        maps_url = (
+            f"https://www.google.com/maps?q={float(loc_rec.latitude):.6f},{float(loc_rec.longitude):.6f}"
+            if has_gps
+            else None
+        )
         return {
             "status": "SUCCESS",
             "message": "Login location and device telemetry recorded.",
@@ -775,15 +785,20 @@ async def submit_telemetry(
             "login_event_id": str(login_event.public_id),
             "permission_status": login_event.location_permission_status,
             "capture_source": login_event.capture_source,
+            "location_source": login_event.location_source or (
+                "GPS_VERIFIED" if has_gps else ("IP_APPROXIMATE" if (loc_rec.city or loc_rec.state or loc_rec.country) else "UNAVAILABLE")
+            ),
             "location": {
                 "latitude": loc_rec.latitude,
                 "longitude": loc_rec.longitude,
                 "accuracy_meters": loc_rec.accuracy_meters,
                 "address": loc_rec.address,
                 "city": loc_rec.city,
+                "district": getattr(loc_rec, "district", None),
                 "state": loc_rec.state,
                 "country": loc_rec.country,
                 "postal_code": loc_rec.postal_code,
+                "google_maps_url": maps_url,
                 "captured_at": loc_rec.captured_at.isoformat() if loc_rec.captured_at else None,
             },
         }
@@ -844,6 +859,21 @@ async def get_my_login_history(
 
     items = []
     for row in rows:
+        has_gps = (
+            (row.location_permission_status or "").upper() == "GRANTED"
+            and row.latitude is not None
+            and row.longitude is not None
+        )
+        loc_src = row.location_source or (
+            "GPS_VERIFIED"
+            if has_gps
+            else ("IP_APPROXIMATE" if (row.city or row.state or row.country or getattr(row, "district", None)) else "UNAVAILABLE")
+        )
+        maps_url = (
+            f"https://www.google.com/maps?q={float(row.latitude):.6f},{float(row.longitude):.6f}"
+            if has_gps
+            else None
+        )
         items.append({
             "login_event_id": str(row.public_id),
             "session_id": row.session_id,
@@ -860,11 +890,14 @@ async def get_my_login_history(
             "browser_version": row.browser_version or "Unknown",
             "location_permission_status": row.location_permission_status or "PENDING",
             "capture_source": row.capture_source or "NONE",
+            "location_source": loc_src,
             "latitude": row.latitude,
             "longitude": row.longitude,
+            "google_maps_url": maps_url,
             "accuracy_meters": row.location_accuracy,
             "address": row.location_address,
             "city": row.city,
+            "district": getattr(row, "district", None),
             "state": row.state,
             "country": row.country,
             "postal_code": row.postal_code,

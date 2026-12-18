@@ -129,10 +129,19 @@ async function setupRetailerApiMocks(
               browser_version: last?.browser?.version || '131.0.0.0',
               location_permission_status: loc.permission_status || 'DENIED',
               capture_source: loc.latitude != null ? 'BROWSER_GPS' : 'NONE',
+              location_source: loc.latitude != null ? 'GPS_VERIFIED' : 'UNAVAILABLE',
               latitude: loc.latitude ?? null,
               longitude: loc.longitude ?? null,
+              google_maps_url:
+                loc.latitude != null && loc.longitude != null
+                  ? `https://www.google.com/maps?q=${Number(loc.latitude).toFixed(6)},${Number(loc.longitude).toFixed(6)}`
+                  : null,
               accuracy_meters: loc.accuracy_meters ?? null,
               address: loc.latitude != null ? 'Anna Salai, Chennai, Tamil Nadu, India' : null,
+              city: loc.latitude != null ? 'Chennai' : null,
+              district: loc.latitude != null ? 'Chennai' : null,
+              state: loc.latitude != null ? 'Tamil Nadu' : null,
+              country: loc.latitude != null ? 'India' : null,
             },
           ],
         }),
@@ -221,11 +230,20 @@ test.describe('Retailer Login Location Capture & Device Detection E2E', () => {
     expect(call.device.type).toBe('DESKTOP');
     expect(call.device.os_name).toBe('Windows');
 
-    // Verify Recent Login Activity tab renders the stored location
+    // Verify Recent Login Activity tab renders the stored location & clickable Google Maps link
     await page.goto('/retailer/security', { waitUntil: 'domcontentloaded' });
     await page.getByRole('button', { name: /Recent Login Activity/i }).click();
     await expect(page.getByText(/Anna Salai, Chennai/i)).toBeVisible();
     await expect(page.getByText(/Location: GRANTED/i)).toBeVisible();
+    await expect(page.getByText(/GPS-Verified/i)).toBeVisible();
+    const mapBtn = page.getByTestId('view-location-google-maps-btn');
+    await expect(mapBtn).toBeVisible();
+    await expect(mapBtn).toHaveAttribute('href', 'https://www.google.com/maps?q=13.082700,80.270700');
+    await expect(mapBtn).toHaveAttribute('target', '_blank');
+    await expect(page.getByTestId('login-location-map-link')).toHaveAttribute(
+      'href',
+      'https://www.google.com/maps?q=13.082700,80.270700'
+    );
 
     await context.close();
   });
@@ -254,6 +272,12 @@ test.describe('Retailer Login Location Capture & Device Detection E2E', () => {
     expect(call.location.capture_source).toBe('NONE');
     expect(call.location.latitude).toBeNull();
     expect(call.location.longitude).toBeNull();
+
+    // Verify Recent Login Activity gracefully shows Location unavailable without Google Maps link
+    await page.goto('/retailer/security', { waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: /Recent Login Activity/i }).click();
+    await expect(page.getByText(/Location unavailable/i).first()).toBeVisible();
+    await expect(page.getByTestId('view-location-google-maps-btn')).toHaveCount(0);
 
     await context.close();
   });
@@ -350,6 +374,99 @@ test.describe('Retailer Login Location Capture & Device Detection E2E', () => {
     await performRetailerLogin(page);
     await expect.poll(() => telemetryCalls.length, { timeout: 15000 }).toBe(2);
     expect(page.url()).toContain('/retailer/dashboard');
+
+    await context.close();
+  });
+
+  test('15. Mobile Google Maps link & Approximate IP-based location distinction render accurately', async ({ browser }) => {
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      permissions: ['geolocation'],
+      geolocation: { latitude: 13.082712, longitude: 80.270745, accuracy: 10 },
+    });
+    const page = await context.newPage();
+    await setupRetailerApiMocks(page);
+
+    // Override login-history to return both a GPS-verified mobile session and an IP-approximate denied session
+    await page.route('**/api/v1/auth/enterprise/login-history**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          status: 'SUCCESS',
+          count: 2,
+          items: [
+            {
+              login_event_id: 'gps-evt-1',
+              session_id: 'SESS-GPS-1',
+              login_method: 'PASSWORD',
+              success: true,
+              logged_in_at: '2026-12-18T10:45:00Z',
+              login_timezone: 'Asia/Kolkata',
+              ip_address: '49.205.120.11',
+              device_type: 'Mobile',
+              device_model: 'Pixel 8',
+              os_name: 'Android',
+              os_version: '14',
+              browser: 'Chrome',
+              browser_version: '131.0.0.0',
+              location_permission_status: 'GRANTED',
+              capture_source: 'BROWSER_GPS',
+              location_source: 'GPS_VERIFIED',
+              latitude: 13.082712,
+              longitude: 80.270745,
+              accuracy_meters: 10,
+              address: 'Anna Salai, Chennai, Tamil Nadu, India',
+              city: 'Chennai',
+              district: 'Chennai',
+              state: 'Tamil Nadu',
+              country: 'India',
+            },
+            {
+              login_event_id: 'ip-evt-2',
+              session_id: 'SESS-IP-2',
+              login_method: 'OTP',
+              success: true,
+              logged_in_at: '2026-12-18T09:15:00Z',
+              login_timezone: 'Asia/Kolkata',
+              ip_address: '49.205.120.22',
+              device_type: 'Desktop',
+              device_model: 'Unknown',
+              os_name: 'Windows',
+              os_version: '10/11',
+              browser: 'Edge',
+              browser_version: '131.0.0.0',
+              location_permission_status: 'DENIED',
+              capture_source: 'NONE',
+              location_source: 'IP_APPROXIMATE',
+              latitude: null,
+              longitude: null,
+              accuracy_meters: null,
+              address: null,
+              city: 'Madurai',
+              district: 'Madurai',
+              state: 'Tamil Nadu',
+              country: 'India',
+            },
+          ],
+        }),
+      });
+    });
+
+    await performRetailerLogin(page);
+
+    await page.goto('/retailer/security', { waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: /Recent Login Activity/i }).click();
+
+    await expect(page.getByText('Chennai, Tamil Nadu, India').first()).toBeVisible();
+    const mapsBtn = page.getByTestId('view-location-google-maps-btn');
+    await expect(mapsBtn).toHaveCount(1);
+    await expect(mapsBtn).toHaveAttribute('href', 'https://www.google.com/maps?q=13.082712,80.270745');
+    await expect(mapsBtn).toHaveAttribute('target', '_blank');
+
+    // Approximate IP-based card renders cleanly without fake coordinates or Maps button
+    await expect(page.getByText('Approximate Login Location (IP-Based)')).toBeVisible();
+    await expect(page.getByText('Madurai, Tamil Nadu, India')).toBeVisible();
 
     await context.close();
   });

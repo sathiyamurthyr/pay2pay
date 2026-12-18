@@ -1,12 +1,15 @@
+import os
 import re
 import math
 import uuid
 import random
 import hashlib
 import logging
+import ipaddress
 from datetime import datetime, timezone, timedelta
 from typing import Optional, Dict, Any, Tuple
 
+import httpx
 from fastapi import Request
 from sqlalchemy import select, update, text, and_, or_
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -49,6 +52,7 @@ _LOGIN_HISTORY_EXTRA_COLS: list[tuple[str, str, str]] = [
     ("company_ref_id", "BIGINT", "INTEGER"),
     ("retailer_ref_id", "BIGINT", "INTEGER"),
     ("user_type_ref_id", "BIGINT", "INTEGER"),
+    ("district", "VARCHAR(100)", "VARCHAR(100)"),
     ("postal_code", "VARCHAR(20)", "VARCHAR(20)"),
     ("latitude", "DOUBLE PRECISION", "FLOAT"),
     ("longitude", "DOUBLE PRECISION", "FLOAT"),
@@ -57,6 +61,7 @@ _LOGIN_HISTORY_EXTRA_COLS: list[tuple[str, str, str]] = [
     ("location_captured_at", "TIMESTAMPTZ", "DATETIME"),
     ("location_permission_status", "VARCHAR(50)", "VARCHAR(50)"),
     ("capture_source", "VARCHAR(50)", "VARCHAR(50)"),
+    ("location_source", "VARCHAR(50)", "VARCHAR(50)"),
     ("device_type", "VARCHAR(50)", "VARCHAR(50)"),
     ("device_model", "VARCHAR(150)", "VARCHAR(150)"),
     ("browser_version", "VARCHAR(100)", "VARCHAR(100)"),
@@ -75,12 +80,14 @@ _LOCATION_HISTORY_EXTRA_COLS: list[tuple[str, str, str]] = [
     ("retailer_ref_id", "BIGINT", "INTEGER"),
     ("login_event_id", "UUID", "CHAR(36)"),
     ("session_id", "VARCHAR(100)", "VARCHAR(100)"),
+    ("district", "VARCHAR(100)", "VARCHAR(100)"),
     ("postal_code", "VARCHAR(20)", "VARCHAR(20)"),
     ("address", "TEXT", "TEXT"),
     ("accuracy_meters", "DOUBLE PRECISION", "FLOAT"),
     ("captured_at", "TIMESTAMPTZ", "DATETIME"),
     ("permission_status", "VARCHAR(50)", "VARCHAR(50)"),
     ("capture_source", "VARCHAR(50)", "VARCHAR(50)"),
+    ("location_source", "VARCHAR(50)", "VARCHAR(50)"),
     ("timezone", "VARCHAR(100)", "VARCHAR(100)"),
     ("device_type", "VARCHAR(50)", "VARCHAR(50)"),
     ("device_model", "VARCHAR(150)", "VARCHAR(150)"),
@@ -144,18 +151,97 @@ class EnterpriseAuthService:
 
     @staticmethod
     def resolve_client_ip(request: Optional[Request]) -> str:
-        """Extracts authoritative client IP address from reverse proxy headers or socket."""
+        """Extracts authoritative client IP address from reverse proxy headers or socket, never substituting server IP."""
         if request is None:
             return "127.0.0.1"
-        for hdr in ("x-forwarded-for", "x-real-ip", "cf-connecting-ip", "x-client-ip"):
+        server_ips = {
+            x.strip()
+            for x in (os.getenv("SERVER_PUBLIC_IP", "157.20.172.186") or "").split(",")
+            if x.strip()
+        }
+        for hdr in ("cf-connecting-ip", "x-forwarded-for", "x-real-ip", "x-client-ip"):
             raw = request.headers.get(hdr)
             if raw:
-                candidate = raw.split(",")[0].strip()
-                if candidate and candidate.lower() != "unknown":
-                    return candidate[:45]
+                for part in raw.split(","):
+                    candidate = part.strip()
+                    if candidate and candidate.lower() != "unknown" and candidate not in server_ips:
+                        return candidate[:45]
         if request.client and request.client.host:
-            return str(request.client.host)[:45]
+            host_ip = str(request.client.host).strip()
+            if host_ip not in server_ips:
+                return host_ip[:45]
         return "127.0.0.1"
+
+    @staticmethod
+    def is_public_client_ip(ip_str: Optional[str]) -> bool:
+        """Returns True strictly for routable public client IPs distinct from loopback, private, and known server IPs."""
+        if not ip_str:
+            return False
+        clean_ip = str(ip_str).strip()
+        if not clean_ip or clean_ip.lower() in ("unknown", "localhost"):
+            return False
+        server_ips = {
+            x.strip()
+            for x in (os.getenv("SERVER_PUBLIC_IP", "157.20.172.186") or "").split(",")
+            if x.strip()
+        }
+        if clean_ip in server_ips:
+            return False
+        try:
+            addr = ipaddress.ip_address(clean_ip)
+        except ValueError:
+            return False
+        if (
+            addr.is_private
+            or addr.is_loopback
+            or addr.is_link_local
+            or addr.is_reserved
+            or addr.is_multicast
+            or addr.is_unspecified
+        ):
+            return False
+        if addr.version == 4 and addr in ipaddress.ip_network("100.64.0.0/10"):
+            return False
+        return True
+
+    @staticmethod
+    async def resolve_approximate_ip_location(public_ip: Optional[str]) -> Optional[Dict[str, Any]]:
+        """
+        Resolves coarse IP-based administrative location (city, district, state, country, postal_code)
+        only for genuine public client IPs when browser GPS permission is denied or unavailable.
+        Never substitutes server IPs or invents coordinates.
+        """
+        if not EnterpriseAuthService.is_public_client_ip(public_ip):
+            return None
+        if os.getenv("PYTEST_CURRENT_TEST") and os.getenv("ALLOW_LIVE_IP_LOOKUP_IN_TEST") != "1":
+            return None
+        clean_ip = str(public_ip).strip()
+        try:
+            url = f"https://ipwho.is/{clean_ip}"
+            async with httpx.AsyncClient(timeout=2.5) as client:
+                res = await client.get(url, headers={"User-Agent": "Sathus-Enterprise-Auth/1.0"})
+                if res.status_code != 200:
+                    return None
+                data = res.json()
+                if not isinstance(data, dict) or data.get("success") is False:
+                    return None
+                city = (str(data.get("city") or "").strip()) or None
+                state = (str(data.get("region") or "").strip()) or None
+                country = (str(data.get("country") or "").strip()) or None
+                postal_code = (str(data.get("postal") or "").strip()) or None
+                if not (city or state or country):
+                    return None
+                return {
+                    "city": city,
+                    "district": city,
+                    "state": state,
+                    "country": country,
+                    "postal_code": postal_code,
+                    "location_source": "IP_APPROXIMATE",
+                }
+        except Exception as exc:
+            logger.debug(f"[IP Location Lookup Notice] {exc}")
+            return None
 
     @staticmethod
     def parse_user_agent(
@@ -630,19 +716,32 @@ class EnterpriseAuthService:
         capture_source = "BROWSER_GPS" if has_coords else "NONE"
 
         city = None
+        district = None
         state = None
         country = None
         postal_code = None
         address = None
+        location_source = "UNAVAILABLE"
         if has_coords:
             geo = await KycDocumentReaderService.reverse_geocode_coordinates(lat, lon)
             city = (geo.get("city") or loc_dict.get("city") or None)
+            district = (geo.get("district") or loc_dict.get("district") or None)
             state = (geo.get("state") or loc_dict.get("state") or None)
             country = (geo.get("country") or loc_dict.get("country") or None)
             postal_code = (geo.get("postal_code") or loc_dict.get("postal_code") or None)
             address = (geo.get("formatted_address") or loc_dict.get("address") or None)
+            location_source = "GPS_VERIFIED"
             if not captured_at:
                 captured_at = datetime.now(timezone.utc)
+        elif perm_status != "PENDING":
+            ip_geo = await EnterpriseAuthService.resolve_approximate_ip_location(public_ip)
+            if ip_geo:
+                city = ip_geo.get("city")
+                district = ip_geo.get("district")
+                state = ip_geo.get("state")
+                country = ip_geo.get("country")
+                postal_code = ip_geo.get("postal_code")
+                location_source = "IP_APPROXIMATE"
 
         await EnterpriseAuthService.record_telemetry(
             db,
@@ -681,6 +780,7 @@ class EnterpriseAuthService:
             risk_level=(risk_info or {}).get("risk_level", "LOW"),
             public_ip=public_ip[:45],
             city=city[:100] if city else None,
+            district=district[:100] if district else None,
             state=state[:100] if state else None,
             country=country[:100] if country else None,
             postal_code=postal_code[:20] if postal_code else None,
@@ -691,6 +791,7 @@ class EnterpriseAuthService:
             location_captured_at=captured_at,
             location_permission_status=perm_status,
             capture_source=capture_source,
+            location_source=location_source,
             device_fingerprint=(device_fingerprint or "DEV-FP-HASH")[:255],
             device_type=ua_info["device_type"][:50],
             device_model=ua_info["device_model"][:150],
@@ -720,7 +821,9 @@ class EnterpriseAuthService:
                 captured_at=captured_at,
                 perm_status=perm_status,
                 capture_source=capture_source,
+                location_source=location_source,
                 city=city,
+                district=district,
                 state=state,
                 country=country,
                 postal_code=postal_code,
@@ -745,7 +848,9 @@ class EnterpriseAuthService:
         captured_at: Optional[datetime],
         perm_status: str,
         capture_source: str,
+        location_source: str,
         city: Optional[str],
+        district: Optional[str],
         state: Optional[str],
         country: Optional[str],
         postal_code: Optional[str],
@@ -769,6 +874,7 @@ class EnterpriseAuthService:
                 session_id=login_event.session_id,
                 country=country[:100] if country else None,
                 state=state[:100] if state else None,
+                district=district[:100] if district else None,
                 city=city[:100] if city else None,
                 postal_code=postal_code[:20] if postal_code else None,
                 address=address,
@@ -778,6 +884,7 @@ class EnterpriseAuthService:
                 captured_at=captured_at or datetime.now(timezone.utc),
                 permission_status=perm_status[:50],
                 capture_source=capture_source[:50],
+                location_source=location_source[:50],
                 timezone=tz_name[:100],
                 device_type=ua_info["device_type"][:50],
                 device_model=ua_info["device_model"][:150],
@@ -794,6 +901,7 @@ class EnterpriseAuthService:
             if not (loc_rec.permission_status == "GRANTED" and loc_rec.latitude is not None):
                 loc_rec.country = country[:100] if country else loc_rec.country
                 loc_rec.state = state[:100] if state else loc_rec.state
+                loc_rec.district = district[:100] if district else loc_rec.district
                 loc_rec.city = city[:100] if city else loc_rec.city
                 loc_rec.postal_code = postal_code[:20] if postal_code else loc_rec.postal_code
                 loc_rec.address = address or loc_rec.address
@@ -803,6 +911,7 @@ class EnterpriseAuthService:
                 loc_rec.captured_at = captured_at or loc_rec.captured_at or datetime.now(timezone.utc)
                 loc_rec.permission_status = perm_status[:50]
                 loc_rec.capture_source = capture_source[:50]
+                loc_rec.location_source = location_source[:50]
                 loc_rec.timezone = tz_name[:100]
                 loc_rec.device_type = ua_info["device_type"][:50]
                 loc_rec.device_model = ua_info["device_model"][:150]
@@ -914,13 +1023,16 @@ class EnterpriseAuthService:
         capture_source = "BROWSER_GPS" if has_coords else "NONE"
 
         city = None
+        district = None
         state = None
         country = None
         postal_code = None
         address = None
+        location_source = "UNAVAILABLE"
         if has_coords:
             geo = await KycDocumentReaderService.reverse_geocode_coordinates(lat, lon)
             city = geo.get("city") or (str(loc_dict.get("city")).strip() if loc_dict.get("city") else None)
+            district = geo.get("district") or (str(loc_dict.get("district")).strip() if loc_dict.get("district") else None)
             state = geo.get("state") or (str(loc_dict.get("state")).strip() if loc_dict.get("state") else None)
             country = geo.get("country") or (str(loc_dict.get("country")).strip() if loc_dict.get("country") else None)
             postal_code = geo.get("postal_code") or (
@@ -929,6 +1041,16 @@ class EnterpriseAuthService:
             address = geo.get("formatted_address") or (
                 str(loc_dict.get("address")).strip() if loc_dict.get("address") else None
             )
+            location_source = "GPS_VERIFIED"
+        else:
+            ip_geo = await EnterpriseAuthService.resolve_approximate_ip_location(public_ip)
+            if ip_geo:
+                city = ip_geo.get("city")
+                district = ip_geo.get("district")
+                state = ip_geo.get("state")
+                country = ip_geo.get("country")
+                postal_code = ip_geo.get("postal_code")
+                location_source = "IP_APPROXIMATE"
 
         await EnterpriseAuthService.record_telemetry(
             db,
@@ -943,6 +1065,7 @@ class EnterpriseAuthService:
         # Update LoginHistoryModel with captured location + refined device/browser info
         login_event.public_ip = public_ip[:45]
         login_event.city = city[:100] if city else None
+        login_event.district = district[:100] if district else None
         login_event.state = state[:100] if state else None
         login_event.country = country[:100] if country else None
         login_event.postal_code = postal_code[:20] if postal_code else None
@@ -953,6 +1076,7 @@ class EnterpriseAuthService:
         login_event.location_captured_at = captured_at
         login_event.location_permission_status = perm_status[:50]
         login_event.capture_source = capture_source[:50]
+        login_event.location_source = location_source[:50]
         login_event.device_type = ua_info["device_type"][:50]
         login_event.device_model = ua_info["device_model"][:150]
         login_event.browser = ua_info["browser_name"][:100]
@@ -974,7 +1098,9 @@ class EnterpriseAuthService:
             captured_at=captured_at,
             perm_status=perm_status,
             capture_source=capture_source,
+            location_source=location_source,
             city=city,
+            district=district,
             state=state,
             country=country,
             postal_code=postal_code,
@@ -1095,11 +1221,13 @@ class EnterpriseAuthService:
                 ip_address=login_event.public_ip,
                 permission_status=login_event.location_permission_status,
                 capture_source=login_event.capture_source,
+                location_source=login_event.location_source,
                 latitude=login_event.latitude,
                 longitude=login_event.longitude,
                 accuracy_meters=login_event.location_accuracy,
                 location_address=login_event.location_address,
                 city=login_event.city,
+                district=login_event.district,
                 state=login_event.state,
                 country=login_event.country,
                 postal_code=login_event.postal_code,

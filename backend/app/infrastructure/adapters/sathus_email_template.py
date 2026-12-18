@@ -111,6 +111,8 @@ def render_sathus_email(
     notice_banner_html: Optional[str] = None,
     notice_banner_text: Optional[str] = None,
     notice_tone: str = "neutral",
+    extra_section_html: Optional[str] = None,
+    extra_section_text: Optional[str] = None,
     portal_subtitle: str = "Enterprise Retailer & Operations Portal",
     support_email: Optional[str] = None,
     support_phone: Optional[str] = None,
@@ -283,6 +285,7 @@ def render_sathus_email(
 
           {banner_block}
           {highlight_block}
+          {extra_section_html or ""}
           {rows_block}
           {action_block}
           {sec_block}
@@ -316,6 +319,8 @@ def render_sathus_email(
     ]
     if notice_banner_text:
         plain_lines.extend(["", notice_banner_text.strip()])
+    if extra_section_text:
+        plain_lines.extend(["", extra_section_text.strip()])
     if highlight_value:
         plain_lines.extend(["", f"{highlight_label or 'Details'}: {highlight_value}"])
         if highlight_subtext:

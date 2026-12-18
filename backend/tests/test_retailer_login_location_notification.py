@@ -1038,4 +1038,84 @@ async def test_workstation_lock_verify_pin_no_403_and_audit_exempt(isolated_db):
         assert v_fallback.json()["status"] == "UNLOCKED"
 
 
+@pytest.mark.asyncio
+async def test_15_email_location_card_google_maps_url_and_ip_distinction():
+    # 1. GPS-Verified email card renders City, District/State, Country, Lat, Lng & exact Google Maps link
+    c_gps = global_notification_platform_client.build_retailer_login_notification_email_content(
+        retailer_name="Karthik R",
+        retailer_id="N4U-501",
+        login_timestamp=datetime(2026, 12, 18, 10, 45, 0, tzinfo=timezone.utc),
+        timezone_name="Asia/Kolkata",
+        device_type="Desktop",
+        os_name="Windows",
+        os_version="10/11",
+        browser_name="Chrome",
+        browser_version="131.0.0.0",
+        ip_address="49.205.120.11",
+        permission_status="GRANTED",
+        capture_source="BROWSER_GPS",
+        location_source="GPS_VERIFIED",
+        latitude=13.082712,
+        longitude=80.270745,
+        accuracy_meters=8.5,
+        location_address="Anna Salai, Chennai, Tamil Nadu, India",
+        city="Chennai",
+        district="Chennai",
+        state="Tamil Nadu",
+        country="India",
+        postal_code="600001",
+        company_context=1,
+    )
+    expected_maps_url = "https://www.google.com/maps?q=13.082712,80.270745"
+    assert "Verified Login Location" in c_gps["html_body"]
+    assert "GPS-Verified" in c_gps["html_body"]
+    assert "Chennai, Tamil Nadu, India" in c_gps["html_body"]
+    assert "<strong>Latitude:</strong> 13.082712" in c_gps["html_body"]
+    assert "<strong>Longitude:</strong> 80.270745" in c_gps["html_body"]
+    assert f"href='{expected_maps_url}'" in c_gps["html_body"]
+    assert "View Location on Google Maps" in c_gps["html_body"]
+    assert "#A20A3A" in c_gps["html_body"]
+    assert "#FF9933" in c_gps["html_body"]
+    assert expected_maps_url in c_gps["plain_text"]
+
+    # 2. Approximate IP-based location is clearly distinguished and never invents GPS coords or maps link
+    c_ip = global_notification_platform_client.build_retailer_login_notification_email_content(
+        retailer_name="Karthik R",
+        retailer_id="N4U-501",
+        permission_status="DENIED",
+        capture_source="NONE",
+        location_source="IP_APPROXIMATE",
+        city="Coimbatore",
+        district="Coimbatore",
+        state="Tamil Nadu",
+        country="India",
+        company_context=1,
+    )
+    assert "Approximate Login Location" in c_ip["html_body"]
+    assert "IP-Based" in c_ip["html_body"]
+    assert "Coimbatore, Tamil Nadu, India" in c_ip["html_body"]
+    assert "https://www.google.com/maps?q=" not in c_ip["html_body"]
+    assert "View Location on Google Maps" not in c_ip["html_body"]
+
+    # 3. Missing location renders Location unavailable cleanly
+    c_none = global_notification_platform_client.build_retailer_login_notification_email_content(
+        retailer_name="Karthik R",
+        retailer_id="N4U-501",
+        permission_status="DENIED",
+        capture_source="NONE",
+        location_source="UNAVAILABLE",
+        company_context=1,
+    )
+    assert "Location unavailable" in c_none["html_body"]
+    assert "https://www.google.com/maps?q=" not in c_none["html_body"]
+
+    # 4. Server IP / private IP must never be treated as a public client IP for location lookup
+    assert EnterpriseAuthService.is_public_client_ip("157.20.172.186") is False
+    assert EnterpriseAuthService.is_public_client_ip("127.0.0.1") is False
+    assert EnterpriseAuthService.is_public_client_ip("10.0.0.5") is False
+    assert EnterpriseAuthService.is_public_client_ip("192.168.1.10") is False
+    assert EnterpriseAuthService.is_public_client_ip("49.205.120.11") is True
+
+
+
 

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Shield, Lock, CheckCircle2, AlertCircle, KeyRound, Database, MapPin, Monitor, Clock, RefreshCw } from "lucide-react";
+import { Shield, Lock, CheckCircle2, AlertCircle, KeyRound, Database, MapPin, Monitor, Clock, RefreshCw, ExternalLink } from "lucide-react";
 import apiClient from "@/lib/api";
 import { useCompanyBranding } from "@/hooks/useCompanyBranding";
 import { RetailerCryptoVault } from "@/components/security/RetailerCryptoVault";
@@ -267,50 +267,187 @@ export default function RetailerSecurityPage() {
           ) : (
             <div className="space-y-3">
               {loginHistory.map((item) => {
-                const hasGeo = item.location_permission_status === "GRANTED" && item.latitude != null && item.longitude != null;
-                const locSummary = hasGeo
-                  ? item.address || [item.city, item.state, item.country, item.postal_code].filter(Boolean).join(", ") || `${item.latitude}, ${item.longitude}`
-                  : "Current device location was not shared or could not be determined.";
+                const hasGeo =
+                  String(item.location_permission_status || "").toUpperCase() === "GRANTED" &&
+                  item.latitude != null &&
+                  item.longitude != null;
+                const latNum = hasGeo ? Number(item.latitude) : null;
+                const lngNum = hasGeo ? Number(item.longitude) : null;
+                const latStr = latNum !== null && Number.isFinite(latNum) ? latNum.toFixed(6) : null;
+                const lngStr = lngNum !== null && Number.isFinite(lngNum) ? lngNum.toFixed(6) : null;
+                const mapsUrl =
+                  hasGeo && latStr && lngStr
+                    ? `https://www.google.com/maps?q=${latStr},${lngStr}`
+                    : null;
+
+                const cleanCity = (item.city || "").trim();
+                const cleanDistrict = (item.district || "").trim();
+                const cleanState = (item.state || "").trim();
+                const cleanCountry = (item.country || "").trim();
+                const districtState =
+                  cleanDistrict && cleanState
+                    ? cleanDistrict.toLowerCase() === cleanState.toLowerCase() ||
+                      (cleanCity && cleanDistrict.toLowerCase() === cleanCity.toLowerCase())
+                      ? cleanState
+                      : `${cleanDistrict}, ${cleanState}`
+                    : cleanState || cleanDistrict;
+
+                const placeParts = [cleanCity, districtState, cleanCountry].filter(
+                  (part, idx, arr) =>
+                    Boolean(part) &&
+                    arr.findIndex((p) => p.toLowerCase() === part.toLowerCase()) === idx
+                );
+                const placeSummary = placeParts.join(", ");
+                const hasApproxLoc = !hasGeo && Boolean(placeSummary || item.address);
+
+                const formattedDateTime = (() => {
+                  if (!item.logged_in_at) return "--";
+                  const tz = item.login_timezone || "Asia/Kolkata";
+                  try {
+                    return new Intl.DateTimeFormat("en-IN", {
+                      timeZone: tz,
+                      dateStyle: "medium",
+                      timeStyle: "medium",
+                      timeZoneName: "short",
+                    }).format(new Date(item.logged_in_at));
+                  } catch {
+                    return new Date(item.logged_in_at).toLocaleString();
+                  }
+                })();
+
                 return (
                   <div
                     key={item.login_event_id || item.session_id}
-                    className="p-4 rounded-xl border border-slate-200 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    data-testid="login-activity-card"
+                    className="p-4 rounded-xl border border-[#E8E2E5] bg-white space-y-3"
                   >
-                    <div className="space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="inline-flex items-center gap-1 text-xs font-bold text-slate-800">
-                          <Monitor className="w-3.5 h-3.5 text-slate-500" />
-                          {item.device_type} &bull; {item.os_name} {item.os_version !== "Unknown" ? item.os_version : ""} &bull; {item.browser} {item.browser_version !== "Unknown" ? item.browser_version : ""}
-                        </span>
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700">
-                          {item.login_method}
-                        </span>
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                            hasGeo
-                              ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                              : "bg-amber-50 text-amber-700 border border-amber-200"
-                          }`}
-                        >
-                          Location: {item.location_permission_status}
-                        </span>
+                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                      <div className="space-y-1.5 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#292329]">
+                            <Monitor className="w-3.5 h-3.5 text-[#A20A3A]" />
+                            {item.device_type} &bull; {item.os_name}{" "}
+                            {item.os_version && item.os_version !== "Unknown" ? item.os_version : ""} &bull;{" "}
+                            {item.browser}{" "}
+                            {item.browser_version && item.browser_version !== "Unknown" ? item.browser_version : ""}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#FAF8F9] border border-[#E8E2E5] text-[#292329]">
+                            {item.login_method}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              hasGeo
+                                ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                : hasApproxLoc
+                                ? "bg-[#FFF4E8] text-[#9A4D00] border border-[#FF9933]"
+                                : "bg-amber-50 text-amber-800 border border-amber-200"
+                            }`}
+                          >
+                            {hasGeo
+                              ? "GPS-Verified"
+                              : hasApproxLoc
+                              ? "Approximate (IP-Based)"
+                              : "Location unavailable"}{" "}
+                            &bull; Location: {item.location_permission_status}
+                          </span>
+                        </div>
                       </div>
-                      <p className="text-xs text-slate-600 flex items-start gap-1.5">
-                        <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
-                        <span>{locSummary}</span>
-                      </p>
-                      {hasGeo && (
-                        <p className="text-[11px] font-mono text-slate-500">
-                          Lat: {Number(item.latitude).toFixed(6)}, Lng: {Number(item.longitude).toFixed(6)}
-                          {item.accuracy_meters != null ? ` (±${Number(item.accuracy_meters).toFixed(1)} m)` : ""}
-                        </p>
-                      )}
+                      <div className="text-left sm:text-right text-[11px] text-[#625B60] space-y-0.5 shrink-0">
+                        <div className="font-mono font-semibold text-[#292329]">IP: {item.ip_address || "--"}</div>
+                        <div className="font-medium text-[#292329]">{formattedDateTime}</div>
+                        <div className="text-[10px] text-[#625B60]">{item.login_timezone || "Asia/Kolkata"}</div>
+                      </div>
                     </div>
-                    <div className="text-left sm:text-right text-[11px] text-slate-500 space-y-0.5 shrink-0">
-                      <div className="font-mono text-slate-700">IP: {item.ip_address || "--"}</div>
-                      <div>{item.logged_in_at ? new Date(item.logged_in_at).toLocaleString() : "--"}</div>
-                      <div>{item.login_timezone || "Asia/Kolkata"}</div>
-                    </div>
+
+                    {hasGeo && mapsUrl ? (
+                      <div className="rounded-xl border border-[#A20A3A]/30 border-t-4 border-t-[#A20A3A] bg-white p-3.5 space-y-2.5">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <a
+                            href={mapsUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            data-testid="login-location-map-link"
+                            className="group block space-y-1 min-w-0 flex-1"
+                          >
+                            <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#A20A3A] flex items-center gap-1.5">
+                              <MapPin className="w-3.5 h-3.5 text-[#A20A3A] shrink-0" />
+                              <span>Verified Login Location</span>
+                            </div>
+                            <div className="text-sm font-extrabold text-[#292329] group-hover:text-[#A20A3A] transition-colors">
+                              {placeSummary || item.address || "Verified Location"}
+                            </div>
+                            {item.address && item.address !== placeSummary && (
+                              <div className="text-xs text-[#625B60] break-words">{item.address}</div>
+                            )}
+                          </a>
+
+                          <a
+                            href={mapsUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            data-testid="view-location-google-maps-btn"
+                            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold text-white shrink-0 transition-opacity hover:opacity-95"
+                            style={{
+                              backgroundColor: "#A20A3A",
+                              borderBottom: "2px solid #FF9933",
+                            }}
+                          >
+                            <MapPin className="w-3.5 h-3.5" />
+                            <span>View Location on Google Maps</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        </div>
+
+                        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-2 border-t border-[#E8E2E5] text-[11px] bg-[#FAF8F9] p-2.5 rounded-lg">
+                          <div>
+                            <span className="text-[#625B60] block text-[10px] font-semibold">City</span>
+                            <span className="font-bold text-[#292329]">{cleanCity || "--"}</span>
+                          </div>
+                          <div>
+                            <span className="text-[#625B60] block text-[10px] font-semibold">District / State</span>
+                            <span className="font-bold text-[#292329]">{districtState || "--"}</span>
+                          </div>
+                          <div>
+                            <span className="text-[#625B60] block text-[10px] font-semibold">Country</span>
+                            <span className="font-bold text-[#292329]">{cleanCountry || "--"}</span>
+                          </div>
+                          <div>
+                            <span className="text-[#625B60] block text-[10px] font-semibold">Latitude</span>
+                            <span className="font-mono font-bold text-[#292329]">{latStr}</span>
+                          </div>
+                          <div>
+                            <span className="text-[#625B60] block text-[10px] font-semibold">Longitude</span>
+                            <span className="font-mono font-bold text-[#292329]">
+                              {lngStr}
+                              {item.accuracy_meters != null ? ` (±${Number(item.accuracy_meters).toFixed(1)} m)` : ""}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    ) : hasApproxLoc ? (
+                      <div className="rounded-xl border border-[#FF9933] bg-[#FAF8F9] p-3 space-y-1">
+                        <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#9A4D00] flex items-center gap-1.5">
+                          <MapPin className="w-3.5 h-3.5 text-[#FF9933]" />
+                          <span>Approximate Login Location (IP-Based)</span>
+                        </div>
+                        <div className="text-xs font-bold text-[#292329]">
+                          {placeSummary || item.address}
+                        </div>
+                        <div className="text-[11px] text-[#625B60]">
+                          Browser GPS permission was not shared; approximate region derived from login IP.
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="rounded-xl border border-[#E8E2E5] bg-[#FAF8F9] p-3 flex items-start gap-2 text-xs text-[#625B60]">
+                        <MapPin className="w-3.5 h-3.5 text-[#FF9933] shrink-0 mt-0.5" />
+                        <div>
+                          <span className="font-bold text-[#292329]">Location unavailable</span>
+                          <span className="block text-[11px]">
+                            Current device location was not shared or could not be determined.
+                          </span>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 );
               })}
