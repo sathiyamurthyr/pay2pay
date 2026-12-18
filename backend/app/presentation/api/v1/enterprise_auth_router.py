@@ -3619,7 +3619,11 @@ async def enterprise_logout(request: Request, response: Response, db: AsyncSessi
                 if jti:
                     blacklist_jti(str(jti))
                     from app.core.redis_cache import CentralizedCacheManager
+                    from app.core.single_tab_lease import SingleTabLeaseManager, resolve_tab_scope
                     await CentralizedCacheManager.mark_session_revoked(int(payload.get("company_ref_id") or 0), str(jti))
+                    await SingleTabLeaseManager.force_clear_scope(
+                        resolve_tab_scope(payload, portal_hint=request.headers.get("x-portal-context"))
+                    )
                     stmt = select(UserSessionModel).where(UserSessionModel.token_jti == str(jti))
                     sess = (await db.execute(stmt)).scalars().first()
                     if sess:

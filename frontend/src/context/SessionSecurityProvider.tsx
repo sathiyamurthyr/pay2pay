@@ -7,6 +7,7 @@ import { SessionLockScreenOverlay } from "@/components/security/SessionLockScree
 import { SessionWarningDialog } from "@/components/security/SessionWarningDialog";
 import { getApiBaseUrl } from "@/lib/api-config";
 import { soundSystem } from "@/lib/audio-engine";
+import { registerCriticalTabWorkflow, unregisterCriticalTabWorkflow } from "@/lib/single-tab-manager";
 
 export interface SecuritySettings {
   auto_lock_enabled: boolean;
@@ -175,7 +176,15 @@ export const SessionSecurityProvider: React.FC<{ children: ReactNode }> = ({ chi
   const [remainingWarningSeconds, setRemainingWarningSeconds] = useState<number>(60);
   const [securitySettings, setSecuritySettings] = useState<SecuritySettings>(DEFAULT_SETTINGS);
   const [mpinLength, setMpinLength] = useState<4 | 6>(4);
-  const [isProcessingTx, setProcessingTx] = useState<boolean>(false);
+  const [isProcessingTx, setProcessingTxState] = useState<boolean>(false);
+  const setProcessingTx = useCallback((processing: boolean) => {
+    setProcessingTxState(processing);
+    if (processing) {
+      registerCriticalTabWorkflow("session_security_tx");
+    } else {
+      unregisterCriticalTabWorkflow("session_security_tx");
+    }
+  }, []);
 
   const lastActivityRef = useRef<number>(Date.now());
   const broadcastChannelRef = useRef<BroadcastChannel | null>(null);

@@ -6,6 +6,7 @@ import { useRouter, usePathname } from "next/navigation";
 import { RetailerLayout } from "@/components/layout/retailer-layout";
 import { Sidebar } from "@/components/layout/sidebar";
 import { Navbar } from "@/components/layout/navbar";
+import { SingleTabProvider } from "@/context/SingleTabProvider";
 import "@/app/admin.css";
 
 const DEV_BYPASS = false;
@@ -176,20 +177,22 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
   if (isAdminOrSuperAdminRoute || (isSuperAdminOrAdminUser && !pathname?.startsWith("/retailer"))) {
     return (
-      <div
-        className="admin-portal-theme flex h-screen bg-[var(--company-background,#F8FAFC)] text-[var(--company-text,#0F172A)] overflow-hidden"
-        data-portal="admin"
-        data-company={user?.company_code || ""}
-        data-company-theme={user?.company_code || "NEUTRAL"}
-      >
-        <Sidebar alwaysExpanded={true} />
-        <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-          <Navbar />
-          <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 bg-[#F8FAFC]">
-            {children}
-          </main>
+      <SingleTabProvider>
+        <div
+          className="admin-portal-theme flex h-screen bg-[var(--company-background,#F8FAFC)] text-[var(--company-text,#0F172A)] overflow-hidden"
+          data-portal="admin"
+          data-company={user?.company_code || ""}
+          data-company-theme={user?.company_code || "NEUTRAL"}
+        >
+          <Sidebar alwaysExpanded={true} />
+          <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+            <Navbar />
+            <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 bg-[#F8FAFC]">
+              {children}
+            </main>
+          </div>
         </div>
-      </div>
+      </SingleTabProvider>
     );
   }
 
@@ -201,5 +204,9 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     return <main className="min-h-screen bg-[#F0F4F8] text-slate-800">{children}</main>;
   }
 
-  return <RetailerLayout>{children}</RetailerLayout>;
+  return (
+    <SingleTabProvider>
+      <RetailerLayout>{children}</RetailerLayout>
+    </SingleTabProvider>
+  );
 }

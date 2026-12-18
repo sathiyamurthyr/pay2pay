@@ -720,7 +720,7 @@ async def notification_sse_stream(
             try:
                 from app.core.redis_cache import CentralizedCacheManager
 
-                client = await CentralizedCacheManager._ensure_client()
+                client = await CentralizedCacheManager._get_redis()
                 if client is None:
                     return
                 pubsub = client.pubsub()

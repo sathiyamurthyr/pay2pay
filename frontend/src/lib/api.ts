@@ -2,6 +2,11 @@ import axios from "axios";
 import { getApiBaseUrl } from "./api-config";
 import { attachApiPayloadSecurity } from "./api-payload-crypto";
 import { classifyRecoveryError, emitRecoveryError } from "./recovery-manager";
+import {
+  emitDuplicateTabBlocked,
+  getInMemoryTabId,
+  resolveTabPortalFromLocation,
+} from "./single-tab-manager";
 
 const API_BASE_URL = getApiBaseUrl();
 
@@ -180,6 +185,13 @@ apiClient.interceptors.request.use(
           if (rIdFallback) config.headers["x-retailer-id"] = rIdFallback;
         }
       } catch {}
+
+      if (!config.headers["X-Tab-Id"]) {
+        config.headers["X-Tab-Id"] = getInMemoryTabId();
+      }
+      if (!config.headers["X-Portal-Context"]) {
+        config.headers["X-Portal-Context"] = resolveTabPortalFromLocation();
+      }
     }
     return config;
   },
@@ -202,6 +214,11 @@ apiClient.interceptors.response.use(
 
     const status: number | undefined = error?.response?.status;
     const url = String(cfg?.url || "");
+    const errCode = error?.response?.data?.code || error?.response?.data?.detail?.code;
+    if (status === 409 && errCode === "DUPLICATE_TAB_BLOCKED" && !url.includes("/session/tab/")) {
+      emitDuplicateTabBlocked();
+      return Promise.reject(error);
+    }
     const pathname = typeof window !== "undefined" ? window.location.pathname : "";
     const detailMsg = String(
       error?.response?.data?.detail || error?.response?.data?.message || error?.message || ""

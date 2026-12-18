@@ -159,6 +159,7 @@ async def enforce_audit_user_isolation(request: Request, call_next):
         "/health",
         "/api/v1/health",
         "/api/v1/observability/client-events",
+        "/api/v1/session/tab/",
     )
     if not any(path.startswith(p) for p in allowed_prefixes):
         token = None
@@ -189,6 +190,100 @@ async def enforce_audit_user_isolation(request: Request, call_next):
                     )
             except Exception:
                 pass
+    return await call_next(request)
+
+
+@app.middleware("http")
+async def enforce_single_active_tab(request: Request, call_next):
+    """
+    Server-side enforcement of the Single Active Browser Tab policy across
+    Retailer Portal and Admin Portal once a tab claims an active session lease.
+    """
+    if request.method == "OPTIONS":
+        return await call_next(request)
+
+    path = (request.url.path or "").lower()
+    exempt_prefixes = (
+        "/health",
+        "/api/v1/health",
+        "/api/v1/observability/",
+        "/api/v1/session/tab/",
+        "/api/session/tab/",
+        "/session/tab/",
+        "/api/v1/auth/",
+        "/auth/",
+        "/api/v1/security/public-key",
+        "/api/v1/public-key",
+        "/security/public-key",
+        "/api/v1/company-branding",
+        "/api/v1/companies/",
+        "/company-branding",
+        "/companies/",
+        "/session/lock",
+        "/session/unlock",
+        "/api/v1/session/lock",
+        "/api/v1/session/unlock",
+        "/api/v1/auth/verify-pin",
+        "/verify-pin",
+    )
+    if (
+        any(path.startswith(p) for p in exempt_prefixes)
+        or "webhook" in path
+        or "callback" in path
+        or path in ("/", "/docs", "/openapi.json", "/redoc")
+    ):
+        return await call_next(request)
+
+    token = None
+    auth_h = request.headers.get("authorization") or request.headers.get("Authorization") or ""
+    if auth_h.startswith("Bearer "):
+        token = auth_h.split(" ", 1)[1].strip()
+    else:
+        token = (
+            request.cookies.get("p2p_admin_token")
+            or request.cookies.get("p2p_super_admin_token")
+            or request.cookies.get("p2p_retailer_token")
+            or request.cookies.get("p2p_access_token")
+            or request.cookies.get("pay2pay_access_token")
+        )
+
+    if token:
+        try:
+            from app.core.security import decode_access_token
+            from app.core.single_tab_lease import (
+                SingleTabLeaseManager,
+                is_valid_tab_id,
+                resolve_tab_scope,
+            )
+
+            payload = decode_access_token(token)
+            if payload and not payload.get("is_expired"):
+                scope = resolve_tab_scope(
+                    payload,
+                    portal_hint=request.headers.get("x-portal-context"),
+                )
+                active_owner = await SingleTabLeaseManager.get_owner(scope)
+                if active_owner:
+                    req_tab = (request.headers.get("x-tab-id") or "").strip()
+                    is_browser_req = bool(
+                        req_tab
+                        or request.headers.get("origin")
+                        or request.headers.get("sec-fetch-mode")
+                    )
+                    if is_browser_req and (not is_valid_tab_id(req_tab) or req_tab != active_owner):
+                        return JSONResponse(
+                            status_code=409,
+                            content={
+                                "success": False,
+                                "code": "DUPLICATE_TAB_BLOCKED",
+                                "title": "Your account is already open in another browser tab.",
+                                "detail": "Your account is already open in another browser tab. Please continue working in your existing tab. Close the other tab before opening a new session.",
+                                "portal": scope.portal,
+                            },
+                        )
+        except Exception:
+            pass
+
     return await call_next(request)
 
 

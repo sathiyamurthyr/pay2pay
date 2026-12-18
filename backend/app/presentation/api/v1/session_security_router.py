@@ -17,6 +17,12 @@ from app.infrastructure.db.session_security_models import (
     SessionAuditLogModel, RetailerSecuritySettingsModel, UserSecuritySettingsModel
 )
 from app.application.mpin_service import _hash_mpin
+from app.core.single_tab_lease import (
+    DEFAULT_TAB_LEASE_TTL_SECONDS,
+    SingleTabLeaseManager,
+    is_valid_tab_id,
+    resolve_tab_scope,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -804,4 +810,137 @@ async def get_user_security_settings(
         "failed_attempt_count": sec.failed_attempt_count or 0,
         "locked_until": sec.locked_until.isoformat() if sec.locked_until else None,
         "portal": sec.portal
+    }
+
+
+# ------------------------------------------------------------------------------
+# SINGLE ACTIVE BROWSER TAB OWNERSHIP & HEARTBEAT ENFORCEMENT
+# ------------------------------------------------------------------------------
+
+class TabLeaseRequest(BaseModel):
+    tab_id: str = Field(..., min_length=8, max_length=128)
+    portal: Optional[str] = Field(None, max_length=32)
+
+
+@router.post("/session/tab/claim", summary="Claim or Re-Verify Single Active Browser Tab Ownership")
+async def claim_single_tab_ownership(
+    req: TabLeaseRequest,
+    request: Request,
+    payload: dict = Depends(get_current_token_payload),
+):
+    """
+    Atomically claims the active-tab lease for the authenticated (company, user_type,
+    user_ref_id, user_id, portal, session_id). Never terminates an already-active tab.
+    """
+    clean_tab = (req.tab_id or "").strip()
+    if not is_valid_tab_id(clean_tab):
+        raise HTTPException(status_code=400, detail="Invalid tab identifier.")
+
+    portal_hint = req.portal or request.headers.get("x-portal-context")
+    scope = resolve_tab_scope(payload, portal_hint=portal_hint)
+    allowed, owner_tab_id = await SingleTabLeaseManager.claim(
+        scope, clean_tab, ttl_sec=DEFAULT_TAB_LEASE_TTL_SECONDS
+    )
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "DUPLICATE_TAB_BLOCKED",
+                "title": "Your account is already open in another browser tab.",
+                "message": "Please continue working in your existing tab. Close the other tab before opening a new session.",
+                "portal": scope.portal,
+                "active": True,
+            },
+        )
+    return {
+        "success": True,
+        "status": "ACTIVE",
+        "tab_id": owner_tab_id,
+        "portal": scope.portal,
+        "lease_ttl_seconds": DEFAULT_TAB_LEASE_TTL_SECONDS,
+    }
+
+
+@router.post("/session/tab/heartbeat", summary="Renew Active Browser Tab Lease Heartbeat")
+async def heartbeat_single_tab_ownership(
+    req: TabLeaseRequest,
+    request: Request,
+    payload: dict = Depends(get_current_token_payload),
+):
+    clean_tab = (req.tab_id or "").strip()
+    if not is_valid_tab_id(clean_tab):
+        raise HTTPException(status_code=400, detail="Invalid tab identifier.")
+
+    portal_hint = req.portal or request.headers.get("x-portal-context")
+    scope = resolve_tab_scope(payload, portal_hint=portal_hint)
+    allowed, owner_tab_id = await SingleTabLeaseManager.heartbeat(
+        scope, clean_tab, ttl_sec=DEFAULT_TAB_LEASE_TTL_SECONDS
+    )
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "DUPLICATE_TAB_BLOCKED",
+                "title": "Your account is already open in another browser tab.",
+                "message": "Please continue working in your existing tab. Close the other tab before opening a new session.",
+                "portal": scope.portal,
+            },
+        )
+    return {
+        "success": True,
+        "status": "ACTIVE",
+        "tab_id": owner_tab_id,
+        "portal": scope.portal,
+        "lease_ttl_seconds": DEFAULT_TAB_LEASE_TTL_SECONDS,
+    }
+
+
+@router.post("/session/tab/release", summary="Release Active Browser Tab Ownership on Tab Close")
+async def release_single_tab_ownership(
+    request: Request,
+    req: Optional[TabLeaseRequest] = None,
+    payload: dict = Depends(get_current_token_payload),
+):
+    """
+    Releases ownership ONLY when the caller matches the current active tab_id.
+    Supports both JSON body and navigator.sendBeacon text/plain JSON payloads cleanly.
+    """
+    tab_id = req.tab_id if req else ""
+    portal_hint = (req.portal if req else None) or request.headers.get("x-portal-context")
+    if not tab_id:
+        try:
+            raw_body = await request.body()
+            if raw_body:
+                import json as _json
+                parsed = _json.loads(raw_body.decode("utf-8"))
+                tab_id = str(parsed.get("tab_id") or "")
+                portal_hint = portal_hint or parsed.get("portal")
+        except Exception:
+            pass
+
+    clean_tab = (tab_id or "").strip()
+    if not is_valid_tab_id(clean_tab):
+        return {"success": False, "released": False}
+
+    scope = resolve_tab_scope(payload, portal_hint=portal_hint)
+    released, _ = await SingleTabLeaseManager.release(scope, clean_tab)
+    return {"success": True, "released": released, "portal": scope.portal}
+
+
+@router.get("/session/tab/status", summary="Inspect Single Tab Ownership Status")
+async def get_single_tab_status(
+    request: Request,
+    tab_id: Optional[str] = Query(None),
+    portal: Optional[str] = Query(None),
+    payload: dict = Depends(get_current_token_payload),
+):
+    portal_hint = portal or request.headers.get("x-portal-context")
+    scope = resolve_tab_scope(payload, portal_hint=portal_hint)
+    owner = await SingleTabLeaseManager.get_owner(scope)
+    req_tab = (tab_id or request.headers.get("x-tab-id") or "").strip()
+    return {
+        "has_active_owner": bool(owner),
+        "is_owner": bool(owner and req_tab and owner == req_tab),
+        "portal": scope.portal,
+        "lease_ttl_seconds": DEFAULT_TAB_LEASE_TTL_SECONDS,
     }

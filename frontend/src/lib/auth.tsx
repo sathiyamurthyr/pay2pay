@@ -6,6 +6,11 @@ import { apiClient } from "@/lib/api";
 import { useRetailerStore } from "@/stores/use-retailer-store";
 import { useTransactionMemoryStore } from "@/stores/use-transaction-memory-store";
 import { collectSilentTelemetry, queuePendingLoginLocation } from "@/lib/telemetry";
+import {
+  clearAllCriticalTabWorkflows,
+  getInMemoryTabId,
+  resolveTabPortalFromLocation,
+} from "@/lib/single-tab-manager";
 
 export type UserRole = "PLATFORM_ADMIN" | "RETAILER" | "OPERATIONS_ADMIN" | "SUPER_ADMIN" | "SD" | "DIST";
 
@@ -393,19 +398,42 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // 3. Absolute, Authoritative Logout Procedure
   const logout = () => {
-    // A. Trigger backend session termination & revocation with keepalive
+    const tabId = getInMemoryTabId();
+    const portal = typeof window !== "undefined" ? resolveTabPortalFromLocation(window.location.pathname) : "RETAILER";
+    clearAllCriticalTabWorkflows();
+
+    // A. Trigger backend session termination, active-tab lease release & revocation with keepalive
     try {
+      fetch("/api/v1/session/tab/release", {
+        method: "POST",
+        credentials: "include",
+        keepalive: true,
+        headers: {
+          "Content-Type": "application/json",
+          "X-Tab-Id": tabId,
+          "X-Portal-Context": portal,
+        },
+        body: JSON.stringify({ tab_id: tabId, portal }),
+      }).catch(() => {});
       fetch("/api/v1/auth/enterprise/logout", {
         method: "POST",
         credentials: "include",
         keepalive: true,
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "X-Tab-Id": tabId,
+          "X-Portal-Context": portal,
+        },
         body: JSON.stringify({ device_info: typeof navigator !== "undefined" ? navigator.userAgent : "Browser" }),
       }).catch(() => {});
       fetch("/api/v1/auth/logout", {
         method: "POST",
         credentials: "include",
         keepalive: true,
+        headers: {
+          "X-Tab-Id": tabId,
+          "X-Portal-Context": portal,
+        },
       }).catch(() => {});
     } catch {}
 

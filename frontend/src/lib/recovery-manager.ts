@@ -14,6 +14,8 @@ export type RecoveryErrorCategory =
   | "INFRASTRUCTURE"
   | "MAINTENANCE";
 
+import { registerCriticalTabWorkflow, unregisterCriticalTabWorkflow } from "./single-tab-manager";
+
 export type ServiceIndicatorState =
   | "CONNECTED"
   | "CHECKING"
@@ -252,14 +254,17 @@ export function markFinancialTransactionInFlight(txn: {
     startedAt: new Date().toISOString(),
     verifyRoute: txn.verifyRoute,
   });
+  registerCriticalTabWorkflow(`fin:${txn.id}`);
   syncInFlightStorage();
 }
 
 export function clearFinancialTransactionInFlight(id?: string): void {
   if (!id) {
+    activeFinancialTxns.forEach((_, k) => unregisterCriticalTabWorkflow(`fin:${k}`));
     activeFinancialTxns.clear();
   } else {
     activeFinancialTxns.delete(id);
+    unregisterCriticalTabWorkflow(`fin:${id}`);
   }
   syncInFlightStorage();
 }

@@ -194,7 +194,7 @@ async def _broadcast_sse(user_id: uuid.UUID, event_data: Dict[str, Any]) -> None
     try:
         from app.core.redis_cache import CentralizedCacheManager
 
-        client = await CentralizedCacheManager._ensure_client()
+        client = await CentralizedCacheManager._get_redis()
         if client is not None:
             await client.publish(f"sathus:notif:user:{key}", serialized)
     except Exception:
