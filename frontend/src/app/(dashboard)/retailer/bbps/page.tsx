@@ -4,6 +4,10 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useCompanyBranding } from "@/hooks/useCompanyBranding";
 import { useRetailerStore } from "@/stores/use-retailer-store";
 import { UtilityReportView } from "@/components/retailer/UtilityReportView";
+import {
+  clearFinancialTransactionInFlight,
+  markFinancialTransactionInFlight,
+} from "@/lib/recovery-manager";
 import { ConfirmRechargeModal } from "@/components/recharge/ConfirmRechargeModal";
 import { RechargeStatusModal } from "@/components/recharge/RechargeStatusModal";
 import { MobileRechargeReceiptModal } from "@/components/recharge/MobileRechargeReceiptModal";
@@ -508,11 +512,17 @@ export default function UtilityBillPaymentsPage() {
 
     // Lock synchronously to prevent duplicate API calls during fast typing
     payLockRef.current = true;
+    markFinancialTransactionInFlight({
+      id: fetchedBill.order_id,
+      module: "BBPS Utility Payment",
+      verifyRoute: "/retailer/reports/utility-transactions",
+    });
     setPaying(true);
     setConfirmError(null);
     setConfirmStage("PROCESSING");
     setErrorBanner(null);
 
+    let keepInFlightGuard = false;
     try {
       const amtNum = fetchedBill.is_variable_amount ? Number(confirmedAmountInput) : undefined;
       const res = await utilityBbpsApi.payBill({
@@ -538,10 +548,12 @@ export default function UtilityBillPaymentsPage() {
         (typeof httpStatus === "number" && httpStatus >= 500);
 
       if (isTimeoutOrUnknown) {
+        keepInFlightGuard = true;
         // Never resubmit payment automatically when final outcome is unknown; verify transaction status instead
         setConfirmStage("VERIFYING_TIMEOUT");
         try {
           const statusRes = await utilityBbpsApi.checkStatus(fetchedBill.order_id);
+          keepInFlightGuard = false;
           setConfirmOpen(false);
           setConfirmStage("INPUT");
           setTxnResult(statusRes.transaction);
@@ -570,6 +582,9 @@ export default function UtilityBillPaymentsPage() {
         return false;
       }
     } finally {
+      if (!keepInFlightGuard) {
+        clearFinancialTransactionInFlight(fetchedBill.order_id);
+      }
       payLockRef.current = false;
       setPaying(false);
     }

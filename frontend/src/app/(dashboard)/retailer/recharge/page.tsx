@@ -5,6 +5,10 @@ import Link from "next/link";
 import { useCompanyBranding } from "@/hooks/useCompanyBranding";
 import { useRetailerStore } from "@/stores/use-retailer-store";
 import { AuthEngine } from "@/modules/transaction-framework/services/AuthEngineAdapter";
+import {
+  clearFinancialTransactionInFlight,
+  markFinancialTransactionInFlight,
+} from "@/lib/recovery-manager";
 import { ConfirmRechargeModal } from "@/components/recharge/ConfirmRechargeModal";
 import { MobileRechargeReceiptModal } from "@/components/recharge/MobileRechargeReceiptModal";
 import { RechargeStatusModal } from "@/components/recharge/RechargeStatusModal";
@@ -688,11 +692,18 @@ export default function MobileRechargePage() {
       return false;
     }
 
+    const inFlightId = currentIdempotencyKey || fetchedBill?.fetch_reference || `recharge-${Date.now()}`;
     submitLockRef.current = true;
+    markFinancialTransactionInFlight({
+      id: inFlightId,
+      module: activeTab === "PREPAID" ? "Mobile Recharge" : "Postpaid Bill Payment",
+      verifyRoute: "/retailer/reports/recharge",
+    });
     setSubmitting(true);
     setErrorBanner(null);
     setConfirmError(null);
 
+    let keepInFlightGuard = false;
     try {
       let txn: MobileRechargeTransaction;
       const scenarioParam = isMockMode && canSelectMockScenario ? selectedMockScenario : undefined;
@@ -760,7 +771,11 @@ export default function MobileRechargePage() {
       return true;
     } catch (err) {
       const msg = extractApiError(err, "Unable to complete mobile recharge.");
-      const statusCode = (err as { response?: { status?: number } })?.response?.status;
+      const eObj = err as { code?: string; response?: { status?: number } };
+      const statusCode = eObj?.response?.status;
+      if (!eObj?.response || eObj?.code === "ECONNABORTED" || (typeof statusCode === "number" && statusCode >= 500)) {
+        keepInFlightGuard = true;
+      }
       if (statusCode === 423 || /locked/i.test(msg)) {
         setMpinConfig((prev) =>
           prev ? { ...prev, mpin_locked: true } : { mpin_enabled: true, mpin_locked: true, mpin_length: configuredPinLength }
@@ -775,6 +790,9 @@ export default function MobileRechargePage() {
       });
       return false;
     } finally {
+      if (!keepInFlightGuard) {
+        clearFinancialTransactionInFlight(inFlightId);
+      }
       setSubmitting(false);
       submitLockRef.current = false;
     }

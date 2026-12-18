@@ -9,6 +9,7 @@ import { CustomThemeProvider } from "@/context/ThemeContext";
 import { SessionSecurityProvider } from "@/context/SessionSecurityProvider";
 import { CompanyBrandingProvider } from "@/hooks/useCompanyBranding";
 import { GlobalNotificationHost } from "@/components/notifications/GlobalNotificationHost";
+import { GlobalRecoveryProvider } from "@/components/recovery/GlobalRecoveryProvider";
 import "@/services/notification-sound-service";
 
 export default function Providers({ children, initialHost = "" }: { children: React.ReactNode; initialHost?: string }) {
@@ -29,16 +30,18 @@ export default function Providers({ children, initialHost = "" }: { children: Re
     <CompanyBrandingProvider initialHost={initialHost}>
       <QueryClientProvider client={queryClient}>
         <CustomThemeProvider>
-          <AuthProvider>
-            <WalletSyncProvider>
-              <ContactSupportModalProvider>
-                <SessionSecurityProvider>
-                  {children}
-                  <GlobalNotificationHost />
-                </SessionSecurityProvider>
-              </ContactSupportModalProvider>
-            </WalletSyncProvider>
-          </AuthProvider>
+          <GlobalRecoveryProvider>
+            <AuthProvider>
+              <WalletSyncProvider>
+                <ContactSupportModalProvider>
+                  <SessionSecurityProvider>
+                    {children}
+                    <GlobalNotificationHost />
+                  </SessionSecurityProvider>
+                </ContactSupportModalProvider>
+              </WalletSyncProvider>
+            </AuthProvider>
+          </GlobalRecoveryProvider>
         </CustomThemeProvider>
       </QueryClientProvider>
     </CompanyBrandingProvider>

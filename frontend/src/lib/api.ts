@@ -1,6 +1,7 @@
 import axios from "axios";
 import { getApiBaseUrl } from "./api-config";
 import { attachApiPayloadSecurity } from "./api-payload-crypto";
+import { classifyRecoveryError, emitRecoveryError } from "./recovery-manager";
 
 const API_BASE_URL = getApiBaseUrl();
 
@@ -185,13 +186,57 @@ apiClient.interceptors.request.use(
   (error) => Promise.reject(error)
 );
 
-// Interceptor for response handling: gracefully reject errors without wiping cookies or triggering reload loops
+// Interceptor for response handling: gracefully classify systemic/network/gateway outages into GlobalRecoveryProvider
 apiClient.interceptors.response.use(
   (response) => response,
   async (error) => {
-    // Critical: NEVER wipe cookies or localStorage and NEVER trigger window.location.replace here.
-    // In Next.js SPA architecture, route protection is enforced at the navigation boundary by middleware.ts.
-    // Client-side API calls must cleanly reject so that UI components show appropriate feedback without infinite auto-reload loops.
+    // Critical: NEVER wipe cookies or localStorage and NEVER trigger uncontrolled window.location.replace loops here.
+    if (axios.isCancel(error) || error?.code === "ERR_CANCELED") {
+      return Promise.reject(error);
+    }
+
+    const cfg = error?.config as ({ url?: string; _skipGlobalRecovery?: boolean; headers?: Record<string, string> } | undefined);
+    if (cfg?._skipGlobalRecovery || cfg?.headers?.["X-Sathus-Recovery-Probe"]) {
+      return Promise.reject(error);
+    }
+
+    const status: number | undefined = error?.response?.status;
+    const url = String(cfg?.url || "");
+    const pathname = typeof window !== "undefined" ? window.location.pathname : "";
+    const detailMsg = String(
+      error?.response?.data?.detail || error?.response?.data?.message || error?.message || ""
+    );
+
+    const isNetworkOutage = !error?.response;
+    const isGatewayOutage = status === 502 || status === 503 || status === 504;
+    const isInfra500 =
+      status === 500 &&
+      /database|postgres|redis|unavailable|connection|pool|upstream|timeout/i.test(detailMsg);
+    const isAuthFormEndpoint = /\/(auth\/login|auth\/verify-pin|auth\/verify-mpin|auth\/otp|auth\/forgot|auth\/reset|mpin)/i.test(
+      url
+    );
+    const isPortalSessionFailure =
+      (status === 401 || (status === 403 && /expired|revoked|session|invalid token/i.test(detailMsg))) &&
+      !isAuthFormEndpoint &&
+      /^\/(retailer|admin|super-admin)\b/i.test(pathname) &&
+      !/\/login/i.test(pathname);
+
+    if (isNetworkOutage || isGatewayOutage || isInfra500 || isPortalSessionFailure) {
+      const respHeaders = (error?.response?.headers || {}) as Record<string, string | undefined>;
+      const correlationId = respHeaders["x-correlation-id"] || respHeaders["x-request-id"];
+      emitRecoveryError(
+        classifyRecoveryError({
+          status,
+          code: error?.code,
+          isOffline: typeof navigator !== "undefined" && navigator.onLine === false,
+          message: detailMsg,
+          correlationId,
+          module: pathname || url || "portal",
+          source: isNetworkOutage ? "NETWORK" : "API",
+        })
+      );
+    }
+
     return Promise.reject(error);
   }
 );

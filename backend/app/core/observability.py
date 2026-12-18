@@ -8,10 +8,13 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import deque
-from typing import Any, Deque, Dict
+import logging
+import re
+from typing import Any, Deque, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -20,6 +23,55 @@ from app.application.dependencies import get_current_token_payload
 from app.core.config import settings
 from app.core.database import get_db, get_db_pool_stats
 from app.core.redis_cache import CentralizedCacheManager
+from app.core.security import decode_access_token
+
+logger = logging.getLogger("sathus.observability")
+
+_SENSITIVE_SCRUB_RE = re.compile(
+    r"(?i)(password|mpin|pin|token|authorization|bearer|secret|otp|aadhaar|pan|account_number)\s*[:=]\s*[^\s,;\"'}]+"
+)
+
+
+def _sanitize_telemetry_text(value: Optional[str], max_len: int = 120) -> str:
+    if not value:
+        return ""
+    cleaned = _SENSITIVE_SCRUB_RE.sub(r"\1=[REDACTED]", str(value))
+    cleaned = cleaned.split("?")[0].replace("\r", " ").replace("\n", " ").strip()
+    return cleaned[:max_len]
+
+
+def _inspect_session_health(request: Request) -> str:
+    """Safely checks whether caller holds a structurally valid non-expired session JWT without logging secrets."""
+    auth_h = request.headers.get("authorization") or request.headers.get("Authorization") or ""
+    token = ""
+    if auth_h.startswith("Bearer "):
+        token = auth_h.split(" ", 1)[1].strip()
+    if not token:
+        for cookie_name in (
+            "p2p_retailer_token",
+            "p2p_admin_token",
+            "p2p_super_admin_token",
+            "p2p_access_token",
+            "pay2pay_access_token",
+            "pay2pay_auth_token",
+            "access_token",
+            "token",
+        ):
+            val = request.cookies.get(cookie_name)
+            if val and len(val.strip()) > 10:
+                token = val.strip()
+                break
+    if not token:
+        return "UNAUTHENTICATED"
+    try:
+        claims = decode_access_token(token)
+        if not claims:
+            return "INVALID"
+        if claims.get("is_expired"):
+            return "EXPIRED"
+        return "CONNECTED"
+    except Exception:
+        return "INVALID"
 
 
 class MetricsCollector:
@@ -30,6 +82,18 @@ class MetricsCollector:
     status_4xx: int = 0
     status_5xx: int = 0
     rate_limited: int = 0
+    recovery_events_logged: int = 0
+    recovery_successes: int = 0
+    recovery_failures: int = 0
+
+    @classmethod
+    def record_recovery_event(cls, outcome: str) -> None:
+        cls.recovery_events_logged += 1
+        up = (outcome or "").strip().upper()
+        if up in ("RECOVERED", "SUCCESS"):
+            cls.recovery_successes += 1
+        elif up in ("FAILED", "EXHAUSTED"):
+            cls.recovery_failures += 1
 
     @classmethod
     def record(cls, latency_ms: float, status_code: int) -> None:
@@ -65,6 +129,11 @@ class MetricsCollector:
             "rps_1m_avg": rps,
             "latency_ms": {"p50": _pct(50), "p95": _pct(95), "p99": _pct(99), "samples": n},
             "errors": {"status_4xx": cls.status_4xx, "status_5xx": cls.status_5xx, "rate_limited_429": cls.rate_limited, "server_error_rate_pct": error_rate},
+            "client_recovery": {
+                "events_logged": cls.recovery_events_logged,
+                "recovered": cls.recovery_successes,
+                "failed": cls.recovery_failures,
+            },
             "cache": CentralizedCacheManager.stats(),
         }
 
@@ -114,27 +183,128 @@ class ScalabilityAndRateLimitMiddleware(BaseHTTPMiddleware):
 observability_router = APIRouter(tags=["Observability & Health"])
 
 
-@observability_router.get("/health/live")
-async def liveness_probe():
-    return {"status": "ALIVE", "version": settings.VERSION}
+class ClientRecoveryEventPayload(BaseModel):
+    error_reference: str = Field(..., min_length=3, max_length=64)
+    error_category: str = Field(..., min_length=2, max_length=32)
+    correlation_id: Optional[str] = Field(None, max_length=64)
+    module: Optional[str] = Field(None, max_length=80)
+    http_status: Optional[int] = Field(None, ge=0, le=599)
+    recovery_attempts: int = Field(0, ge=0, le=500)
+    recovery_outcome: str = Field("DETECTED", max_length=32)
 
 
-@observability_router.get("/health/ready")
-async def readiness_probe(request: Request, db: AsyncSession = Depends(get_db)):
-    if getattr(request.app.state, "is_shutting_down", False):
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Instance draining")
+async def _collect_safe_health_snapshot(request: Request, db: AsyncSession) -> Dict[str, Any]:
+    draining = bool(getattr(request.app.state, "is_shutting_down", False))
+    maintenance = bool(getattr(settings, "MAINTENANCE_MODE", False))
     try:
         await asyncio.wait_for(db.execute(text("SELECT 1")), timeout=2.0)
         db_ok = True
     except Exception:
         db_ok = False
-    redis_info = await CentralizedCacheManager.health()
-    if not db_ok:
+
+    try:
+        redis_info = await asyncio.wait_for(CentralizedCacheManager.health(), timeout=1.5)
+        redis_ok = bool(redis_info.get("available", True) if isinstance(redis_info, dict) else False)
+    except Exception:
+        redis_info = {"available": False, "status": "UNAVAILABLE"}
+        redis_ok = False
+
+    session_state = _inspect_session_health(request)
+
+    if maintenance or draining:
+        overall = "MAINTENANCE"
+        app_availability = "MAINTENANCE"
+    elif db_ok:
+        overall = "READY"
+        app_availability = "CONNECTED"
+    else:
+        overall = "DEGRADED"
+        app_availability = "RECOVERING"
+
+    return {
+        "status": overall,
+        "maintenance_mode": maintenance or draining,
+        "db": db_ok,
+        "redis": {"available": redis_ok, "status": "CONNECTED" if redis_ok else "DISCONNECTED"},
+        "services": {
+            "application_server": "MAINTENANCE" if (maintenance or draining) else "CONNECTED",
+            "database": "CONNECTED" if db_ok else "DISCONNECTED",
+            "redis": "CONNECTED" if redis_ok else "DISCONNECTED",
+            "authentication_session": session_state,
+            "application_availability": app_availability,
+        },
+        "version": settings.VERSION,
+    }
+
+
+@observability_router.get("/health/live")
+@observability_router.get("/api/v1/health/live")
+async def liveness_probe():
+    return {"status": "ALIVE", "version": settings.VERSION}
+
+
+@observability_router.get("/health/ready")
+@observability_router.get("/api/v1/health/ready")
+async def readiness_probe(request: Request, db: AsyncSession = Depends(get_db)):
+    snap = await _collect_safe_health_snapshot(request, db)
+    if snap["maintenance_mode"] or not snap["db"]:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail={"status": "UNHEALTHY", "db": False, "redis": redis_info},
+            detail={
+                "status": "UNHEALTHY",
+                "maintenance_mode": snap["maintenance_mode"],
+                "db": snap["db"],
+                "redis": snap["redis"],
+                "services": snap["services"],
+            },
         )
-    return {"status": "READY", "db": True, "redis": redis_info, "pool": get_db_pool_stats()}
+    return {
+        "status": "READY",
+        "db": True,
+        "redis": snap["redis"],
+        "services": snap["services"],
+        "pool": get_db_pool_stats(),
+    }
+
+
+@observability_router.get("/health/status")
+@observability_router.get("/api/v1/health/status")
+async def recovery_status_probe(request: Request, db: AsyncSession = Depends(get_db)):
+    """Safe, sanitized infrastructure readiness snapshot for global connectivity recovery."""
+    return await _collect_safe_health_snapshot(request, db)
+
+
+@observability_router.post("/api/v1/observability/client-events")
+async def log_client_recovery_event(
+    payload: ClientRecoveryEventPayload,
+    request: Request,
+):
+    """Records sanitized client error & recovery telemetry without storing secrets, MPINs, or PII."""
+    allowed_cats = {"NETWORK", "SERVER", "APPLICATION", "SECURITY", "INFRASTRUCTURE", "MAINTENANCE"}
+    cat = (payload.error_category or "APPLICATION").strip().upper()
+    if cat not in allowed_cats:
+        cat = "APPLICATION"
+
+    err_ref = _sanitize_telemetry_text(payload.error_reference, 64)
+    corr_id = _sanitize_telemetry_text(
+        payload.correlation_id or request.headers.get("x-correlation-id") or request.headers.get("x-request-id"),
+        64,
+    )
+    mod = _sanitize_telemetry_text(payload.module, 80) or "portal"
+    outcome = _sanitize_telemetry_text(payload.recovery_outcome, 32).upper() or "DETECTED"
+
+    MetricsCollector.record_recovery_event(outcome)
+    logger.warning(
+        "CLIENT_RECOVERY_EVENT ref=%s category=%s outcome=%s attempts=%d status=%s module=%s corr_id=%s",
+        err_ref,
+        cat,
+        outcome,
+        int(payload.recovery_attempts or 0),
+        payload.http_status if payload.http_status is not None else "NONE",
+        mod,
+        corr_id or "NONE",
+    )
+    return {"success": True, "recorded": True, "error_reference": err_ref}
 
 
 @observability_router.get("/api/v1/observability/metrics")

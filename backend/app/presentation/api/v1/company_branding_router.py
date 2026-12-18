@@ -319,10 +319,13 @@ async def get_authenticated_company_branding(
             COALESCE(cb.favicon_url, '/branding/favicon.png') AS favicon_url,
             COALESCE(cb.primary_colour, '#2563EB') AS primary_colour,
             COALESCE(cb.secondary_colour, '#1E40AF') AS secondary_colour,
-            cc.config_value AS configured_domains
+            cc.config_value AS configured_domains,
+            cct.email AS contact_email,
+            cct.support_phone AS contact_support_phone
         FROM public.company c
         LEFT JOIN public.company_branding cb ON (cb.company_id = c.public_id)
         LEFT JOIN public.company_configuration cc ON (cc.company_id = c.public_id AND cc.config_key = 'domains')
+        LEFT JOIN public.company_contact cct ON (cct.company_id = c.public_id AND cct.is_deleted = false)
         WHERE c.is_active = true AND c.is_deleted = false
     """
     params: Dict[str, Any] = {}
@@ -375,6 +378,12 @@ async def get_authenticated_company_branding(
         db_row=d
     )
 
+    from app.core.company_resolver import COMPANY_MAPPINGS
+
+    preset_meta = COMPANY_MAPPINGS.get(str(brand_meta.get("company_code") or "").upper(), {})
+    support_email = (d.get("contact_email") or preset_meta.get("support_email") or "").strip() or None
+    support_phone = (d.get("contact_support_phone") or preset_meta.get("support_phone") or "").strip() or None
+
     return {
         "success": True,
         "data": {
@@ -389,7 +398,9 @@ async def get_authenticated_company_branding(
             "favicon_url": brand_meta["favicon_url"],
             "primary_colour": brand_meta["primary_colour"],
             "secondary_colour": brand_meta["secondary_colour"],
-            "website": d.get("website"),
+            "website": d.get("website") or preset_meta.get("website"),
+            "support_email": support_email,
+            "support_phone": support_phone,
             "domains": domains_list
         }
     }

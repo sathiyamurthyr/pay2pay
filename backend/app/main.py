@@ -158,6 +158,7 @@ async def enforce_audit_user_isolation(request: Request, call_next):
         "/security/public-key",
         "/health",
         "/api/v1/health",
+        "/api/v1/observability/client-events",
     )
     if not any(path.startswith(p) for p in allowed_prefixes):
         token = None

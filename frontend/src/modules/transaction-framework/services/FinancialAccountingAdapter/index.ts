@@ -2,7 +2,10 @@
 // Strict Double-Entry Accounting Architecture satisfying Enterprise Reconciliation & Audit standards
 
 import apiClient from "@/lib/api";
-import { getApiBaseUrl } from "@/lib/api-config";
+import {
+  clearFinancialTransactionInFlight,
+  markFinancialTransactionInFlight,
+} from "@/lib/recovery-manager";
 
 export interface DoubleEntryLedgerRecord {
   ledgerId: string;
@@ -405,13 +408,24 @@ class FinancialAccountingService {
       }
 
       let apiData: any = null;
+      const inFlightId = params.idempotencyKey || `dmt-${Date.now()}`;
+      markFinancialTransactionInFlight({
+        id: inFlightId,
+        module: "DMT / Payout Transfer",
+        verifyRoute: "/retailer/reports/ledger",
+      });
       try {
         const res = await apiClient.post("/payout/bulkpe/initiate", payload, {
           headers: reqHeaders
         });
         apiData = res.data;
+        clearFinancialTransactionInFlight(inFlightId);
       } catch (axiosErr: any) {
         if (axiosErr.response) {
+          const httpStatus = axiosErr.response.status;
+          if (typeof httpStatus !== "number" || httpStatus < 500) {
+            clearFinancialTransactionInFlight(inFlightId);
+          }
           const errData = axiosErr.response.data || {};
           let errMsg = "Payout service is temporarily unavailable. Please try again later.";
           if (typeof errData === "string") {
@@ -431,31 +445,14 @@ class FinancialAccountingService {
           const serverRefNo = (typeof errData === "object" ? errData.reference_number || errData.reference_no || errData.data?.reference_number : "") || "";
           return this.failTransaction(serverTxId, serverRefNo, walletBefore, beneMonthlyBefore, errMsg);
         } else {
-          // Direct raw fetch fallback
-          try {
-            const rawRes = await fetch(`${getApiBaseUrl()}/payout/bulkpe/initiate`, {
-              method: "POST",
-              headers: reqHeaders,
-              body: JSON.stringify(payload)
-            });
-            if (rawRes.ok) {
-              apiData = await rawRes.json();
-            } else {
-              const errJson = await rawRes.json().catch(() => ({}));
-              const msg = errJson.friendly_message || errJson.customer_message || errJson.detail || errJson.message || "Payout service is temporarily unavailable. Please try again later.";
-              const serverTxId = errJson.transaction_number || errJson.transaction_id || errJson.data?.transaction_number || "";
-              const serverRefNo = errJson.reference_number || errJson.reference_no || errJson.data?.reference_number || "";
-              return this.failTransaction(serverTxId, serverRefNo, walletBefore, beneMonthlyBefore, msg);
-            }
-          } catch {
-            return this.failTransaction(
-              "",
-              "",
-              walletBefore,
-              beneMonthlyBefore,
-              "Unable to connect to the payment service. Please check your connection and try again."
-            );
-          }
+          // Never auto-resubmit an in-flight financial transaction on network outage/timeout; require live status verification
+          return this.failTransaction(
+            "",
+            "",
+            walletBefore,
+            beneMonthlyBefore,
+            "Connection interrupted while processing transfer. Do not retry automatically; verify transaction status in Transaction Ledger."
+          );
         }
       }
 

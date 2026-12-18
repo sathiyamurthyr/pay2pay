@@ -22,6 +22,8 @@ export interface CompanyBrandingData {
   input_border?: string;
   input_text?: string;
   website?: string;
+  support_email?: string;
+  support_phone?: string;
   domains?: string[];
 }
 
@@ -39,6 +41,7 @@ export const COMPANY_PRESETS: Record<string, CompanyBrandingData> = {
     primary_colour: "#A20A3A",
     secondary_colour: "#EDC11E",
     website: "https://near4you.store",
+    support_email: "support@near4you.store",
     domains: ["near4you.store", "login.near4you.store", "admin.near4you.store", "receipt.near4you.store", "near4you.in", "admin.near4you.in", "receipt.near4you.in"],
   },
   PAY2PAY: {
@@ -54,6 +57,7 @@ export const COMPANY_PRESETS: Record<string, CompanyBrandingData> = {
     primary_colour: "#2563EB",
     secondary_colour: "#1E40AF",
     website: "https://pay2pay.in",
+    support_email: "support@pay2pay.in",
     domains: ["pay2pay.in", "login.pay2pay.in", "admin.pay2pay.in", "receipt.pay2pay.in", "pay2pay.com", "admin.pay2pay.com"],
   },
   SMSPAY: {
@@ -69,6 +73,7 @@ export const COMPANY_PRESETS: Record<string, CompanyBrandingData> = {
     primary_colour: "#0F3B7D",
     secondary_colour: "#D4AF37",
     website: "https://smspay.store",
+    support_email: "support@smspay.store",
     domains: ["smspay.store", "login.smspay.store", "admin.smspay.store", "receipt.smspay.store", "smspay.in", "login.smspay.in", "admin.smspay.in", "receipt.smspay.in"],
   },
 };

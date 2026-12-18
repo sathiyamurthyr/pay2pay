@@ -1,0 +1,781 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex,nofollow" />
+  <title>We're reconnecting you | SATHUS TECHNOLOGY PRIVATE LIMITED</title>
+  <style>
+    :root {
+      --brand-burgundy: #A20A3A;
+      --brand-burgundy-dark: #82072D;
+      --brand-orange: #FF9933;
+      --brand-orange-soft: #FFF5EB;
+      --brand-bg: #FFFFFF;
+      --brand-subtle: #FAF8F9;
+      --brand-text: #292329;
+      --brand-muted: #625B60;
+      --brand-border: #E8E2E5;
+      --ok-bg: #ECFDF5;
+      --ok-border: #A7F3D0;
+      --ok-text: #065F46;
+      --warn-bg: #FFF5EB;
+      --warn-border: #FFD8B0;
+      --warn-text: #9A4D00;
+      --err-bg: #FEF2F2;
+      --err-border: #FECACA;
+      --err-text: #991B1B;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background-color: var(--brand-bg);
+      color: var(--brand-text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      min-height: 100vh;
+    }
+
+    .page-shell {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 24px 16px;
+      background-color: var(--brand-bg);
+    }
+
+    .card {
+      width: 100%;
+      max-width: 680px;
+      background-color: var(--brand-bg);
+      border: 1px solid var(--brand-border);
+      border-top: 4px solid var(--brand-burgundy);
+      border-radius: 18px;
+      box-shadow: 0 18px 40px -16px rgba(41, 35, 41, 0.14);
+      overflow: hidden;
+      animation: fadeUp 0.28s ease-out;
+    }
+
+    @keyframes fadeUp {
+      from { opacity: 0; transform: translateY(8px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    .card-header {
+      background-color: var(--brand-subtle);
+      border-bottom: 1px solid var(--brand-border);
+      padding: 20px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .brand-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .brand-logo-wrap {
+      width: 48px;
+      height: 48px;
+      border-radius: 12px;
+      background-color: #FFFFFF;
+      border: 1px solid var(--brand-border);
+      padding: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .brand-logo-wrap img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+    }
+
+    .company-name {
+      font-size: 13px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      color: var(--brand-text);
+      margin: 0;
+      line-height: 1.3;
+    }
+
+    .portal-sub {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--brand-muted);
+      margin-top: 2px;
+    }
+
+    .http-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      background-color: var(--brand-orange-soft);
+      color: #9A4D00;
+      border: 1px solid var(--brand-orange);
+    }
+
+    .card-body {
+      padding: 24px;
+    }
+
+    .hero {
+      display: flex;
+      align-items: flex-start;
+      gap: 16px;
+      margin-bottom: 20px;
+    }
+
+    .pulse-ring {
+      width: 48px;
+      height: 48px;
+      border-radius: 14px;
+      background-color: #FFF0F4;
+      border: 1px solid #F6C2D2;
+      color: var(--brand-burgundy);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      position: relative;
+    }
+
+    .spinner {
+      width: 22px;
+      height: 22px;
+      border: 2.5px solid rgba(162, 10, 58, 0.2);
+      border-top-color: var(--brand-burgundy);
+      border-radius: 50%;
+      animation: spin 0.9s linear infinite;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    h1 {
+      margin: 0 0 6px 0;
+      font-size: 22px;
+      font-weight: 800;
+      color: var(--brand-text);
+      line-height: 1.25;
+    }
+
+    .supporting {
+      margin: 0;
+      font-size: 13.5px;
+      line-height: 1.5;
+      color: var(--brand-muted);
+    }
+
+    .safety-banner {
+      display: none;
+      margin-bottom: 18px;
+      padding: 12px 14px;
+      border-radius: 10px;
+      background-color: var(--warn-bg);
+      border: 1px solid var(--brand-orange);
+      border-left: 4px solid var(--brand-burgundy);
+      font-size: 12.5px;
+      line-height: 1.45;
+      color: var(--brand-text);
+    }
+
+    .safety-banner strong {
+      color: var(--brand-burgundy);
+    }
+
+    .indicators {
+      background-color: var(--brand-subtle);
+      border: 1px solid var(--brand-border);
+      border-radius: 12px;
+      padding: 8px 16px;
+      margin-bottom: 18px;
+    }
+
+    .indicator-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 0;
+      border-bottom: 1px solid var(--brand-border);
+    }
+
+    .indicator-row:last-child {
+      border-bottom: none;
+    }
+
+    .indicator-name {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--brand-text);
+    }
+
+    .indicator-sub {
+      font-size: 11px;
+      color: var(--brand-muted);
+      margin-top: 2px;
+    }
+
+    .status-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      white-space: nowrap;
+      border: 1px solid var(--brand-border);
+      background-color: #FFFFFF;
+      color: var(--brand-muted);
+    }
+
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background-color: currentColor;
+    }
+
+    .badge-connected {
+      background-color: var(--ok-bg);
+      border-color: var(--ok-border);
+      color: var(--ok-text);
+    }
+
+    .badge-checking, .badge-recovering, .badge-maintenance {
+      background-color: var(--warn-bg);
+      border-color: var(--warn-border);
+      color: var(--warn-text);
+    }
+
+    .badge-disconnected {
+      background-color: var(--err-bg);
+      border-color: var(--err-border);
+      color: var(--err-text);
+    }
+
+    .meta-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 18px;
+    }
+
+    .meta-box {
+      background-color: var(--brand-subtle);
+      border: 1px solid var(--brand-border);
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
+
+    .meta-label {
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--brand-muted);
+      margin-bottom: 4px;
+    }
+
+    .meta-value {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--brand-text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      word-break: break-word;
+    }
+
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 18px;
+    }
+
+    .btn-primary {
+      background-color: var(--brand-burgundy);
+      color: #FFFFFF;
+      border: none;
+      border-bottom: 2px solid var(--brand-orange);
+      border-radius: 10px;
+      padding: 11px 20px;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: background-color 0.15s ease, transform 0.1s ease;
+    }
+
+    .btn-primary:hover {
+      background-color: var(--brand-burgundy-dark);
+    }
+
+    .btn-primary:active {
+      transform: scale(0.98);
+    }
+
+    .btn-primary:disabled {
+      opacity: 0.65;
+      cursor: wait;
+    }
+
+    .support-card {
+      background-color: var(--brand-subtle);
+      border: 1px solid var(--brand-border);
+      border-left: 3px solid var(--brand-orange);
+      border-radius: 10px;
+      padding: 12px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-size: 12px;
+    }
+
+    .support-links a {
+      color: var(--brand-burgundy);
+      font-weight: 700;
+      text-decoration: none;
+    }
+
+    .support-links a:hover {
+      text-decoration: underline;
+    }
+
+    @media (max-width: 600px) {
+      .meta-grid {
+        grid-template-columns: 1fr;
+      }
+      .card-header, .card-body {
+        padding: 18px;
+      }
+    }
+  </style>
+</head>
+<body data-http-status="__HTTP_STATUS__">
+  <main class="page-shell">
+    <section class="card" role="main" aria-live="polite">
+      <header class="card-header">
+        <div class="brand-row">
+          <div class="brand-logo-wrap">
+            <img src="/__sathus_error__/logo.svg" alt="SATHUS TECHNOLOGY PRIVATE LIMITED Logo" />
+          </div>
+          <div>
+            <p class="company-name">SATHUS TECHNOLOGY PRIVATE LIMITED</p>
+            <div class="portal-sub" id="portalSubtitle">Enterprise Digital Payments &amp; Services Portal</div>
+          </div>
+        </div>
+        <span class="http-pill" id="httpStatusPill">HTTP __HTTP_STATUS__ &bull; __HTTP_LABEL__</span>
+      </header>
+
+      <div class="card-body">
+        <div class="hero">
+          <div class="pulse-ring" aria-hidden="true">
+            <div class="spinner" id="heroSpinner"></div>
+          </div>
+          <div>
+            <h1 id="mainHeading">We're reconnecting you</h1>
+            <p class="supporting" id="supportingMessage">
+              Our services are temporarily unavailable. Please wait while we restore your connection.
+            </p>
+          </div>
+        </div>
+
+        <div class="safety-banner" id="financialSafetyBanner">
+          <strong>Financial Transaction Protection Active:</strong> Your session will never automatically resubmit an in-progress Recharge, BBPS, Utility, DMT, or Wallet debit. After reconnection, we will safely verify the saved transaction status first.
+        </div>
+
+        <div class="indicators" aria-label="Service Connectivity Indicators">
+          <div class="indicator-row">
+            <div>
+              <div class="indicator-name">1. Internet Connection</div>
+              <div class="indicator-sub">Device network &amp; browser reachability</div>
+            </div>
+            <span class="status-badge badge-checking" id="st-internet"><span class="status-dot"></span>Checking</span>
+          </div>
+          <div class="indicator-row">
+            <div>
+              <div class="indicator-name">2. Application Server</div>
+              <div class="indicator-sub">Core API gateway reachability</div>
+            </div>
+            <span class="status-badge badge-checking" id="st-server"><span class="status-dot"></span>Checking</span>
+          </div>
+          <div class="indicator-row">
+            <div>
+              <div class="indicator-name">3. Database Connectivity</div>
+              <div class="indicator-sub">Transactional persistence availability</div>
+            </div>
+            <span class="status-badge badge-checking" id="st-database"><span class="status-dot"></span>Checking</span>
+          </div>
+          <div class="indicator-row">
+            <div>
+              <div class="indicator-name">4. Authentication Session</div>
+              <div class="indicator-sub">Portal security session readiness</div>
+            </div>
+            <span class="status-badge badge-checking" id="st-auth"><span class="status-dot"></span>Checking</span>
+          </div>
+          <div class="indicator-row">
+            <div>
+              <div class="indicator-name">5. Application Availability</div>
+              <div class="indicator-sub">Web interface &amp; portal responsiveness</div>
+            </div>
+            <span class="status-badge badge-recovering" id="st-app"><span class="status-dot"></span>Recovering</span>
+          </div>
+        </div>
+
+        <div class="meta-grid">
+          <div class="meta-box">
+            <div class="meta-label">Error Reference ID</div>
+            <div class="meta-value" id="errRefId">ERR-NGX-__HTTP_STATUS__</div>
+          </div>
+          <div class="meta-box">
+            <div class="meta-label">Last Connection Check</div>
+            <div class="meta-value" id="lastCheckTime">--</div>
+          </div>
+          <div class="meta-box">
+            <div class="meta-label">Retry Status</div>
+            <div class="meta-value" id="retryStatusText">Scheduled (1s)</div>
+          </div>
+        </div>
+
+        <div class="actions">
+          <button type="button" class="btn-primary" id="manualRetryBtn">Retry Connection</button>
+          <span style="font-size:12px;color:#625B60;" id="loopNotice">Automatic recovery pauses when this tab is hidden.</span>
+        </div>
+
+        <div class="support-card">
+          <div>
+            <strong style="color:#292329;">Need assistance? Share your Error Reference ID.</strong>
+            <div style="color:#625B60;margin-top:2px;">SATHUS TECHNOLOGY PRIVATE LIMITED</div>
+          </div>
+          <div class="support-links" id="supportLinksContainer">
+            <a href="mailto:support@near4you.store" id="supportEmailLink">support@near4you.store</a>
+            <span> &bull; </span>
+            <a href="https://near4you.store" target="_blank" rel="noopener noreferrer" id="supportWebsiteLink">near4you.store</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      var httpStatus = document.body.getAttribute("data-http-status") || "502";
+      var BACKOFF_MS = [1000, 2000, 5000, 10000, 20000, 30000];
+      var attempt = 0;
+      var retryTimer = null;
+      var countdownTimer = null;
+      var isChecking = false;
+      var disposed = false;
+
+      var refId = "ERR-NGX-" + httpStatus + "-" + Math.random().toString(36).slice(2, 8).toUpperCase();
+      document.getElementById("errRefId").textContent = refId;
+
+      var host = (window.location.hostname || "near4you.store").toLowerCase();
+      var baseDomain = host.replace(/^(login|admin|api|sales|superadmin|receipt)\./, "");
+      var emailEl = document.getElementById("supportEmailLink");
+      var webEl = document.getElementById("supportWebsiteLink");
+      if (baseDomain.indexOf("smspay") !== -1) {
+        emailEl.textContent = "support@smspay.store";
+        emailEl.href = "mailto:support@smspay.store";
+        webEl.textContent = "smspay.store";
+        webEl.href = "https://smspay.store";
+      } else if (baseDomain.indexOf("pay2pay") !== -1) {
+        emailEl.textContent = "support@pay2pay.in";
+        emailEl.href = "mailto:support@pay2pay.in";
+        webEl.textContent = "pay2pay.in";
+        webEl.href = "https://pay2pay.in";
+      }
+
+      var pathLower = (window.location.pathname || "").toLowerCase();
+      var hasInFlightFin = false;
+      try {
+        hasInFlightFin = Boolean(sessionStorage.getItem("sathus_inflight_financial_txn"));
+      } catch (e) {}
+      if (
+        hasInFlightFin ||
+        pathLower.indexOf("/bbps") !== -1 ||
+        pathLower.indexOf("/recharge") !== -1 ||
+        pathLower.indexOf("/dmt") !== -1 ||
+        pathLower.indexOf("/payin") !== -1
+      ) {
+        document.getElementById("financialSafetyBanner").style.display = "block";
+      }
+
+      function setBadge(id, state, label) {
+        var el = document.getElementById(id);
+        if (!el) return;
+        el.className = "status-badge badge-" + state;
+        el.innerHTML = '<span class="status-dot"></span>' + label;
+      }
+
+      function formatTime(d) {
+        try {
+          return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+        } catch (e) {
+          return d.toISOString();
+        }
+      }
+
+      function computeNextDelayMs(idx) {
+        var base = BACKOFF_MS[Math.min(idx, BACKOFF_MS.length - 1)];
+        var jitter = (Math.random() * 0.3 - 0.15) * base;
+        return Math.max(800, Math.round(base + jitter));
+      }
+
+      function checkAuthCookiePresence() {
+        try {
+          var ck = document.cookie || "";
+          var hasTok =
+            ck.indexOf("p2p_retailer_token=") !== -1 ||
+            ck.indexOf("p2p_admin_token=") !== -1 ||
+            ck.indexOf("p2p_super_admin_token=") !== -1 ||
+            ck.indexOf("p2p_access_token=") !== -1 ||
+            ck.indexOf("pay2pay_access_token=") !== -1 ||
+            ck.indexOf("access_token=") !== -1;
+          return hasTok;
+        } catch (e) {
+          return false;
+        }
+      }
+
+      function safeReloadOnce() {
+        try {
+          var now = Date.now();
+          var raw = sessionStorage.getItem("sathus_nginx_recovery_reloads") || "[]";
+          var recent = JSON.parse(raw).filter(function (ts) { return now - ts < 20000; });
+          if (recent.length >= 2) {
+            document.getElementById("retryStatusText").textContent = "Reload paused to avoid loop";
+            document.getElementById("loopNotice").textContent = "All checks are green. Click Retry Connection to reopen the portal.";
+            return;
+          }
+          recent.push(now);
+          sessionStorage.setItem("sathus_nginx_recovery_reloads", JSON.stringify(recent));
+        } catch (e) {}
+
+        var target = window.location.href;
+        if (target.indexOf("__sathus_error__") !== -1) {
+          target = window.location.origin + "/";
+        }
+        window.location.replace(target);
+      }
+
+      function scheduleNextCheck(overrideMs) {
+        if (disposed) return;
+        if (retryTimer) clearTimeout(retryTimer);
+        if (countdownTimer) clearInterval(countdownTimer);
+
+        if (document.visibilityState === "hidden") {
+          document.getElementById("retryStatusText").textContent = "Paused (tab hidden)";
+          return;
+        }
+        if (navigator.onLine === false) {
+          setBadge("st-internet", "disconnected", "Disconnected");
+          document.getElementById("retryStatusText").textContent = "Waiting for internet";
+          return;
+        }
+
+        var delayMs = typeof overrideMs === "number" ? overrideMs : computeNextDelayMs(attempt);
+        var targetTs = Date.now() + delayMs;
+        function updateCountdown() {
+          var rem = Math.max(0, Math.ceil((targetTs - Date.now()) / 1000));
+          document.getElementById("retryStatusText").textContent =
+            "Attempt #" + (attempt + 1) + " in " + rem + "s";
+        }
+        updateCountdown();
+        countdownTimer = setInterval(updateCountdown, 500);
+        retryTimer = setTimeout(function () {
+          if (countdownTimer) clearInterval(countdownTimer);
+          runHealthCheck(false);
+        }, delayMs);
+      }
+
+      function fetchWithTimeout(url, opts, ms) {
+        if (typeof AbortController === "function") {
+          var ctrl = new AbortController();
+          var t = setTimeout(function () { ctrl.abort(); }, ms);
+          var merged = Object.assign({}, opts || {}, { signal: ctrl.signal });
+          return fetch(url, merged).finally(function () { clearTimeout(t); });
+        }
+        return fetch(url, opts || {});
+      }
+
+      function runHealthCheck(isManual) {
+        if (disposed || isChecking) return;
+        isChecking = true;
+        var btn = document.getElementById("manualRetryBtn");
+        btn.disabled = true;
+        document.getElementById("lastCheckTime").textContent = formatTime(new Date());
+
+        if (navigator.onLine === false) {
+          setBadge("st-internet", "disconnected", "Disconnected");
+          setBadge("st-server", "disconnected", "Disconnected");
+          setBadge("st-database", "disconnected", "Disconnected");
+          setBadge("st-auth", "disconnected", "Disconnected");
+          setBadge("st-app", "disconnected", "Disconnected");
+          btn.disabled = false;
+          isChecking = false;
+          if (!isManual) scheduleNextCheck();
+          return;
+        }
+
+        setBadge("st-internet", "checking", "Checking");
+        setBadge("st-server", "checking", "Checking");
+        setBadge("st-database", "checking", "Checking");
+        setBadge("st-app", "checking", "Checking");
+
+        var apiOk = false;
+        var dbOk = false;
+        var maintenanceMode = false;
+
+        fetchWithTimeout("/api/v1/health/status?probe=1&_t=" + Date.now(), { cache: "no-store" }, 5000)
+          .then(function (res) {
+            if (!res.ok) {
+              throw new Error("HTTP_" + res.status);
+            }
+            return res.json();
+          })
+          .then(function (data) {
+            setBadge("st-internet", "connected", "Connected");
+            apiOk = true;
+            var svcs = (data && data.services) || {};
+            maintenanceMode = Boolean(data && data.maintenance_mode);
+            dbOk = svcs.database === "CONNECTED" || Boolean(data && data.db);
+
+            if (maintenanceMode) {
+              setBadge("st-server", "maintenance", "Maintenance");
+              setBadge("st-database", dbOk ? "connected" : "disconnected", dbOk ? "Connected" : "Disconnected");
+              setBadge("st-app", "maintenance", "Maintenance");
+              document.getElementById("mainHeading").textContent = "Scheduled Maintenance";
+              document.getElementById("supportingMessage").textContent =
+                "Our services are undergoing scheduled maintenance. Please check back shortly.";
+            } else {
+              setBadge("st-server", "connected", "Connected");
+              setBadge("st-database", dbOk ? "connected" : "disconnected", dbOk ? "Connected" : "Disconnected");
+            }
+
+            if (svcs.authentication_session === "CONNECTED") {
+              setBadge("st-auth", "connected", "Connected");
+            } else if (svcs.authentication_session === "EXPIRED") {
+              setBadge("st-auth", "disconnected", "Expired");
+            } else {
+              setBadge(
+                "st-auth",
+                checkAuthCookiePresence() ? "recovering" : "connected",
+                checkAuthCookiePresence() ? "Checking" : "Guest / Ready"
+              );
+            }
+          })
+          .catch(function () {
+            if (navigator.onLine !== false) {
+              setBadge("st-internet", "recovering", "Recovering");
+            } else {
+              setBadge("st-internet", "disconnected", "Disconnected");
+            }
+            setBadge("st-server", "disconnected", "Disconnected");
+            setBadge("st-database", "disconnected", "Disconnected");
+            setBadge("st-auth", checkAuthCookiePresence() ? "recovering" : "disconnected", "Checking");
+          })
+          .then(function () {
+            var probeTarget = window.location.pathname && window.location.pathname.indexOf("__sathus_error__") === -1
+              ? window.location.pathname
+              : "/login";
+            return fetchWithTimeout(probeTarget + "?_probe=" + Date.now(), {
+              method: "GET",
+              cache: "no-store",
+              headers: { "X-Sathus-Recovery-Probe": "1" },
+            }, 5000)
+              .then(function (pageRes) {
+                if (pageRes && pageRes.status < 500) {
+                  setBadge("st-internet", "connected", "Connected");
+                  setBadge("st-app", "connected", "Connected");
+                  return true;
+                }
+                setBadge("st-app", "recovering", "Recovering");
+                return false;
+              })
+              .catch(function () {
+                setBadge("st-app", "disconnected", "Disconnected");
+                return false;
+              });
+          })
+          .then(function (pageOk) {
+            btn.disabled = false;
+            isChecking = false;
+
+            if (!maintenanceMode && apiOk && dbOk && pageOk) {
+              attempt = 0;
+              document.getElementById("retryStatusText").textContent = "Services Restored";
+              safeReloadOnce();
+              return;
+            }
+
+            attempt += 1;
+            if (maintenanceMode) {
+              scheduleNextCheck(30000);
+            } else {
+              scheduleNextCheck();
+            }
+          });
+      }
+
+      document.getElementById("manualRetryBtn").addEventListener("click", function () {
+        attempt = 0;
+        runHealthCheck(true);
+      });
+
+      window.addEventListener("online", function () {
+        attempt = 0;
+        runHealthCheck(true);
+      });
+
+      window.addEventListener("offline", function () {
+        setBadge("st-internet", "disconnected", "Disconnected");
+        document.getElementById("retryStatusText").textContent = "Offline - paused";
+      });
+
+      document.addEventListener("visibilitychange", function () {
+        if (document.visibilityState === "visible" && !disposed) {
+          runHealthCheck(true);
+        } else if (document.visibilityState === "hidden") {
+          if (retryTimer) clearTimeout(retryTimer);
+          if (countdownTimer) clearInterval(countdownTimer);
+          document.getElementById("retryStatusText").textContent = "Paused (tab hidden)";
+        }
+      });
+
+      window.addEventListener("beforeunload", function () {
+        disposed = true;
+        if (retryTimer) clearTimeout(retryTimer);
+        if (countdownTimer) clearInterval(countdownTimer);
+      });
+
+      runHealthCheck(true);
+    })();
+  </script>
+</body>
+</html>
