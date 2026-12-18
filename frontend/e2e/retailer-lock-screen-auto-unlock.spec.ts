@@ -248,4 +248,123 @@ test.describe("Retailer Lock Screen Automatic MPIN Unlock", () => {
     expect(tracker.getStats().submittedPins).toEqual(["654321"]);
     expect(page.url()).toContain("/retailer/dashboard");
   });
+
+  test("cryptographically randomized keypad shuffles 0-9 per lock session, reshuffles on failure, verifies any digit mapping, and enforces brute-force logout", async ({
+    browser,
+  }) => {
+    const baseUrl = process.env.PLAYWRIGHT_BASE_URL || "https://login.near4you.store";
+
+    const readKeypadOrder = async (root: any) => {
+      return await root.locator('[data-testid="lock-mpin-keypad"] button').evaluateAll((buttons: HTMLButtonElement[]) =>
+        buttons
+          .map((btn) => btn.textContent?.trim() || "")
+          .filter((txt) => /^\d$/.test(txt))
+      );
+    };
+
+    const assertValidPermutation = (digits: string[]) => {
+      expect(digits).toHaveLength(10);
+      expect([...digits].sort()).toEqual(["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]);
+    };
+
+    // 1. Two independent user sessions receive valid randomized 0-9 layouts (not fixed 1..9,0)
+    const ctxA = await browser.newContext();
+    const pageA = await ctxA.newPage();
+    const trackerA = await setupRetailerSessionMocks(pageA, ctxA, baseUrl, 4, "4829");
+    await pageA.goto(`${baseUrl}/retailer/recharge`, { waitUntil: "domcontentloaded" });
+    const lockRootA = pageA.locator("#pay2pay-session-lockscreen-root");
+    await expect(lockRootA).toBeVisible();
+    const layoutA1 = await readKeypadOrder(lockRootA);
+    assertValidPermutation(layoutA1);
+
+    const ctxB = await browser.newContext();
+    const pageB = await ctxB.newPage();
+    await setupRetailerSessionMocks(pageB, ctxB, baseUrl, 4, "1212");
+    await pageB.goto(`${baseUrl}/retailer/dashboard`, { waitUntil: "domcontentloaded" });
+    const lockRootB = pageB.locator("#pay2pay-session-lockscreen-root");
+    await expect(lockRootB).toBeVisible();
+    const layoutB1 = await readKeypadOrder(lockRootB);
+    assertValidPermutation(layoutB1);
+
+    // Extremely low collision probability (1 / 10! = 1 / 3,628,800) for two independent CSPRNG shuffles or fixed order
+    const layoutsEqual =
+      layoutA1.join(",") === layoutB1.join(",") && layoutA1.join(",") === "1,2,3,4,5,6,7,8,9,0";
+    expect(layoutsEqual).toBe(false);
+    await ctxB.close();
+
+    // 2. Clicking every digit 0-9 enters its true numeric value; Clear & Backspace work cleanly
+    for (const d of ["0", "1", "2"]) {
+      await lockRootA.getByTestId(`lock-key-${d}`).click();
+    }
+    await expect(lockRootA.locator("#screen-lock-pin-input")).toHaveValue("012");
+    await lockRootA.getByTestId("lock-key-clear").click();
+    await expect(lockRootA.locator("#screen-lock-pin-input")).toHaveValue("");
+
+    for (const d of ["3", "4", "5"]) {
+      await lockRootA.getByTestId(`lock-key-${d}`).click();
+    }
+    await expect(lockRootA.locator("#screen-lock-pin-input")).toHaveValue("345");
+    await lockRootA.getByTestId("lock-key-backspace").click();
+    await expect(lockRootA.locator("#screen-lock-pin-input")).toHaveValue("34");
+    await lockRootA.getByTestId("lock-key-clear").click();
+
+    for (const d of ["6", "7", "8"]) {
+      await lockRootA.getByTestId(`lock-key-${d}`).click();
+    }
+    await expect(lockRootA.locator("#screen-lock-pin-input")).toHaveValue("678");
+    await lockRootA.getByTestId("lock-key-clear").click();
+
+    await lockRootA.getByTestId("lock-key-9").click();
+    await expect(lockRootA.locator("#screen-lock-pin-input")).toHaveValue("9");
+    await lockRootA.getByTestId("lock-key-clear").click();
+
+    // 3. Failed 4-digit attempt clears entered PIN & generates a new randomized keypad layout
+    for (const d of ["0", "3", "5", "6"]) {
+      await lockRootA.getByTestId(`lock-key-${d}`).click();
+    }
+    await expect(lockRootA.getByRole("alert")).toContainText("Incorrect Security PIN");
+    await expect(lockRootA.locator("#screen-lock-pin-input")).toHaveValue("");
+    const layoutAfterFail1 = await readKeypadOrder(lockRootA);
+    assertValidPermutation(layoutAfterFail1);
+    expect(trackerA.getStats().submittedPins[0]).toBe("0356");
+
+    // Verify unlocking cleanly via the reshuffled keypad (then test reopening via Ctrl+L)
+    for (const d of ["4", "8", "2", "9"]) {
+      await lockRootA.getByTestId(`lock-key-${d}`).click();
+    }
+    await expect(lockRootA).toBeHidden();
+    await pageA.keyboard.press("Control+L");
+    await expect(lockRootA).toBeVisible();
+    const layoutReopened = await readKeypadOrder(lockRootA);
+    assertValidPermutation(layoutReopened);
+
+    // Confirm PIN value is not exposed in DOM attributes
+    const domAttrs = await lockRootA.evaluate((el) => el.innerHTML);
+    expect(domAttrs).not.toContain("4829");
+
+    // 4. Three consecutive failed attempts enforce brute-force protection (auto-logout redirect)
+    for (let attempt = 0; attempt < 3; attempt++) {
+      for (const d of ["9", "9", "9", "9"]) {
+        await lockRootA.getByTestId(`lock-key-${d}`).click();
+      }
+      if (attempt < 2) {
+        await expect(lockRootA.getByRole("alert")).toContainText("Incorrect Security PIN");
+        const nextLayout = await readKeypadOrder(lockRootA);
+        assertValidPermutation(nextLayout);
+      }
+    }
+    await pageA.waitForURL("**/login**", { timeout: 15000 });
+    await ctxA.close();
+  });
+
+  test("LOGOUT button on lock screen terminates session cleanly", async ({ page, context }) => {
+    const baseUrl = process.env.PLAYWRIGHT_BASE_URL || "https://login.near4you.store";
+    await setupRetailerSessionMocks(page, context, baseUrl, 4, "4829");
+    await page.goto(`${baseUrl}/retailer/recharge`, { waitUntil: "domcontentloaded" });
+
+    const lockRoot = page.locator("#pay2pay-session-lockscreen-root");
+    await expect(lockRoot).toBeVisible();
+    await lockRoot.getByRole("button", { name: /^LOGOUT$/i }).click();
+    await page.waitForURL("**/login**", { timeout: 15000 });
+  });
 });

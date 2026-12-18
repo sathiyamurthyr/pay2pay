@@ -20,6 +20,7 @@ import { resolvePortalRoute } from "@/lib/portal-resolver";
 import { BlurHashCanvas } from "@/components/ui/blurhash-canvas";
 import { KNOWN_BLURHASHES } from "@/lib/blurhash";
 import { useCompanyBranding } from "@/hooks/useCompanyBranding";
+import { generateRandomizedKeypadDigits } from "@/lib/secure-keypad";
 
 // Curated Collection of 4K FinTech, Architectural & Deep Abstract Wallpapers with BlurHashes
 const CURATED_4K_WALLPAPERS = [
@@ -97,6 +98,7 @@ export const SessionLockScreenOverlay: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState<string>("");
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [currentTime, setCurrentTime] = useState<Date>(new Date());
+  const [keypadDigits, setKeypadDigits] = useState<string[]>(() => generateRandomizedKeypadDigits());
 
   // 3-Attempt Security Failure Tracking
   const MAX_FAILED_ATTEMPTS = 3;
@@ -197,7 +199,7 @@ export const SessionLockScreenOverlay: React.FC = () => {
     return () => clearInterval(clockInterval);
   }, [isLocked]);
 
-  // Auto-focus PIN input when screen locks & clear previous errors/attempts on unlock
+  // Auto-focus PIN input & generate fresh CSPRNG keypad layout when screen locks; clear PIN/errors on unlock or unmount
   useEffect(() => {
     if (isLocked) {
       isVerifyingRef.current = false;
@@ -205,10 +207,15 @@ export const SessionLockScreenOverlay: React.FC = () => {
       pinRef.current = "";
       setPin("");
       setErrorMsg("");
+      setKeypadDigits(generateRandomizedKeypadDigits());
       const timer = setTimeout(() => {
         inputRef.current?.focus();
       }, 150);
-      return () => clearTimeout(timer);
+      return () => {
+        clearTimeout(timer);
+        pinRef.current = "";
+        setPin("");
+      };
     } else {
       isVerifyingRef.current = false;
       setIsLoading(false);
@@ -220,7 +227,7 @@ export const SessionLockScreenOverlay: React.FC = () => {
         sessionStorage.removeItem("p2p_workstation_failed_attempts");
       }
     }
-  }, [isLocked]);
+  }, [isLocked, lockedAt]);
 
   // Keyboard & Copy Protection while screen is locked
   useEffect(() => {
@@ -359,6 +366,7 @@ export const SessionLockScreenOverlay: React.FC = () => {
         setErrorMsg(result.message || "Transaction PIN is locked due to repeated incorrect attempts.");
         pinRef.current = "";
         setPin("");
+        setKeypadDigits(generateRandomizedKeypadDigits());
         return;
       }
 
@@ -381,6 +389,7 @@ export const SessionLockScreenOverlay: React.FC = () => {
       setErrorMsg((result as any)?.message || "Incorrect security MPIN. Please try again.");
       pinRef.current = "";
       setPin("");
+      setKeypadDigits(generateRandomizedKeypadDigits());
       setTimeout(() => {
         inputRef.current?.focus();
       }, 50);
@@ -667,6 +676,7 @@ export const SessionLockScreenOverlay: React.FC = () => {
                 }
               }}
               placeholder={`Enter ${requiredPinLength}-Digit MPIN`}
+              aria-label={`Enter ${requiredPinLength}-Digit MPIN`}
               style={{
                 backgroundColor: "rgba(8, 11, 17, 0.9)",
                 border: failedAttempts > 0 ? "1.5px solid rgba(245, 158, 11, 0.6)" : "1.5px solid rgba(245, 158, 11, 0.35)",
@@ -695,16 +705,22 @@ export const SessionLockScreenOverlay: React.FC = () => {
             </p>
           )}
 
-          {/* Numeric MPIN Keypad (no Submit/Unlock button — auto-verifies on final digit) */}
-          <div className="grid grid-cols-3 gap-2 pt-0.5" data-testid="lock-mpin-keypad">
-            {["1", "2", "3", "4", "5", "6", "7", "8", "9"].map((digit) => (
+          {/* Randomized Numeric MPIN Keypad (no Submit/Unlock button — auto-verifies on final digit) */}
+          <div
+            className="grid grid-cols-3 gap-2 pt-0.5"
+            data-testid="lock-mpin-keypad"
+            role="group"
+            aria-label="Randomized numeric PIN keypad"
+          >
+            {keypadDigits.slice(0, 9).map((digit, slotIdx) => (
               <button
-                key={digit}
+                key={`slot-${slotIdx}`}
                 type="button"
                 disabled={isLoading}
                 data-testid={`lock-key-${digit}`}
+                aria-label={`Enter digit ${digit}`}
                 onClick={() => handleKeypadDigit(digit)}
-                className="h-9 sm:h-10 rounded-xl bg-white/[0.06] hover:bg-amber-500/20 border border-white/15 hover:border-amber-400/50 text-white font-mono font-bold text-base transition-all active:scale-95 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                className="h-9 sm:h-10 rounded-xl bg-white/[0.06] hover:bg-amber-500/20 border border-white/15 hover:border-amber-400/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70 text-white font-mono font-bold text-base transition-all active:scale-95 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer touch-manipulation select-none"
               >
                 {digit}
               </button>
@@ -716,19 +732,21 @@ export const SessionLockScreenOverlay: React.FC = () => {
               data-testid="lock-key-clear"
               aria-label="Clear MPIN"
               onClick={handleKeypadClear}
-              className="h-9 sm:h-10 rounded-xl bg-white/[0.04] hover:bg-rose-950/50 border border-white/15 hover:border-rose-400/50 text-slate-300 hover:text-rose-200 font-bold text-xs uppercase tracking-wider transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+              className="h-9 sm:h-10 rounded-xl bg-white/[0.04] hover:bg-rose-950/50 border border-white/15 hover:border-rose-400/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400/70 text-slate-300 hover:text-rose-200 font-bold text-xs uppercase tracking-wider transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer touch-manipulation select-none"
             >
               Clear
             </button>
 
             <button
+              key="slot-9"
               type="button"
               disabled={isLoading}
-              data-testid="lock-key-0"
-              onClick={() => handleKeypadDigit("0")}
-              className="h-9 sm:h-10 rounded-xl bg-white/[0.06] hover:bg-amber-500/20 border border-white/15 hover:border-amber-400/50 text-white font-mono font-bold text-base transition-all active:scale-95 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+              data-testid={`lock-key-${keypadDigits[9]}`}
+              aria-label={`Enter digit ${keypadDigits[9]}`}
+              onClick={() => handleKeypadDigit(keypadDigits[9])}
+              className="h-9 sm:h-10 rounded-xl bg-white/[0.06] hover:bg-amber-500/20 border border-white/15 hover:border-amber-400/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70 text-white font-mono font-bold text-base transition-all active:scale-95 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer touch-manipulation select-none"
             >
-              0
+              {keypadDigits[9]}
             </button>
 
             <button
@@ -737,7 +755,7 @@ export const SessionLockScreenOverlay: React.FC = () => {
               data-testid="lock-key-backspace"
               aria-label="Backspace"
               onClick={handleKeypadBackspace}
-              className="h-9 sm:h-10 rounded-xl bg-white/[0.04] hover:bg-amber-500/20 border border-white/15 hover:border-amber-400/50 text-slate-200 hover:text-amber-200 flex items-center justify-center transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+              className="h-9 sm:h-10 rounded-xl bg-white/[0.04] hover:bg-amber-500/20 border border-white/15 hover:border-amber-400/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70 text-slate-200 hover:text-amber-200 flex items-center justify-center transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer touch-manipulation select-none"
             >
               <Delete className="w-4 h-4" />
             </button>
