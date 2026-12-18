@@ -1154,6 +1154,34 @@ class BulkPePayoutEngine:
                 pass
             await db.commit()
 
+            try:
+                from app.application.notification_event_service import (
+                    notification_event_service,
+                    payout_notification_event,
+                )
+
+                ret_uuid = getattr(ret_info, "public_id", None) or (retailer_id if isinstance(retailer_id, uuid.UUID) else None)
+                if ret_uuid:
+                    ev = payout_notification_event(
+                        user_id=ret_uuid,
+                        tenant_id=tenant_id or uuid.UUID("fa480c2d-2725-43bd-a7ba-6fc60a89a1cb"),
+                        company_id=eff_company_id,
+                        txn_id=tx_number,
+                        event_status=final_status,
+                        amount=float(amount or 0.0),
+                        beneficiary_name=acc_holder,
+                        bank_name=target_bank,
+                        account_number=acc_num,
+                        transaction_id=payout_tx.public_id,
+                        customer_id=customer.public_id if customer else None,
+                        usertype_ref_id=int(eff_user_type_ref_id or 2),
+                        user_ref_id=str(eff_user_ref_id) if eff_user_ref_id is not None else None,
+                        company_ref_id=int(pre_cmp_ref_id) if pre_cmp_ref_id is not None else None,
+                    )
+                    await notification_event_service.emit_safe(db, ev)
+            except Exception:
+                pass
+
             # ----------------------------------------------------
             # 5.2 DISPATCH META WHATSAPP NOTIFICATION TO CUSTOMER (DEDUPLICATED)
             # ----------------------------------------------------
@@ -1417,6 +1445,34 @@ class BulkPePayoutEngine:
                 except Exception:
                     pass
                 await db.commit()
+
+                try:
+                    from app.application.notification_event_service import (
+                        notification_event_service,
+                        payout_notification_event,
+                    )
+
+                    ret_uuid = getattr(ret_info, "public_id", None) or (retailer_id if isinstance(retailer_id, uuid.UUID) else None)
+                    if ret_uuid:
+                        ev = payout_notification_event(
+                            user_id=ret_uuid,
+                            tenant_id=tenant_id or uuid.UUID("fa480c2d-2725-43bd-a7ba-6fc60a89a1cb"),
+                            company_id=eff_company_id,
+                            txn_id=tx_number,
+                            event_status="REVERSED",
+                            amount=float(amount or 0.0),
+                            beneficiary_name=acc_holder,
+                            bank_name=target_bank,
+                            account_number=acc_num,
+                            transaction_id=payout_tx.public_id,
+                            customer_id=customer.public_id if customer else None,
+                            usertype_ref_id=int(eff_user_type_ref_id or 2),
+                            user_ref_id=str(eff_user_ref_id) if eff_user_ref_id is not None else None,
+                            company_ref_id=int(pre_cmp_ref_id) if pre_cmp_ref_id is not None else None,
+                        )
+                        await notification_event_service.emit_safe(db, ev)
+                except Exception:
+                    pass
 
                 return {
                     "success": False,

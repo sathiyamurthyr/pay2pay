@@ -3562,6 +3562,26 @@ async def confirm_password_reset(payload: PasswordResetConfirmPayload, db: Async
     record.used_at = datetime.now(timezone.utc)
     await db.commit()
 
+    try:
+        if user and getattr(user, "user_id", None):
+            from app.application.notification_event_service import (
+                notification_event_service,
+                security_notification_event,
+            )
+
+            ev = security_notification_event(
+                user_id=user.user_id,
+                tenant_id=getattr(user, "tenant_id", None) or DEFAULT_TENANT_ID,
+                company_id=getattr(user, "company_id", None),
+                event_ref=f"PWD-{uuid.uuid4().hex[:10].upper()}",
+                title="Password Updated Successfully",
+                message="Your portal login password was reset successfully. Contact support immediately if this was not you.",
+                security_action="PASSWORD_CHANGED",
+            )
+            await notification_event_service.emit_safe(db, ev)
+    except Exception:
+        pass
+
     return {
         "status": "SUCCESS",
         "message": "Password updated successfully. Please sign in using your new password.",

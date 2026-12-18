@@ -155,3 +155,59 @@ def test_masking_and_category_classification_and_serialization():
     assert "9876543210" not in ser["message"]
     assert "9876543210" not in str(ser["metadata"])
     assert ser["metadata"].get("masked_mobile") == "******3210"
+
+
+def test_recharge_payout_and_security_event_factories():
+    from app.application.notification_event_service import (
+        payout_notification_event,
+        recharge_notification_event,
+        security_notification_event,
+    )
+
+    rc_ev = recharge_notification_event(
+        user_id=USER_A,
+        tenant_id=TENANT_A,
+        txn_id="RC-TEST-01",
+        event_status="SUCCESS",
+        amount=239.0,
+        operator="Airtel",
+        mobile_number="9876543210",
+    )
+    assert rc_ev.service_type.value == "RECHARGE"
+    assert rc_ev.event_status == "SUCCESS"
+    assert "3210" in rc_ev.message and "9876543210" not in rc_ev.message
+
+    dmt_ev = payout_notification_event(
+        user_id=USER_A,
+        tenant_id=TENANT_A,
+        txn_id="DMT-TEST-01",
+        event_status="REVERSED",
+        amount=2500.0,
+        beneficiary_name="Ravi",
+        account_number="123456789012",
+    )
+    assert dmt_ev.service_type.value == "PAYOUT"
+    assert dmt_ev.event_status == "REVERSED"
+    assert "DMT-TEST-01" in dmt_ev.message and "123456789012" not in dmt_ev.message
+
+    dmt_ok = payout_notification_event(
+        user_id=USER_A,
+        tenant_id=TENANT_A,
+        txn_id="DMT-TEST-02",
+        event_status="SUCCESS",
+        amount=2500.0,
+        beneficiary_name="Ravi",
+        account_number="123456789012",
+    )
+    assert "**9012" in dmt_ok.message and "123456789012" not in dmt_ok.message
+
+    sec_ev = security_notification_event(
+        user_id=USER_A,
+        tenant_id=TENANT_A,
+        event_ref="MPIN-TEST-01",
+        title="Security PIN / MPIN Updated",
+        message="Updated MPIN",
+        security_action="MPIN_UPDATED",
+    )
+    assert sec_ev.service_type.value == "SECURITY"
+    assert sec_ev.notification_type == "SECURITY"

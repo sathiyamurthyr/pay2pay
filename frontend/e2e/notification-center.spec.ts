@@ -342,4 +342,40 @@ test.describe('Retailer Portal – Notification Center UI & Workflow', () => {
     await expect(page.getByText('Soundbox Voice Alerts')).toBeVisible({ timeout: 5000 });
     await expect(page.getByText('Select Notification Language')).toBeVisible();
   });
+
+  test('3. Empty state, multi-page server pagination, and live notification refresh arrival', async ({ page }) => {
+    const emptyStore: MockNotif[] = [];
+    await setupRetailerMocks(page, emptyStore);
+    await page.goto(`${BASE_ORIGIN}/retailer/notifications`, { waitUntil: 'domcontentloaded' });
+
+    await expect(page.getByRole('main').getByText('No Notifications Found')).toBeVisible({ timeout: 15000 });
+
+    // Open bell dropdown -> verify empty state + badge hidden
+    const bell = page.getByTestId('notification-bell-button');
+    await expect(bell.locator('.MuiBadge-invisible')).toBeAttached();
+    await bell.click();
+    await expect(page.getByTestId('notification-empty-state')).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    // Push 18 notifications into server store and dispatch live notification refresh event
+    const seed = buildSeedNotifications();
+    for (let i = 1; i <= 18; i += 1) {
+      emptyStore.push({
+        ...seed[0],
+        id: `20000000-0000-0000-0000-0000000000${String(i).padStart(2, '0')}`,
+        title: `Live Alert #${i}`,
+        reference: `LIVE-TXN-${i}`,
+        is_read: i > 4,
+      });
+    }
+
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('pay2pay:notification_refresh')));
+
+    // Badge updates to 4 unread & Page 1 of 2 renders (18 items @ 15/page)
+    await expect(bell.getByText('4')).toBeVisible({ timeout: 8000 });
+    await expect(page.getByText('Showing page 1 of 2 (18 matching alerts)')).toBeVisible({ timeout: 8000 });
+    await page.getByRole('button', { name: 'Next', exact: true }).click();
+    await expect(page.getByText('Showing page 2 of 2 (18 matching alerts)')).toBeVisible({ timeout: 8000 });
+    await expect(page.getByText('Live Alert #18')).toBeVisible();
+  });
 });

@@ -727,6 +727,29 @@ async def setup_security_pin(
             cust.mpin_last_changed_at = datetime.now(timezone.utc)
 
     await db.commit()
+
+    try:
+        from app.application.notification_event_service import (
+            notification_event_service,
+            security_notification_event,
+        )
+
+        ev = security_notification_event(
+            user_id=user_id,
+            tenant_id=tenant_id,
+            company_id=getattr(retailer, "company_id", None) if retailer else None,
+            event_ref=f"MPIN-{uuid.uuid4().hex[:10].upper()}",
+            title="Security PIN / MPIN Updated",
+            message="Your 4-digit security PIN / MPIN was successfully updated.",
+            security_action="MPIN_UPDATED",
+            usertype_ref_id=int(payload.get("user_type_ref_id") or 2),
+            user_ref_id=str(payload.get("user_ref_id") or "") or None,
+            company_ref_id=getattr(retailer, "company_ref_id", None) if retailer else None,
+        )
+        await notification_event_service.emit_safe(db, ev)
+    except Exception:
+        pass
+
     return {"success": True, "message": "Security PIN configured successfully."}
 
 

@@ -2828,6 +2828,28 @@ class MobileRechargeService:
 
         await db.commit()
         await db.refresh(txn)
+        if not bool(getattr(txn, "is_mock", False)) and txn.status in ("SUCCESS", "FAILED", "REVERSED"):
+            try:
+                from app.application.notification_event_service import (
+                    notification_event_service,
+                    recharge_notification_event,
+                )
+
+                ev = recharge_notification_event(
+                    user_id=txn.retailer_uuid,
+                    tenant_id=uuid.UUID("fa480c2d-2725-43bd-a7ba-6fc60a89a1cb"),
+                    txn_id=txn.order_id,
+                    event_status="REVERSED" if txn.reversal_status == "REVERSED" else str(txn.status or "SUCCESS"),
+                    amount=float(txn.recharge_amount or 0.0),
+                    operator=txn.operator_name,
+                    mobile_number=txn.masked_mobile,
+                    usertype_ref_id=int(txn.user_type_ref_id) if txn.user_type_ref_id is not None else None,
+                    user_ref_id=str(txn.user_ref_id) if txn.user_ref_id is not None else None,
+                    company_ref_id=int(txn.cmp_ref_id) if txn.cmp_ref_id is not None else None,
+                )
+                await notification_event_service.emit_safe(db, ev)
+            except Exception:
+                pass
 
     # ------------------------------------------------------------------
     # Status Check & Provider Callback Verification
