@@ -1,3 +1,4 @@
+import logging
 import re
 import uuid
 from datetime import datetime, timezone, timedelta
@@ -30,6 +31,9 @@ from app.infrastructure.db.registration_models import (
 )
 from app.infrastructure.db.models import CompanyModel, RetailerModel
 from app.application.storage_service import BackblazeStorageService
+
+
+logger = logging.getLogger(__name__)
 
 
 class VerificationService:
@@ -1309,29 +1313,35 @@ class VerificationService:
                     from app.application.hierarchy_mapping_service import HierarchyMappingService
                     for r_model in ret_models:
                         try:
-                            await db.execute(
-                                update(RetailerKycModel)
-                                .where(RetailerKycModel.retailer_id == r_model.public_id)
-                                .values(verification_status="VERIFIED", is_active=True)
-                            )
-                            await db.execute(
-                                update(RetailerBankModel)
-                                .where(RetailerBankModel.retailer_id == r_model.public_id)
-                                .values(verification_status="VERIFIED", is_active=True)
-                            )
-                            # Automatic Hierarchy Mapping: COMPANY -> SD -> DISTRIBUTOR -> RETAILER
-                            await HierarchyMappingService.apply_default_retailer_hierarchy(
-                                db=db,
-                                retailer=r_model,
-                                actor_email=admin_id or "admin@sathus.in",
-                                force_if_unmapped=True
-                            )
-                            from app.infrastructure.db.models import RetailerApprovalModel
-                            await db.execute(
-                                update(RetailerApprovalModel)
-                                .where(RetailerApprovalModel.retailer_id == r_model.public_id)
-                                .values(status="APPROVED", approved_by_email=admin_id or "admin@sathus.in")
-                            )
+                            async with db.begin_nested():
+                                await db.execute(
+                                    update(RetailerKycModel)
+                                    .where(RetailerKycModel.retailer_id == r_model.public_id)
+                                    .values(verification_status="VERIFIED", is_active=True)
+                                )
+                                await db.execute(
+                                    update(RetailerBankModel)
+                                    .where(RetailerBankModel.retailer_id == r_model.public_id)
+                                    .values(verification_status="VERIFIED", is_active=True)
+                                )
+                                # Automatic Hierarchy Mapping: COMPANY -> SD -> DISTRIBUTOR -> RETAILER
+                                await HierarchyMappingService.apply_default_retailer_hierarchy(
+                                    db=db,
+                                    retailer=r_model,
+                                    actor_email=admin_id or "admin@sathus.in",
+                                    force_if_unmapped=True
+                                )
+                                from app.infrastructure.db.models import RetailerApprovalModel
+                                await db.execute(
+                                    update(RetailerApprovalModel)
+                                    .where(RetailerApprovalModel.retailer_id == r_model.public_id)
+                                    .values(
+                                        status="APPROVED",
+                                        reviewer_email=admin_id or "admin@sathus.in",
+                                        reviewed_at=datetime.now(timezone.utc),
+                                        comments=remarks,
+                                    )
+                                )
                         except Exception as map_err:
                             logger.warning(f"Error ensuring retailer hierarchy mapping on approval: {map_err}")
             except Exception as r_err:
@@ -1380,20 +1390,32 @@ class VerificationService:
             except Exception:
                 pass
             try:
-                from app.infrastructure.db.models import RetailerModel, RetailerApprovalModel
-                await db.execute(
-                    update(RetailerModel)
-                    .where(
-                        or_(
-                            RetailerModel.retailer_code == verif.retailer_id,
-                            RetailerModel.retailer_code == verif.registration_id,
-                            RetailerModel.public_id == verif.public_id
-                        )
+                async with db.begin_nested():
+                    from app.infrastructure.db.models import RetailerModel, RetailerApprovalModel
+                    r_rej_cond = or_(
+                        RetailerModel.retailer_code == verif.retailer_id,
+                        RetailerModel.retailer_code == verif.registration_id,
+                        RetailerModel.public_id == verif.public_id
                     )
-                    .values(status="REJECTED", is_active=False)
-                )
-            except Exception:
-                pass
+                    await db.execute(
+                        update(RetailerModel)
+                        .where(r_rej_cond)
+                        .values(status="REJECTED", is_active=False)
+                    )
+                    rej_rids = (await db.execute(select(RetailerModel.public_id).where(r_rej_cond))).scalars().all()
+                    if rej_rids:
+                        await db.execute(
+                            update(RetailerApprovalModel)
+                            .where(RetailerApprovalModel.retailer_id.in_(rej_rids))
+                            .values(
+                                status="REJECTED",
+                                reviewer_email=admin_id or "admin@sathus.in",
+                                reviewed_at=datetime.now(timezone.utc),
+                                comments=remarks,
+                            )
+                        )
+            except Exception as rej_err:
+                logger.warning(f"RetailerModel update error during rejection: {rej_err}")
             try:
                 from app.infrastructure.db.auth_models import AuthUserModel
                 clean_m_rej = re.sub(r"\D", "", str(verif.mobile_number or ""))[-10:]
