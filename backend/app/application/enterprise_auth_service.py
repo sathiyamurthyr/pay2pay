@@ -1248,6 +1248,37 @@ class EnterpriseAuthService:
             else:
                 login_event.email_notification_status = "FAILED"
             await db.commit()
+
+            try:
+                from app.application.notification_event_service import (
+                    notification_event_service,
+                    security_notification_event,
+                )
+
+                loc_parts = [p for p in (login_event.city, login_event.state, login_event.country) if p]
+                loc_str = ", ".join(loc_parts) if loc_parts else "Verified Session"
+                dev_str = login_event.device_type or login_event.os_name or "Web Portal"
+                br_str = login_event.browser or "Browser"
+                sec_msg = f"Your account was logged in from {loc_str}. Device: {dev_str} · Browser: {br_str}"
+                sec_ev = security_notification_event(
+                    user_id=login_event.user_id,
+                    tenant_id=login_event.tenant_id or uuid.UUID("fa480c2d-2725-43bd-a7ba-6fc60a89a1cb"),
+                    company_id=login_event.company_id,
+                    event_ref=f"LOGIN-{session_id[:16].upper()}",
+                    title="New Login Detected",
+                    message=sec_msg,
+                    security_action="LOGIN",
+                    device_label=dev_str,
+                    browser_label=br_str,
+                    location_label=loc_str,
+                    usertype_ref_id=login_event.user_type_ref_id,
+                    user_ref_id=str(login_event.retailer_ref_id) if login_event.retailer_ref_id else None,
+                    company_ref_id=login_event.company_ref_id,
+                )
+                await notification_event_service.emit_safe(db, sec_ev)
+            except Exception:
+                pass
+
             return res
         except Exception as exc:
             logger.error(f"[RETAILER LOGIN EMAIL ERROR] session={session_id}: {exc}")

@@ -50,9 +50,12 @@ class ServiceType(str, Enum):
     TOPUP = "TOPUP"
     RECHARGE = "RECHARGE"
     TRANSACTION = "TRANSACTION"
+    UTILITY = "UTILITY"
+    BBPS = "BBPS"
     MDR = "MDR"
     WALLET = "WALLET"
     PAYOUT = "PAYOUT"
+    SECURITY = "SECURITY"
     KYC = "KYC"
     REGISTRATION = "REGISTRATION"
     BENEFICIARY = "BENEFICIARY"
@@ -185,10 +188,21 @@ def deregister_sse_listener(user_id_str: str, queue: asyncio.Queue) -> None:
 
 async def _broadcast_sse(user_id: uuid.UUID, event_data: Dict[str, Any]) -> None:
     key = str(user_id)
+    serialized = json.dumps(event_data, default=str)
+
+    # Publish via Redis PubSub so multi-worker SSE listeners receive live events too
+    try:
+        from app.core.redis_cache import CentralizedCacheManager
+
+        client = await CentralizedCacheManager._ensure_client()
+        if client is not None:
+            await client.publish(f"sathus:notif:user:{key}", serialized)
+    except Exception:
+        pass
+
     listeners = list(_sse_listeners.get(key, []))
     if not listeners:
         return
-    serialized = json.dumps(event_data, default=str)
     dead = []
     for q in listeners:
         try:
@@ -691,4 +705,117 @@ def mapping_notification_event(
         usertype_ref_id=usertype_ref_id, user_ref_id=user_ref_id,
         tenant_ref_id=tenant_ref_id, company_ref_id=company_ref_id,
         metadata={"mapped_to": mapped_to, "mapped_type": m_type},
+    )
+
+
+def utility_notification_event(
+    *,
+    user_id: uuid.UUID,
+    tenant_id: uuid.UUID,
+    company_id: Optional[uuid.UUID] = None,
+    order_id: str,
+    event_status: str,
+    amount: Optional[float] = None,
+    biller_name: Optional[str] = None,
+    service_name: Optional[str] = None,
+    masked_customer_ref: Optional[str] = None,
+    usertype_ref_id: Optional[int] = None,
+    user_ref_id: Optional[str] = None,
+    tenant_ref_id: Optional[int] = None,
+    company_ref_id: Optional[int] = None,
+) -> NotificationEvent:
+    status_upper = (event_status or "INFO").upper()
+    biller = biller_name or service_name or "Utility Biller"
+    amt_str = f" ₹{amount:,.2f}" if amount is not None else ""
+    ref_suffix = f" ({masked_customer_ref})" if masked_customer_ref else ""
+
+    if status_upper == "SUCCESS":
+        title = "Utility Bill Payment Successful"
+        message = f"{biller}{ref_suffix} bill payment of{amt_str} completed successfully."
+    elif status_upper == "REVERSED":
+        title = "Utility Bill Payment Reversed"
+        message = f"{biller}{ref_suffix} payment{amt_str} was reversed and refunded to your wallet."
+    elif status_upper == "FAILED":
+        title = "Utility Bill Payment Failed"
+        message = f"{biller}{ref_suffix} payment{amt_str} could not be completed."
+    else:
+        title = f"Utility Bill Payment {status_upper.title()}"
+        message = f"{biller}{ref_suffix} payment{amt_str} status is {status_upper}."
+
+    return NotificationEvent(
+        user_id=user_id,
+        tenant_id=tenant_id,
+        company_id=company_id,
+        service_type=ServiceType.UTILITY,
+        event_type={
+            "SUCCESS": EventType.COMPLETED,
+            "FAILED": EventType.FAILED,
+            "REVERSED": EventType.REVERSED,
+        }.get(status_upper, EventType.STATUS_CHANGED),
+        event_status=status_upper,
+        title=title,
+        message=message,
+        amount=amount,
+        currency="INR",
+        reference_number=order_id,
+        reference_type="BBPS_UTILITY",
+        reference_ref_id=order_id,
+        transaction_type="BBPS_UTILITY",
+        notification_type="UTILITY",
+        usertype_ref_id=usertype_ref_id,
+        user_ref_id=user_ref_id,
+        tenant_ref_id=tenant_ref_id,
+        company_ref_id=company_ref_id,
+        metadata={
+            "category": "FINANCIAL",
+            "biller_name": biller_name,
+            "service_name": service_name,
+            "masked_customer_ref": masked_customer_ref,
+        },
+    )
+
+
+def security_notification_event(
+    *,
+    user_id: uuid.UUID,
+    tenant_id: uuid.UUID,
+    company_id: Optional[uuid.UUID] = None,
+    event_ref: str,
+    title: str,
+    message: str,
+    security_action: str = "LOGIN",
+    device_label: Optional[str] = None,
+    browser_label: Optional[str] = None,
+    location_label: Optional[str] = None,
+    usertype_ref_id: Optional[int] = None,
+    user_ref_id: Optional[str] = None,
+    tenant_ref_id: Optional[int] = None,
+    company_ref_id: Optional[int] = None,
+) -> NotificationEvent:
+    return NotificationEvent(
+        user_id=user_id,
+        tenant_id=tenant_id,
+        company_id=company_id,
+        service_type=ServiceType.SECURITY,
+        event_type=EventType.ALERT,
+        event_status="SECURITY",
+        title=title,
+        message=message,
+        amount=None,
+        currency="INR",
+        reference_number=event_ref,
+        reference_type=f"SECURITY_{security_action.upper()}",
+        reference_ref_id=event_ref,
+        notification_type="SECURITY",
+        usertype_ref_id=usertype_ref_id,
+        user_ref_id=user_ref_id,
+        tenant_ref_id=tenant_ref_id,
+        company_ref_id=company_ref_id,
+        metadata={
+            "category": "SECURITY",
+            "security_action": security_action,
+            "device": device_label,
+            "browser": browser_label,
+            "location": location_label,
+        },
     )

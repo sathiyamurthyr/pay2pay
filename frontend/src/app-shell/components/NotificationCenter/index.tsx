@@ -1,781 +1,941 @@
 "use client";
 
 import React, { useState, useCallback, useEffect, useRef } from "react";
+import { useRouter } from "next/navigation";
 import {
   IconButton,
   Badge,
   Menu,
-  MenuItem,
   Box,
   Typography,
   Button,
   Chip,
   CircularProgress,
+  Tooltip,
 } from "@mui/material";
 import NotificationsIcon from "@mui/icons-material/Notifications";
-import CheckCircleIcon from "@mui/icons-material/CheckCircle";
-import ErrorIcon from "@mui/icons-material/Error";
-import InfoIcon from "@mui/icons-material/Info";
+import NotificationsActiveOutlinedIcon from "@mui/icons-material/NotificationsActiveOutlined";
 import RefreshIcon from "@mui/icons-material/Refresh";
+import SettingsOutlinedIcon from "@mui/icons-material/SettingsOutlined";
+import AccountBalanceWalletOutlinedIcon from "@mui/icons-material/AccountBalanceWalletOutlined";
+import VerifiedUserOutlinedIcon from "@mui/icons-material/VerifiedUserOutlined";
+import LayersOutlinedIcon from "@mui/icons-material/LayersOutlined";
+import SmartphoneOutlinedIcon from "@mui/icons-material/SmartphoneOutlined";
+import ReceiptLongOutlinedIcon from "@mui/icons-material/ReceiptLongOutlined";
+import SyncOutlinedIcon from "@mui/icons-material/SyncOutlined";
+import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
+import CheckCircleOutlinedIcon from "@mui/icons-material/CheckCircleOutlined";
+import CancelOutlinedIcon from "@mui/icons-material/CancelOutlined";
+import ScheduleOutlinedIcon from "@mui/icons-material/ScheduleOutlined";
+import AddCircleOutlinedIcon from "@mui/icons-material/AddCircleOutlined";
+import ChevronRightIcon from "@mui/icons-material/ChevronRight";
+import DoneAllIcon from "@mui/icons-material/DoneAll";
+import VolumeUpOutlinedIcon from "@mui/icons-material/VolumeUpOutlined";
+import ArrowForwardIcon from "@mui/icons-material/ArrowForward";
+import ErrorOutlinedIcon from "@mui/icons-material/ErrorOutlined";
 import { soundSystem } from "@/lib/audio-engine";
-import { useCompanyBranding } from "@/hooks/useCompanyBranding";
+import { NotificationDetailsModal } from "@/components/notifications/NotificationDetailsModal";
+import {
+  dispatchNotificationSyncEvent,
+  EMPTY_NOTIFICATION_COUNTS,
+  fetchPersistedNotifications,
+  formatInrAmount,
+  formatNotificationRelativeTime,
+  markAllNotificationsReadApi,
+  markSingleNotificationReadApi,
+  normalizeNotificationRecord,
+  NotificationCounts,
+  NotificationFilterTab,
+  NotificationRecord,
+} from "@/lib/notifications-client";
 
-export interface NotificationItem {
-  id: string;
-  type: string;
-  title: string;
-  message: string;
-  amount?: number | null;
-  reference?: string | null;
-  status: string;
-  is_read: boolean;
-  created_at: string;
+const POLL_FALLBACK_MS = 45000;
+
+function getStatusPillStyle(item: NotificationRecord): {
+  label: string;
+  bg: string;
+  color: string;
+  border: string;
+  icon: React.ReactNode;
+} {
+  const badge = item.status_badge || item.status || "Info";
+  const up = badge.toUpperCase();
+  if (up === "CREDIT") {
+    return {
+      label: "Credit",
+      bg: "#ECFDF5",
+      color: "#047857",
+      border: "1px solid #A7F3D0",
+      icon: <AddCircleOutlinedIcon sx={{ fontSize: 13, color: "#047857" }} />,
+    };
+  }
+  if (up === "SUCCESS") {
+    return {
+      label: "Success",
+      bg: "#ECFDF5",
+      color: "#047857",
+      border: "1px solid #A7F3D0",
+      icon: <CheckCircleOutlinedIcon sx={{ fontSize: 13, color: "#047857" }} />,
+    };
+  }
+  if (up === "FAILED" || up === "DEBIT") {
+    return {
+      label: up === "DEBIT" ? "Debit" : "Failed",
+      bg: "#FEF2F2",
+      color: "#B91C1C",
+      border: "1px solid #FECACA",
+      icon: <CancelOutlinedIcon sx={{ fontSize: 13, color: "#B91C1C" }} />,
+    };
+  }
+  if (up === "REVERSED" || up === "PENDING") {
+    return {
+      label: up === "REVERSED" ? "Reversed" : "Pending",
+      bg: "#FFF5EB",
+      color: "#9A4D00",
+      border: "1px solid #FF9933",
+      icon: <ScheduleOutlinedIcon sx={{ fontSize: 13, color: "#9A4D00" }} />,
+    };
+  }
+  if (item.category === "SECURITY" || up === "SECURITY") {
+    return {
+      label: "Security",
+      bg: "#FFF5EB",
+      color: "#9A4D00",
+      border: "1px solid #FF9933",
+      icon: <VerifiedUserOutlinedIcon sx={{ fontSize: 13, color: "#9A4D00" }} />,
+    };
+  }
+  return {
+    label: "System",
+    bg: "#FAF8F9",
+    color: "#625B60",
+    border: "1px solid #E8E2E5",
+    icon: <InfoOutlinedIcon sx={{ fontSize: 13, color: "#625B60" }} />,
+  };
+}
+
+function renderCardTypeIcon(item: NotificationRecord): React.ReactNode {
+  const joined = `${item.service_type || ""} ${item.type || ""} ${item.title || ""}`.toUpperCase();
+  const iconColor = !item.is_read ? "#A20A3A" : "#625B60";
+  if (item.category === "SECURITY") {
+    return <VerifiedUserOutlinedIcon sx={{ fontSize: 18, color: iconColor }} />;
+  }
+  if (joined.includes("RECHARGE")) {
+    return <SmartphoneOutlinedIcon sx={{ fontSize: 18, color: iconColor }} />;
+  }
+  if (joined.includes("UTILITY") || joined.includes("BBPS")) {
+    return <ReceiptLongOutlinedIcon sx={{ fontSize: 18, color: iconColor }} />;
+  }
+  if (joined.includes("SETTLEMENT") || joined.includes("WALLET") || joined.includes("TOPUP")) {
+    return joined.includes("SETTLEMENT") ? (
+      <SyncOutlinedIcon sx={{ fontSize: 18, color: iconColor }} />
+    ) : (
+      <AccountBalanceWalletOutlinedIcon sx={{ fontSize: 18, color: iconColor }} />
+    );
+  }
+  return item.category === "FINANCIAL" ? (
+    <AccountBalanceWalletOutlinedIcon sx={{ fontSize: 18, color: iconColor }} />
+  ) : (
+    <InfoOutlinedIcon sx={{ fontSize: 18, color: iconColor }} />
+  );
 }
 
 export const NotificationCenter: React.FC<{
   userId?: string;
   tenantId?: string;
   refreshIntervalMs?: number;
-}> = ({ userId, tenantId, refreshIntervalMs = 20000 }) => {
-  const branding = useCompanyBranding();
-  const brandPrimary = branding?.primary_colour || "#0F3B7D";
+}> = () => {
+  const router = useRouter();
   const [anchorEl, setAnchorEl] = useState<null | HTMLElement>(null);
-  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
-  const [unreadCount, setUnreadCount] = useState<number>(0);
+  const [activeTab, setActiveTab] = useState<NotificationFilterTab>("ALL");
+  const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
+  const [counts, setCounts] = useState<NotificationCounts>(EMPTY_NOTIFICATION_COUNTS);
   const [loading, setLoading] = useState<boolean>(false);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
-  const prevUnreadRef = useRef<number>(0);
-  const hasFetchedInitialRef = useRef<boolean>(false);
+  const [selectedDetails, setSelectedDetails] = useState<NotificationRecord | null>(null);
 
-  const getResolvedUserId = useCallback(() => {
-    if (userId) return userId;
-    if (typeof window !== "undefined") {
-      try {
-        const uStr =
-          localStorage.getItem("user_info") ||
-          localStorage.getItem("user") ||
-          localStorage.getItem("pay2pay_user_data");
-        if (uStr) {
-          const u = JSON.parse(uStr);
-          if (u.id || u.public_id || u.retailer_id) return u.id || u.public_id || u.retailer_id;
-        }
-      } catch {}
-      return (
-        localStorage.getItem("p2p_active_retailer_id") ||
-        localStorage.getItem("p2p_retailer_code") ||
-        localStorage.getItem("p2p_user_id") ||
-        ""
-      );
-    }
-    return "";
-  }, [userId]);
+  const prevUnreadRef = useRef<number | null>(null);
+  const seenIdsRef = useRef<Set<string>>(new Set());
+  const inFlightRef = useRef<boolean>(false);
+  const activeTabRef = useRef<NotificationFilterTab>("ALL");
+  const mountedRef = useRef<boolean>(true);
+  const sseConnectedRef = useRef<boolean>(false);
 
-  const getAuthHeaders = useCallback(() => {
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
-    if (typeof window !== "undefined") {
-      const token =
-        localStorage.getItem("p2p_access_token") ||
-        localStorage.getItem("pay2pay_access_token") ||
-        localStorage.getItem("pay2pay_auth_token") ||
-        localStorage.getItem("access_token") ||
-        "";
-      if (token) {
-        headers["Authorization"] = `Bearer ${token}`;
-      }
-    }
-    return headers;
-  }, []);
+  useEffect(() => {
+    activeTabRef.current = activeTab;
+  }, [activeTab]);
 
-  const fetchNotifications = useCallback(
-    async (isManualRefresh = false) => {
-      if (isManualRefresh) setIsRefreshing(true);
+  const loadNotifications = useCallback(
+    async (opts?: { isManual?: boolean; tab?: NotificationFilterTab; playChimeIfIncreased?: boolean }) => {
+      if (inFlightRef.current) return;
+      inFlightRef.current = true;
+      const targetTab = opts?.tab ?? activeTabRef.current;
+
+      if (opts?.isManual) setIsRefreshing(true);
       else if (notifications.length === 0) setLoading(true);
       setError(null);
 
       try {
-        const resolvedUserId = getResolvedUserId();
-        const queryParams = new URLSearchParams();
-        if (resolvedUserId) queryParams.append("user_id", resolvedUserId);
-        if (tenantId) queryParams.append("tenant_id", tenantId);
-        queryParams.append("limit", "15");
-
-        const res = await fetch(`/api/v1/notifications/recent?${queryParams.toString()}`, {
-          method: "GET",
-          headers: getAuthHeaders(),
+        const res = await fetchPersistedNotifications({
+          limit: 8,
+          page: 1,
+          category: targetTab,
         });
+        if (!mountedRef.current) return;
 
-        if (!res.ok) {
-          throw new Error(`HTTP error ${res.status}`);
-        }
+        setNotifications(res.data);
+        res.data.forEach((n) => seenIdsRef.current.add(n.id));
+        setCounts(res.counts);
 
-        const json = await res.json();
-        const items: NotificationItem[] = Array.isArray(json?.data)
-          ? json.data
-          : Array.isArray(json)
-          ? json
-          : Array.isArray(json?.items)
-          ? json.items
-          : Array.isArray(json?.notifications)
-          ? json.notifications
-          : [];
-        setNotifications(items);
-
-        const computedUnread =
-          json.unread_count ?? items.filter((i) => !i.is_read).length;
-
-        // Play chime if new unread notification arrived
-        if (computedUnread > prevUnreadRef.current && prevUnreadRef.current > 0) {
+        const prev = prevUnreadRef.current;
+        if (opts?.playChimeIfIncreased && prev !== null && res.counts.unread > prev) {
           soundSystem.playNotificationSound();
         }
-        prevUnreadRef.current = computedUnread;
-        setUnreadCount(computedUnread);
+        prevUnreadRef.current = res.counts.unread;
 
-        // Sync to window event so dashboard components update synchronously
-        if (typeof window !== "undefined") {
-          // Check for live Terminal Lock / Unlock alerts dispatched by Admin
-          const terminalLockAlert = items.find(
-            (i: any) =>
-              (i.event_type === "TERMINAL_LOCK" || i.type === "TERMINAL_LOCK" || (i.title && i.title.toLowerCase().includes("terminal locked"))) &&
-              !i.is_read
-          );
-          const terminalUnlockAlert = items.find(
-            (i: any) =>
-              (i.event_type === "TERMINAL_UNLOCK" || i.type === "TERMINAL_UNLOCK" || (i.title && i.title.toLowerCase().includes("terminal unlocked"))) &&
-              !i.is_read
-          );
-
-          if (terminalLockAlert) {
-            window.dispatchEvent(
-              new CustomEvent("pay2pay:terminal_lock_event", {
-                detail: { locked: true, alert: terminalLockAlert }
-              })
-            );
-          } else if (terminalUnlockAlert) {
-            window.dispatchEvent(
-              new CustomEvent("pay2pay:terminal_lock_event", {
-                detail: { locked: false, alert: terminalUnlockAlert }
-              })
-            );
-          }
-
-          window.dispatchEvent(
-            new CustomEvent("pay2pay:notifications_synced", {
-              detail: { notifications: items, unreadCount: computedUnread }
-            })
-          );
+        // Notify Terminal Lock & History listeners consistently
+        const unreadLock = res.data.find(
+          (i) =>
+            !i.is_read &&
+            (i.type === "TERMINAL_LOCK" || i.title.toLowerCase().includes("terminal locked"))
+        );
+        const unreadUnlock = res.data.find(
+          (i) =>
+            !i.is_read &&
+            (i.type === "TERMINAL_UNLOCK" || i.title.toLowerCase().includes("terminal unlocked"))
+        );
+        if (unreadLock && typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("pay2pay:terminal_lock_event", { detail: { locked: true, alert: unreadLock } }));
+        } else if (unreadUnlock && typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("pay2pay:terminal_lock_event", { detail: { locked: false, alert: unreadUnlock } }));
         }
-      } catch (err: any) {
-        console.warn("[NotificationCenter] Error fetching notifications:", err);
-        setError("Unable to load live notifications");
+
+        dispatchNotificationSyncEvent({
+          unreadCount: res.counts.unread,
+          counts: res.counts,
+          source: "dropdown",
+        });
+      } catch {
+        if (mountedRef.current) {
+          setError("Unable to load notifications");
+        }
       } finally {
-        setLoading(false);
-        setIsRefreshing(false);
+        inFlightRef.current = false;
+        if (mountedRef.current) {
+          setLoading(false);
+          setIsRefreshing(false);
+        }
       }
     },
-    [getResolvedUserId, getAuthHeaders, tenantId]
+    [notifications.length]
   );
 
-  // Load initial notification status strictly ONCE on mount (no automatic polling loops)
+  // Initial fetch + SSE live stream with controlled backoff reconnect & visibility-aware polling fallback
   useEffect(() => {
-    if (!hasFetchedInitialRef.current) {
-      hasFetchedInitialRef.current = true;
-      fetchNotifications();
-    }
+    mountedRef.current = true;
+    void loadNotifications({ playChimeIfIncreased: false });
 
-    const handleCustomRefresh = () => {
-      fetchNotifications(true);
+    let es: EventSource | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+    let sseAttempt = 0;
+
+    const connectSse = () => {
+      if (typeof window === "undefined" || typeof EventSource === "undefined") return;
+      if (es) {
+        es.close();
+        es = null;
+      }
+
+      try {
+        es = new EventSource("/api/v1/notifications/stream", { withCredentials: true });
+        es.onopen = () => {
+          sseConnectedRef.current = true;
+          if (sseAttempt > 0) {
+            // Re-sync from PostgreSQL cleanly after reconnect
+            void loadNotifications({ playChimeIfIncreased: true });
+          }
+          sseAttempt = 0;
+        };
+        es.onmessage = (event) => {
+          try {
+            const payload = JSON.parse(event.data);
+            if (!payload || payload.type === "connected" || !payload.id) return;
+            const norm = normalizeNotificationRecord(payload);
+            if (seenIdsRef.current.has(norm.id)) return;
+            seenIdsRef.current.add(norm.id);
+            soundSystem.playNotificationSound();
+            void loadNotifications({ playChimeIfIncreased: false });
+          } catch { }
+        };
+        es.onerror = () => {
+          sseConnectedRef.current = false;
+          if (es) {
+            es.close();
+            es = null;
+          }
+          if (!mountedRef.current) return;
+          const delays = [2000, 5000, 15000, 30000];
+          const delay = delays[Math.min(sseAttempt, delays.length - 1)];
+          sseAttempt += 1;
+          if (reconnectTimer) clearTimeout(reconnectTimer);
+          reconnectTimer = setTimeout(connectSse, delay);
+        };
+      } catch { }
     };
 
-    if (typeof window !== "undefined") {
-      window.addEventListener("pay2pay:notification_refresh", handleCustomRefresh);
-    }
+    connectSse();
 
-    return () => {
-      if (typeof window !== "undefined") {
-        window.removeEventListener("pay2pay:notification_refresh", handleCustomRefresh);
+    pollTimer = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      if (!sseConnectedRef.current) {
+        void loadNotifications({ playChimeIfIncreased: true });
+      }
+    }, POLL_FALLBACK_MS);
+
+    const handleManualSync = () => {
+      void loadNotifications({ isManual: true, playChimeIfIncreased: false });
+    };
+    const handleExternalSync = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (detail?.counts && detail?.source !== "dropdown") {
+        setCounts(detail.counts);
+        prevUnreadRef.current = Number(detail.counts.unread || 0);
       }
     };
-  }, [fetchNotifications]);
+    const handleOnline = () => {
+      void loadNotifications({ playChimeIfIncreased: true });
+      if (!sseConnectedRef.current) connectSse();
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void loadNotifications({ playChimeIfIncreased: true });
+      }
+    };
+
+    window.addEventListener("pay2pay:notification_refresh", handleManualSync);
+    window.addEventListener("pay2pay:notifications_synced", handleExternalSync);
+    window.addEventListener("online", handleOnline);
+    document.addEventListener("visibilitychange", handleVisibility);
+
+    return () => {
+      mountedRef.current = false;
+      if (es) es.close();
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (pollTimer) clearInterval(pollTimer);
+      window.removeEventListener("pay2pay:notification_refresh", handleManualSync);
+      window.removeEventListener("pay2pay:notifications_synced", handleExternalSync);
+      window.removeEventListener("online", handleOnline);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, [loadNotifications]);
 
   const handleOpen = (event: React.MouseEvent<HTMLElement>) => {
     setAnchorEl(event.currentTarget);
-    soundSystem.playNotificationSound();
-    fetchNotifications(true); // Immediate fresh sync on open
+    void loadNotifications({ isManual: true, playChimeIfIncreased: false });
   };
 
   const handleClose = () => {
     setAnchorEl(null);
   };
 
+  const handleTabChange = (tab: NotificationFilterTab) => {
+    setActiveTab(tab);
+    void loadNotifications({ tab, isManual: true, playChimeIfIncreased: false });
+  };
+
   const handleMarkAllRead = async () => {
     try {
-      const resolvedUserId = getResolvedUserId();
-      const queryParams = new URLSearchParams();
-      if (resolvedUserId) queryParams.append("user_id", resolvedUserId);
-
-      await fetch(`/api/v1/notifications/mark-all-read?${queryParams.toString()}`, {
-        method: "PATCH",
-        headers: getAuthHeaders(),
-      });
+      const updated = await markAllNotificationsReadApi();
       setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
-      setUnreadCount(0);
-      prevUnreadRef.current = 0;
-    } catch (err) {
-      console.error("[NotificationCenter] Mark all read failed:", err);
-    }
-  };
-
-  const handleItemClick = async (item: NotificationItem) => {
-    if (!item.is_read) {
-      try {
-        await fetch(`/api/v1/notifications/${item.id}/read`, {
-          method: "PATCH",
-          headers: getAuthHeaders(),
-        });
-        setNotifications((prev) =>
-          prev.map((n) => (n.id === item.id ? { ...n, is_read: true } : n))
-        );
-        setUnreadCount((prev) => Math.max(0, prev - 1));
-        prevUnreadRef.current = Math.max(0, prevUnreadRef.current - 1);
-      } catch (err) {
-        console.error("[NotificationCenter] Mark item read failed:", err);
+      if (updated) {
+        setCounts(updated);
+        prevUnreadRef.current = updated.unread;
+      } else {
+        setCounts((c) => ({ ...c, unread: 0, read: c.all }));
+        prevUnreadRef.current = 0;
       }
-    }
-    handleClose();
+      if (activeTabRef.current === "UNREAD") {
+        setNotifications([]);
+      }
+    } catch { }
   };
 
-  const formatTimestamp = (isoStr: string) => {
+  const handleMarkSingleRead = async (id: string) => {
     try {
-      const dt = new Date(isoStr);
-      return dt.toLocaleTimeString("en-IN", {
-        hour: "2-digit",
-        minute: "2-digit",
-        hour12: true,
-      });
-    } catch {
-      return "";
-    }
+      const updated = await markSingleNotificationReadApi(id);
+      setNotifications((prev) =>
+        activeTabRef.current === "UNREAD"
+          ? prev.filter((n) => n.id !== id)
+          : prev.map((n) => (n.id === id ? { ...n, is_read: true } : n))
+      );
+      setSelectedDetails((prev) => (prev && prev.id === id ? { ...prev, is_read: true } : prev));
+      if (updated) {
+        setCounts(updated);
+        prevUnreadRef.current = updated.unread;
+      }
+    } catch { }
   };
 
-  const getStatusChipColor = (status?: string) => {
-    const s = String(status || "INFO").toUpperCase();
-    if (s === "SUCCESS") {
-      return {
-        bg: "rgba(34, 197, 94, 0.12)",
-        text: "#4ADE80",
-        border: "1px solid rgba(34, 197, 94, 0.3)",
-      };
-    }
-    if (s === "FAILED" || s === "REVERSED") {
-      return {
-        bg: "rgba(239, 68, 68, 0.12)",
-        text: "#F87171",
-        border: "1px solid rgba(239, 68, 68, 0.3)",
-      };
-    }
-    if (s === "PENDING" || s === "PROCESSING") {
-      return {
-        bg: "rgba(245, 158, 11, 0.12)",
-        text: "#FBBF24",
-        border: "1px solid rgba(245, 158, 11, 0.3)",
-      };
-    }
-    return {
-      bg: "rgba(59, 130, 246, 0.12)",
-      text: "#60A5FA",
-      border: "1px solid rgba(59, 130, 246, 0.25)",
-    };
-  };
-
-  const getNotificationIcon = (item: NotificationItem) => {
+  const handleCardClick = (item: NotificationRecord) => {
+    setSelectedDetails(item);
+    handleClose();
     if (!item.is_read) {
-      return (
-        <Box
-          sx={{
-            width: 10,
-            height: 10,
-            borderRadius: "50%",
-            bgcolor: brandPrimary,
-            boxShadow: "0 0 10px #FBBF24, 0 0 20px rgba(251,191,36,0.4)",
-            flexShrink: 0,
-            mt: "3px",
-            "@keyframes pulseGlow": {
-              "0%, 100%": { boxShadow: "0 0 6px #FBBF24, 0 0 14px rgba(251,191,36,0.4)" },
-              "50%": { boxShadow: "0 0 12px #FBBF24, 0 0 28px rgba(251,191,36,0.6)" },
-            },
-            animation: "pulseGlow 2s ease-in-out infinite",
-          }}
-        />
-      );
+      void handleMarkSingleRead(item.id);
     }
-    const s = String(item.status || "INFO").toUpperCase();
-    if (s === "SUCCESS") {
-      return (
-        <Box sx={{
-          width: 30, height: 30, borderRadius: "9px",
-          bgcolor: "rgba(34, 197, 94, 0.1)", border: "1px solid rgba(34, 197, 94, 0.22)",
-          display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0,
-        }}>
-          <CheckCircleIcon sx={{ fontSize: 16, color: "#22C55E" }} />
-        </Box>
-      );
-    }
-    if (s === "FAILED" || s === "REVERSED") {
-      return (
-        <Box sx={{
-          width: 30, height: 30, borderRadius: "9px",
-          bgcolor: "rgba(239, 68, 68, 0.1)", border: "1px solid rgba(239, 68, 68, 0.22)",
-          display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0,
-        }}>
-          <ErrorIcon sx={{ fontSize: 16, color: "#F87171" }} />
-        </Box>
-      );
-    }
-    return (
-      <Box sx={{
-        width: 30, height: 30, borderRadius: "9px",
-        bgcolor: "rgba(59, 130, 246, 0.1)", border: "1px solid rgba(59, 130, 246, 0.22)",
-        display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0,
-      }}>
-        <InfoIcon sx={{ fontSize: 16, color: "#60A5FA" }} />
-      </Box>
-    );
   };
+
+  const filterTabs: Array<{
+    key: NotificationFilterTab;
+    label: string;
+    count: number;
+    icon?: React.ReactNode;
+  }> = [
+      { key: "ALL", label: "All", count: counts.all },
+      { key: "UNREAD", label: "Unread", count: counts.unread },
+      { key: "FINANCIAL", label: "Financial", count: counts.financial, icon: <AccountBalanceWalletOutlinedIcon sx={{ fontSize: 14 }} /> },
+      { key: "SECURITY", label: "Security", count: counts.security, icon: <VerifiedUserOutlinedIcon sx={{ fontSize: 14 }} /> },
+      { key: "SYSTEM", label: "System", count: counts.system, icon: <LayersOutlinedIcon sx={{ fontSize: 14 }} /> },
+    ];
 
   return (
     <>
-      {/* ── Bell Button ── */}
-      <IconButton
-        onClick={handleOpen}
-        size="small"
-        sx={{
-          color: "#FFFFFF",
-          bgcolor: "rgba(15, 23, 42, 0.22)",
-          border: "1px solid rgba(255, 255, 255, 0.25)",
-          p: 0.7,
-          transition: "all 0.2s ease-in-out",
-          "&:hover": { color: "#FFFFFF", backgroundColor: "rgba(15, 23, 42, 0.36)" },
-        }}
-      >
-        <Badge
-          badgeContent={unreadCount > 0 ? unreadCount : (notifications.length > 0 ? notifications.length : 0)}
+      {/* ── Header Bell Button (Badge renders strictly from persisted unread count > 0) ── */}
+      <Tooltip title="Notification Center">
+        <IconButton
+          onClick={handleOpen}
+          size="small"
+          aria-label="Notification Center"
+          data-testid="notification-bell-button"
           sx={{
-            "& .MuiBadge-badge": {
-              backgroundColor: unreadCount > 0 ? "#EF4444" : "rgba(245, 158, 11, 0.95)",
-              color: unreadCount > 0 ? "#FFFFFF" : "#FFFFFF",
-              fontWeight: 900,
-              fontSize: "10.5px",
-              boxShadow: unreadCount > 0 ? "0 0 8px rgba(239, 68, 68, 0.6)" : "0 0 8px rgba(245, 158, 11, 0.4)",
-            },
+            color: "#FFFFFF",
+            bgcolor: "rgba(41, 35, 41, 0.24)",
+            border: "1px solid rgba(255, 255, 255, 0.28)",
+            p: 0.7,
+            transition: "all 0.2s ease-in-out",
+            "&:hover": { color: "#FFFFFF", backgroundColor: "rgba(41, 35, 41, 0.42)" },
           }}
-          max={99}
         >
-          <NotificationsIcon sx={{ fontSize: 22 }} />
-        </Badge>
-      </IconButton>
+          <Badge
+            badgeContent={counts.unread > 0 ? counts.unread : 0}
+            invisible={counts.unread <= 0}
+            max={99}
+            sx={{
+              "& .MuiBadge-badge": {
+                backgroundColor: "#A20A3A",
+                color: "#FFFFFF",
+                border: "1.5px solid #FFFFFF",
+                fontWeight: 800,
+                fontSize: "10px",
+                minWidth: 18,
+                height: 18,
+              },
+            }}
+          >
+            <NotificationsIcon sx={{ fontSize: 21 }} />
+          </Badge>
+        </IconButton>
+      </Tooltip>
 
-      {/* ── Notification Panel ── */}
+      {/* ── Sathus Branded White Notification Dropdown ── */}
       <Menu
         anchorEl={anchorEl}
         open={Boolean(anchorEl)}
         onClose={handleClose}
+        transitionDuration={180}
         slotProps={{
           paper: {
             elevation: 0,
             sx: {
-              width: { xs: "calc(100vw - 16px)", sm: 420 },
-              maxWidth: "calc(100vw - 16px)",
-              maxHeight: "none",
+              width: { xs: "calc(100vw - 20px)", sm: 500 },
+              maxWidth: "calc(100vw - 20px)",
+              maxHeight: "calc(100vh - 88px)",
               borderRadius: "18px",
               mt: 1.5,
-              background: "linear-gradient(160deg, rgba(9,11,24,0.98) 0%, rgba(12,17,35,0.97) 100%)",
-              backdropFilter: "blur(28px) saturate(180%)",
-              WebkitBackdropFilter: "blur(28px) saturate(180%)",
+              bgcolor: "#FFFFFF",
               color: "#292329",
-              border: "1px solid rgba(251, 191, 36, 0.16)",
-              boxShadow:
-                "0 32px 64px -16px rgba(0,0,0,0.95), 0 0 0 1px rgba(255,255,255,0.04), 0 0 40px rgba(251,191,36,0.05)",
-              overflowX: "hidden",
-              overflowY: "hidden",
+              border: "1px solid #E8E2E5",
+              boxShadow: "0 20px 44px -12px rgba(41, 35, 41, 0.16), 0 4px 14px rgba(162, 10, 58, 0.06)",
+              overflow: "hidden",
               display: "flex",
               flexDirection: "column",
             },
           },
         }}
+        MenuListProps={{ sx: { p: 0, display: "flex", flexDirection: "column", maxHeight: "calc(100vh - 88px)" } }}
         transformOrigin={{ horizontal: "right", vertical: "top" }}
         anchorOrigin={{ horizontal: "right", vertical: "bottom" }}
       >
-        {/* ── Header ── */}
-        <Box
-          sx={{
-            px: 2.5,
-            py: 1.75,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            borderBottom: "1px solid rgba(255, 255, 255, 0.07)",
-            background: "linear-gradient(180deg, rgba(30,41,59,0.55) 0%, #FFFFFF 100%)",
-            flexShrink: 0,
-          }}
-        >
-          <Box sx={{ display: "flex", alignItems: "center", gap: 1.25 }}>
-            {unreadCount > 0 && (
-              <Box sx={{
-                width: 8, height: 8, borderRadius: "50%", bgcolor: "#EF4444",
-                boxShadow: "0 0 8px #EF4444",
-                "@keyframes dot-pulse": {
-                  "0%,100%": { transform: "scale(1)", opacity: 1 },
-                  "50%": { transform: "scale(1.5)", opacity: 0.6 },
-                },
-                animation: "dot-pulse 2s ease-in-out infinite",
-                flexShrink: 0,
-              }} />
-            )}
-            <Typography
-              variant="subtitle2"
-              sx={{
-                fontWeight: 800,
-                fontSize: "14px",
-                letterSpacing: "0.015em",
-                background: "linear-gradient(135deg, #FEF08A 0%, #FBBF24 50%, #F59E0B 100%)",
-                WebkitBackgroundClip: "text",
-                WebkitTextFillColor: "transparent",
-              }}
-            >
-              Notification Center
-            </Typography>
-            {unreadCount > 0 ? (
-              <Chip
-                label={`${unreadCount} New`}
-                size="small"
-                sx={{
-                  height: 19, fontSize: "9.5px", fontWeight: 900,
-                  bgcolor: "rgba(239, 68, 68, 0.15)", color: "#F87171",
-                  border: "1px solid rgba(239, 68, 68, 0.30)",
-                  letterSpacing: "0.05em",
-                  "& .MuiChip-label": { px: 1 },
-                }}
-              />
-            ) : notifications.length > 0 ? (
-              <Chip
-                label={`${notifications.length} Live`}
-                size="small"
-                sx={{
-                  height: 19, fontSize: "9.5px", fontWeight: 900,
-                  bgcolor: "rgba(245, 158, 11, 0.14)", color: "#FDE047",
-                  border: "1px solid rgba(245, 158, 11, 0.30)",
-                  letterSpacing: "0.05em",
-                  "& .MuiChip-label": { px: 1 },
-                }}
-              />
-            ) : null}
-          </Box>
+        <Box data-testid="notification-center-dropdown" sx={{ display: "flex", flexDirection: "column", maxHeight: "calc(100vh - 88px)" }}>
+          {/* Top Burgundy/Orange subtle accent bar */}
+          <Box sx={{ height: 3.5, background: "linear-gradient(90deg, #A20A3A 0%, #FF9933 100%)", flexShrink: 0 }} />
 
-          <Box sx={{ display: "flex", alignItems: "center", gap: 0.75 }}>
-            {unreadCount > 0 && (
-              <Button
-                size="small"
-                onClick={handleMarkAllRead}
+          {/* ── Dropdown Header ── */}
+          <Box
+            sx={{
+              px: 2.25,
+              py: 1.75,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 1.25,
+              bgcolor: "#FFFFFF",
+              flexShrink: 0,
+            }}
+          >
+            <Box sx={{ display: "flex", alignItems: "center", gap: 1.25, minWidth: 0 }}>
+              <Box
                 sx={{
-                  fontSize: "10.5px", fontWeight: 700, color: "#38BDF8",
-                  textTransform: "none", padding: "3px 10px", borderRadius: "8px", minWidth: 0,
-                  border: "1px solid rgba(56, 189, 248, 0.2)", bgcolor: "rgba(56, 189, 248, 0.06)",
-                  "&:hover": { backgroundColor: "rgba(56, 189, 248, 0.14)", borderColor: "rgba(56,189,248,0.4)" },
+                  width: 38,
+                  height: 38,
+                  borderRadius: "50%",
+                  bgcolor: "#FF9933",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  color: "#FFFFFF",
+                  flexShrink: 0,
                 }}
               >
-                Mark all read
-              </Button>
-            )}
-            <IconButton
-              size="small"
-              onClick={() => fetchNotifications(true)}
-              disabled={isRefreshing}
-              sx={{
-                color: isRefreshing ? "#FBBF24" : "#64748B",
-                padding: "5px",
-                borderRadius: "8px",
-                border: "1px solid rgba(255,255,255,0.07)",
-                "&:hover": { color: "#292329", bgcolor: "rgba(255,255,255,0.08)" },
-              }}
-            >
-              <RefreshIcon
+                <NotificationsActiveOutlinedIcon sx={{ fontSize: 20 }} />
+              </Box>
+              <Box sx={{ minWidth: 0 }}>
+                <Typography sx={{ fontWeight: 800, fontSize: "16px", color: "#292329", lineHeight: 1.2 }}>
+                  Notification Center
+                </Typography>
+                <Typography sx={{ fontSize: "11.5px", color: "#625B60", lineHeight: 1.35, mt: 0.2 }}>
+                  Stay updated with your transactions, security alerts and system updates
+                </Typography>
+              </Box>
+            </Box>
+
+            <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, flexShrink: 0 }}>
+              <Chip
+                label={`${counts.unread} Unread`}
+                size="small"
+                data-testid="notification-unread-pill"
                 sx={{
-                  fontSize: 16,
-                  animation: isRefreshing ? "spin 0.8s linear infinite" : "none",
-                  "@keyframes spin": {
-                    "0%": { transform: "rotate(0deg)" },
-                    "100%": { transform: "rotate(360deg)" },
-                  },
+                  height: 26,
+                  fontSize: "11.5px",
+                  fontWeight: 700,
+                  bgcolor: counts.unread > 0 ? "#FFF0F4" : "#FAF8F9",
+                  color: counts.unread > 0 ? "#A20A3A" : "#625B60",
+                  border: counts.unread > 0 ? "1px solid #F6C2D2" : "1px solid #E8E2E5",
                 }}
               />
-            </IconButton>
-          </Box>
-        </Box>
-
-        {/* ── List Content ── */}
-        <Box
-          sx={{
-            overflowY: "auto",
-            overflowX: "hidden",
-            maxHeight: { xs: "60vh", sm: 430 },
-            flexGrow: 1,
-            /* Premium slim gold scrollbar */
-            "&::-webkit-scrollbar": { width: "3px" },
-            "&::-webkit-scrollbar-track": { background: "rgba(255,255,255,0.02)", borderRadius: "4px" },
-            "&::-webkit-scrollbar-thumb": {
-              background: "linear-gradient(180deg, rgba(251,191,36,0.55) 0%, rgba(251,191,36,0.18) 100%)",
-              borderRadius: "4px",
-            },
-            "&::-webkit-scrollbar-thumb:hover": { background: "rgba(251,191,36,0.75)" },
-            scrollbarWidth: "thin",
-            scrollbarColor: "rgba(251,191,36,0.4) rgba(255,255,255,0.02)",
-          }}
-        >
-          {loading && notifications.length === 0 ? (
-            <Box sx={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", py: 6, gap: 1.5 }}>
-              <CircularProgress size={26} thickness={3} sx={{ color: "#A20A3A" }} />
-              <Typography variant="caption" sx={{ color: "#625B60", fontSize: "11px" }}>
-                Loading notifications…
-              </Typography>
-            </Box>
-          ) : error ? (
-            <Box sx={{ p: 4, textAlign: "center" }}>
-              <Box sx={{
-                width: 48, height: 48, borderRadius: "14px",
-                bgcolor: "rgba(239,68,68,0.1)", border: "1px solid rgba(239,68,68,0.2)",
-                display: "flex", alignItems: "center", justifyContent: "center", mx: "auto", mb: 1.5,
-              }}>
-                <ErrorIcon sx={{ color: "#EF4444", fontSize: 24 }} />
-              </Box>
-              <Typography variant="body2" sx={{ color: "#625B60", fontWeight: 600, mb: 0.5 }}>Unable to load alerts</Typography>
-              <Typography variant="caption" sx={{ color: "#625B60", display: "block", mb: 2 }}>{error}</Typography>
-              <Button
-                size="small"
-                onClick={() => fetchNotifications(true)}
-                sx={{
-                  fontSize: "11px", color: "#38BDF8", textTransform: "none",
-                  border: "1px solid rgba(56,189,248,0.25)", borderRadius: "8px",
-                  px: 2, "&:hover": { bgcolor: "rgba(56,189,248,0.1)" },
-                }}
-              >
-                Try again
-              </Button>
-            </Box>
-          ) : notifications.length === 0 ? (
-            <Box sx={{ py: 6, px: 3, textAlign: "center" }}>
-              <Box sx={{
-                width: 52, height: 52, borderRadius: "16px",
-                background: "linear-gradient(135deg, rgba(30,41,59,0.8) 0%, #FFFFFF 100%)",
-                border: "1px solid #E8E2E5",
-                display: "flex", alignItems: "center", justifyContent: "center", mx: "auto", mb: 2,
-              }}>
-                <NotificationsIcon sx={{ color: "#475569", fontSize: 24 }} />
-              </Box>
-              <Typography variant="body2" sx={{ fontWeight: 700, color: "#292329", mb: 0.75, fontSize: "13px" }}>
-                No recent notifications
-              </Typography>
-              <Typography variant="caption" sx={{ color: "#625B60", display: "block", lineHeight: 1.6, maxWidth: 240, mx: "auto" }}>
-                Live transaction &amp; wallet updates will appear here automatically.
-              </Typography>
-            </Box>
-          ) : (
-            notifications.map((item, idx) => {
-              const chipStyle = getStatusChipColor(item.status);
-              return (
-                <MenuItem
-                  key={item.id}
-                  onClick={() => handleItemClick(item)}
+              <Tooltip title="Refresh notifications">
+                <IconButton
+                  size="small"
+                  onClick={() => void loadNotifications({ isManual: true, playChimeIfIncreased: false })}
+                  disabled={isRefreshing}
+                  aria-label="Refresh notifications"
                   sx={{
-                    py: 1.75,
-                    px: 2.5,
-                    borderBottom: idx < notifications.length - 1 ? "1px solid rgba(255, 255, 255, 0.05)" : "none",
-                    bgcolor: item.is_read ? "transparent" : "rgba(30, 58, 138, 0.12)",
-                    borderLeft: item.is_read ? "2px solid transparent" : "2px solid #FBBF24",
-                    transition: "all 0.15s ease-in-out",
-                    "&:hover": {
-                      bgcolor: "rgba(255, 255, 255, 0.04)",
-                    },
-                    display: "flex",
-                    alignItems: "flex-start",
-                    gap: 1.5,
-                    whiteSpace: "normal",
-                    width: "100%",
-                    boxSizing: "border-box",
+                    width: 32,
+                    height: 32,
+                    borderRadius: "9px",
+                    border: "1px solid #E8E2E5",
+                    bgcolor: "#FFFFFF",
+                    color: "#292329",
+                    "&:hover": { bgcolor: "#FAF8F9", borderColor: "#A20A3A" },
                   }}
                 >
-                  {/* Icon */}
-                  <Box sx={{ mt: "3px", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
-                    {getNotificationIcon(item)}
-                  </Box>
+                  <RefreshIcon
+                    sx={{
+                      fontSize: 17,
+                      color: isRefreshing ? "#A20A3A" : "#292329",
+                      animation: isRefreshing ? "spin 0.8s linear infinite" : "none",
+                      "@keyframes spin": { "0%": { transform: "rotate(0deg)" }, "100%": { transform: "rotate(360deg)" } },
+                    }}
+                  />
+                </IconButton>
+              </Tooltip>
+              <Tooltip title="Soundbox Settings">
+                <IconButton
+                  size="small"
+                  aria-label="Soundbox Settings"
+                  onClick={() => {
+                    handleClose();
+                    router.push("/retailer/notifications?tab=soundbox");
+                  }}
+                  sx={{
+                    width: 32,
+                    height: 32,
+                    borderRadius: "9px",
+                    border: "1px solid #E8E2E5",
+                    bgcolor: "#FFFFFF",
+                    color: "#292329",
+                    "&:hover": { bgcolor: "#FAF8F9", borderColor: "#A20A3A" },
+                  }}
+                >
+                  <SettingsOutlinedIcon sx={{ fontSize: 17 }} />
+                </IconButton>
+              </Tooltip>
+            </Box>
+          </Box>
 
-                  {/* Main Content */}
-                  <Box sx={{ flexGrow: 1, minWidth: 0, width: "100%" }}>
-                    {/* Title + Time */}
-                    <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", mb: 0.4, gap: 1 }}>
-                      <Typography
-                        variant="body2"
+          {/* ── Category Tabs Row ── */}
+          <Box
+            sx={{
+              px: 2.25,
+              pb: 1.5,
+              pt: 0.25,
+              borderBottom: "1px solid #E8E2E5",
+              display: "flex",
+              alignItems: "center",
+              gap: 0.75,
+              overflowX: "auto",
+              flexShrink: 0,
+              scrollbarWidth: "none",
+              "&::-webkit-scrollbar": { display: "none" },
+            }}
+          >
+            {filterTabs.map((t) => {
+              const active = activeTab === t.key;
+              return (
+                <Button
+                  key={t.key}
+                  size="small"
+                  onClick={() => handleTabChange(t.key)}
+                  startIcon={t.icon}
+                  sx={{
+                    flexShrink: 0,
+                    px: 1.4,
+                    py: 0.55,
+                    borderRadius: "9px",
+                    textTransform: "none",
+                    fontSize: "12px",
+                    fontWeight: 700,
+                    minHeight: 30,
+                    bgcolor: active ? "#A20A3A" : "#FFFFFF",
+                    color: active ? "#FFFFFF" : "#292329",
+                    border: active ? "1px solid #A20A3A" : "1px solid #E8E2E5",
+                    boxShadow: "none",
+                    "& .MuiButton-startIcon": { mr: 0.5, color: active ? "#FFFFFF" : "#625B60" },
+                    "&:hover": {
+                      bgcolor: active ? "#86072F" : "#FAF8F9",
+                      borderColor: "#A20A3A",
+                    },
+                  }}
+                >
+                  {t.label} ({t.count})
+                </Button>
+              );
+            })}
+          </Box>
+
+          {/* ── Section Subheader + Mark All as Read ── */}
+          <Box
+            sx={{
+              px: 2.25,
+              py: 1.1,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              bgcolor: "#FFFFFF",
+              flexShrink: 0,
+            }}
+          >
+            <Typography sx={{ fontSize: "13px", fontWeight: 800, color: "#292329" }}>
+              Recent Notifications
+            </Typography>
+
+            {counts.unread > 0 && (
+              <Button
+                size="small"
+                startIcon={<DoneAllIcon sx={{ fontSize: 15 }} />}
+                onClick={() => void handleMarkAllRead()}
+                sx={{
+                  color: "#A20A3A",
+                  fontWeight: 700,
+                  fontSize: "12px",
+                  textTransform: "none",
+                  px: 1,
+                  py: 0.25,
+                  borderRadius: "8px",
+                  "&:hover": { bgcolor: "#FFF0F4" },
+                }}
+              >
+                Mark All as Read
+              </Button>
+            )}
+          </Box>
+
+          {/* ── Scrollable Compact Cards List ── */}
+          <Box
+            sx={{
+              px: 2.25,
+              pb: 1.75,
+              overflowY: "auto",
+              flexGrow: 1,
+              maxHeight: { xs: "52vh", sm: 380 },
+              display: "flex",
+              flexDirection: "column",
+              gap: 1,
+              "&::-webkit-scrollbar": { width: "4px" },
+              "&::-webkit-scrollbar-thumb": { bgcolor: "#D8CFD3", borderRadius: "4px" },
+            }}
+          >
+            {loading && notifications.length === 0 ? (
+              <Box sx={{ py: 5, textAlign: "center" }}>
+                <CircularProgress size={26} sx={{ color: "#A20A3A" }} />
+                <Typography sx={{ fontSize: "12px", color: "#625B60", mt: 1 }}>Loading notifications…</Typography>
+              </Box>
+            ) : error ? (
+              <Box sx={{ p: 3, textAlign: "center", borderRadius: "12px", bgcolor: "#FAF8F9", border: "1px solid #E8E2E5" }}>
+                <ErrorOutlinedIcon sx={{ color: "#A20A3A", fontSize: 28, mb: 0.75 }} />
+                <Typography sx={{ fontSize: "13px", fontWeight: 700, color: "#292329" }}>{error}</Typography>
+                <Button
+                  size="small"
+                  onClick={() => void loadNotifications({ isManual: true })}
+                  sx={{ mt: 1.25, color: "#A20A3A", borderColor: "#A20A3A", textTransform: "none", fontWeight: 700 }}
+                  variant="outlined"
+                >
+                  Retry
+                </Button>
+              </Box>
+            ) : notifications.length === 0 ? (
+              <Box
+                data-testid="notification-empty-state"
+                sx={{ py: 4.5, px: 2.5, textAlign: "center", borderRadius: "12px", bgcolor: "#FAF8F9", border: "1px solid #E8E2E5" }}
+              >
+                <NotificationsIcon sx={{ fontSize: 32, color: "#A20A3A", opacity: 0.7, mb: 0.75 }} />
+                <Typography sx={{ fontSize: "13.5px", fontWeight: 700, color: "#292329" }}>
+                  {activeTab === "UNREAD" ? "No unread notifications" : "No notifications yet"}
+                </Typography>
+                <Typography sx={{ fontSize: "12px", color: "#625B60", mt: 0.4 }}>
+                  {activeTab === "UNREAD"
+                    ? "You are completely caught up across all alerts."
+                    : "Transaction updates, security alerts and system announcements appear here automatically."}
+                </Typography>
+              </Box>
+            ) : (
+              notifications.map((item) => {
+                const pill = getStatusPillStyle(item);
+                const deviceMeta = item.metadata?.device ? String(item.metadata.device) : null;
+                const browserMeta = item.metadata?.browser ? String(item.metadata.browser) : null;
+                return (
+                  <Box
+                    key={item.id}
+                    onClick={() => handleCardClick(item)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        handleCardClick(item);
+                      }
+                    }}
+                    sx={{
+                      p: 1.35,
+                      borderRadius: "12px",
+                      bgcolor: item.is_read ? "#FFFFFF" : "#FFF6F8",
+                      border: item.is_read ? "1px solid #E8E2E5" : "1px solid #F6C2D2",
+                      cursor: "pointer",
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 1.25,
+                      transition: "all 0.15s ease",
+                      "&:hover": {
+                        bgcolor: "#FAF8F9",
+                        borderColor: "#A20A3A",
+                      },
+                    }}
+                  >
+                    {/* Unread Dot + Icon Container */}
+                    <Box sx={{ position: "relative", flexShrink: 0 }}>
+                      {!item.is_read && (
+                        <Box
+                          sx={{
+                            position: "absolute",
+                            top: -3,
+                            left: -3,
+                            width: 8,
+                            height: 8,
+                            borderRadius: "50%",
+                            bgcolor: "#A20A3A",
+                            border: "1.5px solid #FFFFFF",
+                          }}
+                        />
+                      )}
+                      <Box
                         sx={{
-                          fontWeight: item.is_read ? 600 : 800,
+                          width: 36,
+                          height: 36,
+                          borderRadius: "10px",
+                          bgcolor: item.is_read ? "#FAF8F9" : "#FFFFFF",
+                          border: "1px solid #E8E2E5",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                        }}
+                      >
+                        {renderCardTypeIcon(item)}
+                      </Box>
+                    </Box>
+
+                    {/* Center Title, Message & Meta */}
+                    <Box sx={{ flex: 1, minWidth: 0 }}>
+                      <Typography
+                        sx={{
                           fontSize: "13px",
-                          color: item.is_read ? "#E2E8F0" : "#FFFFFF",
+                          fontWeight: item.is_read ? 700 : 800,
+                          color: "#292329",
                           lineHeight: 1.3,
-                          flex: 1,
-                          minWidth: 0,
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
                         }}
                       >
                         {item.title}
                       </Typography>
                       <Typography
-                        variant="caption"
                         sx={{
-                          color: "#475569",
-                          fontSize: "10.5px",
-                          flexShrink: 0,
-                          fontVariantNumeric: "tabular-nums",
-                          letterSpacing: "0.02em",
-                          mt: "1px",
+                          fontSize: "11.5px",
+                          color: "#625B60",
+                          lineHeight: 1.35,
+                          mt: 0.2,
+                          display: "-webkit-box",
+                          WebkitLineClamp: 2,
+                          WebkitBoxOrient: "vertical",
+                          overflow: "hidden",
                         }}
                       >
-                        {formatTimestamp(item.created_at)}
+                        {item.message}
                       </Typography>
-                    </Box>
 
-                    {/* Message */}
-                    <Typography
-                      variant="body2"
-                      sx={{
-                        color: "#625B60",
-                        fontSize: "11.5px",
-                        display: "block",
-                        lineHeight: 1.55,
-                        mb: 1,
-                        wordBreak: "break-word",
-                      }}
-                    >
-                      {item.message}
-                    </Typography>
-
-                    {/* Footer: Amount + Status + UTR */}
-                    <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, flexWrap: "wrap" }}>
-                      {item.amount != null && (
-                        <Box sx={{
-                          display: "inline-flex", alignItems: "center",
-                          bgcolor: item.status === "REVERSED" || item.status === "FAILED"
-                            ? "rgba(239,68,68,0.08)" : "rgba(34,197,94,0.08)",
-                          border: item.status === "REVERSED" || item.status === "FAILED"
-                            ? "1px solid rgba(239,68,68,0.2)" : "1px solid rgba(34,197,94,0.2)",
-                          borderRadius: "6px",
-                          px: 0.9, py: 0.3,
-                        }}>
-                          <Typography
-                            variant="caption"
-                            sx={{
-                              fontWeight: 800,
-                              color: item.status === "REVERSED" || item.status === "FAILED" ? "#F87171" : "#4ADE80",
-                              fontSize: "12px",
-                              fontVariantNumeric: "tabular-nums",
-                            }}
-                          >
-                            ₹{item.amount.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
-                          </Typography>
+                      {(item.reference || item.amount !== null && item.amount !== undefined || deviceMeta) && (
+                        <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, flexWrap: "wrap", mt: 0.45 }}>
+                          {item.reference && (
+                            <Typography sx={{ fontSize: "11px", color: "#625B60", fontWeight: 600 }}>
+                              {item.category === "SECURITY" ? "Ref:" : "Txn ID:"} {item.reference}
+                            </Typography>
+                          )}
+                          {item.reference && item.amount !== null && item.amount !== undefined && (
+                            <Typography sx={{ fontSize: "11px", color: "#D1C7CC" }}>|</Typography>
+                          )}
+                          {item.amount !== null && item.amount !== undefined && (
+                            <Typography sx={{ fontSize: "11px", color: "#292329", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>
+                              Amount: {formatInrAmount(item.amount)}
+                            </Typography>
+                          )}
+                          {!item.amount && deviceMeta && (
+                            <Typography sx={{ fontSize: "11px", color: "#625B60", fontWeight: 600 }}>
+                              Device: {deviceMeta}{browserMeta ? ` · Browser: ${browserMeta}` : ""}
+                            </Typography>
+                          )}
                         </Box>
                       )}
+                    </Box>
 
-                      <Chip
-                        label={item.status}
-                        size="small"
-                        sx={{
-                          bgcolor: chipStyle.bg,
-                          color: chipStyle.text,
-                          border: chipStyle.border,
-                          fontWeight: 800,
-                          fontSize: "9.5px",
-                          height: 19,
-                          letterSpacing: "0.06em",
-                          borderRadius: "5px",
-                          "& .MuiChip-label": { px: 0.85 },
-                        }}
-                      />
-
-                      {item.reference && (
-                        <Typography
-                          variant="caption"
+                    {/* Right Status Pill + Timestamp + Chevron */}
+                    <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, flexShrink: 0 }}>
+                      <Box sx={{ textAlign: "right" }}>
+                        <Box
                           sx={{
-                            color: "#625B60",
-                            fontSize: "10.5px",
-                            bgcolor: "rgba(255, 255, 255, 0.05)",
-                            border: "1px solid rgba(255, 255, 255, 0.09)",
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 0.4,
                             px: 0.9,
-                            py: 0.25,
-                            borderRadius: "5px",
-                            fontFamily: "'Roboto Mono', 'Fira Code', monospace",
-                            letterSpacing: "0.4px",
+                            py: 0.2,
+                            borderRadius: "999px",
+                            bgcolor: pill.bg,
+                            color: pill.color,
+                            border: pill.border,
+                            fontSize: "10.5px",
+                            fontWeight: 700,
                           }}
                         >
-                          {String(item.reference).startsWith("UTR")
-                            ? item.reference
-                            : `UTR: ${item.reference}`}
+                          {pill.icon}
+                          <span>{pill.label}</span>
+                        </Box>
+                        <Typography sx={{ fontSize: "10.5px", color: "#625B60", mt: 0.35, fontWeight: 500 }}>
+                          {formatNotificationRelativeTime(item.created_at)}
                         </Typography>
-                      )}
+                      </Box>
+                      <ChevronRightIcon sx={{ fontSize: 16, color: "#9C9297" }} />
                     </Box>
                   </Box>
-                </MenuItem>
-              );
-            })
-          )}
-        </Box>
+                );
+              })
+            )}
+          </Box>
 
-        {/* ── Footer ── */}
-        <Box
-          sx={{
-            px: 2,
-            py: 1.25,
-            borderTop: "1px solid rgba(255, 255, 255, 0.07)",
-            background: "linear-gradient(0deg, rgba(9,11,24,0.98) 0%, #FFFFFF 100%)",
-            flexShrink: 0,
-          }}
-        >
-          <Button
-            fullWidth
-            size="small"
-            onClick={() => {
-              handleClose();
-              window.location.href = "/retailer/notifications";
-            }}
+          {/* ── Footer Buttons ── */}
+          <Box
             sx={{
-              color: "#A20A3A",
-              fontWeight: 700,
-              fontSize: "12px",
-              textTransform: "none",
-              borderRadius: "10px",
-              py: 1,
-              letterSpacing: "0.03em",
-              background: "linear-gradient(135deg, rgba(251,191,36,0.08) 0%, rgba(245,158,11,0.04) 100%)",
-              border: "1px solid rgba(251, 191, 36, 0.2)",
-              transition: "all 0.2s ease",
-              "&:hover": {
-                background: "linear-gradient(135deg, rgba(251,191,36,0.18) 0%, rgba(245,158,11,0.10) 100%)",
-                borderColor: "rgba(251, 191, 36, 0.45)",
-                color: "#FEF08A",
-                boxShadow: "0 4px 16px rgba(251, 191, 36, 0.14)",
-                transform: "translateY(-1px)",
-              },
-              "&:active": {
-                transform: "translateY(0)",
-                boxShadow: "none",
-              },
+              px: 2.25,
+              py: 1.4,
+              borderTop: "1px solid #E8E2E5",
+              bgcolor: "#FFFFFF",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 1.25,
+              flexShrink: 0,
+              flexWrap: "wrap",
             }}
           >
-            View All Notifications &amp; Soundbox Settings →
-          </Button>
+            <Button
+              size="small"
+              variant="outlined"
+              startIcon={<VolumeUpOutlinedIcon sx={{ fontSize: 16 }} />}
+              onClick={() => {
+                handleClose();
+                router.push("/retailer/notifications?tab=soundbox");
+              }}
+              sx={{
+                borderColor: "#A20A3A",
+                color: "#A20A3A",
+                bgcolor: "#FFFFFF",
+                fontWeight: 700,
+                fontSize: "12px",
+                textTransform: "none",
+                borderRadius: "10px",
+                px: 1.6,
+                py: 0.7,
+                "&:hover": { bgcolor: "#FFF0F4", borderColor: "#A20A3A" },
+              }}
+            >
+              Soundbox Settings
+            </Button>
+
+            <Button
+              size="small"
+              variant="contained"
+              endIcon={<ArrowForwardIcon sx={{ fontSize: 16 }} />}
+              onClick={() => {
+                handleClose();
+                router.push("/retailer/notifications");
+              }}
+              sx={{
+                bgcolor: "#A20A3A",
+                color: "#FFFFFF",
+                fontWeight: 700,
+                fontSize: "12px",
+                textTransform: "none",
+                borderRadius: "10px",
+                px: 2,
+                py: 0.75,
+                boxShadow: "none",
+                "&:hover": { bgcolor: "#86072F", boxShadow: "none" },
+              }}
+            >
+              View All Notifications
+            </Button>
+          </Box>
         </Box>
       </Menu>
+
+      {/* ── Notification Details Modal ── */}
+      <NotificationDetailsModal
+        open={Boolean(selectedDetails)}
+        notification={selectedDetails}
+        onClose={() => setSelectedDetails(null)}
+        onMarkRead={(id) => void handleMarkSingleRead(id)}
+      />
     </>
   );
 };
 
 export default NotificationCenter;
-
-
-

@@ -1651,6 +1651,7 @@ class UtilityBbpsService:
             await BbpsUnifiedService._audit(db, txn, "BBPS_PAY_SUCCESS", actor_email, {"operator_id": txn.bbps_operator_id})
             await db.commit()
             await db.refresh(txn)
+            await cls._emit_in_app_notification(db, txn)
             return cls.serialize_transaction(txn)
 
         # FAILED -> atomic exact reversal
@@ -1672,6 +1673,7 @@ class UtilityBbpsService:
             )
         await db.commit()
         await db.refresh(txn)
+        await cls._emit_in_app_notification(db, txn)
         return cls.serialize_transaction(txn)
 
     @classmethod
@@ -1748,7 +1750,35 @@ class UtilityBbpsService:
         await BbpsUnifiedService._audit(db, txn, "STATUS_CHECK", actor_email, {"checked_status": norm.state})
         await db.commit()
         await db.refresh(txn)
+        if txn.bbps_status in ("SUCCESS", "FAILED", "REVERSED") or txn.reversal_status == "REVERSED":
+            await cls._emit_in_app_notification(db, txn)
         return cls.serialize_transaction(txn)
+
+    @classmethod
+    async def _emit_in_app_notification(cls, db: AsyncSession, txn: BbpsTransactionModel) -> None:
+        try:
+            from app.application.notification_event_service import (
+                notification_event_service,
+                utility_notification_event,
+            )
+
+            final_status = "REVERSED" if txn.reversal_status == "REVERSED" else str(txn.bbps_status or "PENDING").upper()
+            ev = utility_notification_event(
+                user_id=txn.user_uuid,
+                tenant_id=txn.tenant_id or DEFAULT_TENANT_ID,
+                order_id=txn.order_id,
+                event_status=final_status,
+                amount=float(txn.bill_amount or 0.0),
+                biller_name=txn.biller_name,
+                service_name=txn.service_name,
+                masked_customer_ref=txn.masked_identifier,
+                usertype_ref_id=int(txn.user_type_ref_id) if txn.user_type_ref_id is not None else None,
+                user_ref_id=str(txn.user_ref_id) if txn.user_ref_id is not None else None,
+                company_ref_id=int(txn.company_ref_id) if txn.company_ref_id is not None else None,
+            )
+            await notification_event_service.emit_safe(db, ev)
+        except Exception:
+            pass
 
     @classmethod
     async def _credit_commission_idempotently(
