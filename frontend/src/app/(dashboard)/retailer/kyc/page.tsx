@@ -69,9 +69,9 @@ export default function KycPage() {
             {activeStep === 0 && (
               <Stack spacing={2.5}>
                 <Typography variant="subtitle1" sx={{ fontWeight: 800 }}>Step 1: Merchant & Outlet Details</Typography>
-                <M3TextField label="Full Legal Name (as per PAN)" defaultValue="Sathiya Murthy" />
-                <M3TextField label="Outlet / Firm Name" defaultValue="Sri Venkateswara Telecom & FinTech" />
-                <M3TextField label="Full Address" defaultValue="Anna Salai, Chennai, Tamil Nadu - 600002" />
+                <M3TextField label="Full Legal Name (as per PAN)" defaultValue="" placeholder="Enter full legal name as per PAN" />
+                <M3TextField label="Outlet / Firm Name" defaultValue={outlet?.name || ""} placeholder="Enter outlet or firm name" />
+                <M3TextField label="Full Address" defaultValue="" placeholder="Enter complete business address" />
               </Stack>
             )}
 

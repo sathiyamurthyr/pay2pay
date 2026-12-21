@@ -81,7 +81,10 @@ async def _emit_verification_notification(verification_id: str, action: str, rem
             )
             ret_obj = (await ndb.execute(r_stmt)).scalars().first()
             u_id = ret_obj.public_id if ret_obj else user_target_id
-            t_id = (ret_obj.tenant_id if ret_obj else verif.tenant_id) or uuid.UUID("00000000-0000-0000-0000-000000000001")
+            t_id = (ret_obj.tenant_id if ret_obj else verif.tenant_id)
+            if not t_id:
+                logger.warning(f"[_emit_verification_notification] Missing tenant_id for verification {verification_id}; skipping notification.")
+                return
             comp_id = (getattr(ret_obj, "company_id", None) if ret_obj else None) or verif.company_id
             comp_ref_id = getattr(ret_obj, "company_ref_id", None) if ret_obj else None
             if comp_ref_id is None and comp_id:
@@ -122,9 +125,9 @@ async def _emit_verification_notification(verification_id: str, action: str, rem
 
 class ActionPayload(BaseModel):
     action: str = Field(..., example="APPROVE")  # APPROVE, REJECT, ON_HOLD, NEED_INFO, UNDER_REVIEW
-    admin_id: str = Field(..., example="ADM-1002")
-    remarks: str = Field(..., example="All documents verified against NSDL and UIDAI.")
-    admin_role: Optional[str] = "COMPLIANCE_OFFICER"
+    admin_id: Optional[str] = Field(None, description="Deprecated; resolved strictly from authenticated session.")
+    remarks: str = Field(..., example="All documents verified.")
+    admin_role: Optional[str] = Field(None, description="Deprecated; resolved strictly from authenticated session.")
 
 
 @router.get("/requests")
@@ -166,11 +169,15 @@ async def perform_action(
     ctx: CompanyContext = Depends(get_company_context),
     db: AsyncSession = Depends(get_db)
 ):
-    ip = request.client.host if request.client else "127.0.0.1"
-    browser = request.headers.get("user-agent", "Admin Portal Chrome 122")
+    ip = request.client.host if request.client else "unknown"
+    browser = request.headers.get("user-agent", "Unknown")
 
-    authenticated_admin_id = getattr(current_admin, "username", None) or getattr(current_admin, "email", None) or payload.admin_id
-    authenticated_admin_role = getattr(current_admin, "user_type", None) or "COMPLIANCE_OFFICER"
+    authenticated_admin_id = (
+        getattr(current_admin, "username", None)
+        or getattr(current_admin, "email", None)
+        or str(getattr(current_admin, "public_id", None) or getattr(current_admin, "id", "unknown"))
+    )
+    authenticated_admin_role = getattr(current_admin, "user_type", None) or "ADMIN"
     comp_ref = ctx.company_ref_id if not ctx.is_super_admin else None
 
     res = await VerificationService.perform_verification_action(

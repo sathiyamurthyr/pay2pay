@@ -23,6 +23,7 @@ export const RetailerVerificationDashboard: React.FC = () => {
   const [activeTab, setActiveTab] = useState<string>("PENDING");
   const [search, setSearch] = useState<string>("");
   const [stateFilter, setStateFilter] = useState<string>("");
+  const [stateOptions, setStateOptions] = useState<string[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [requests, setRequests] = useState<any[]>([]);
   const [totalCount, setTotalCount] = useState<number>(0);
@@ -63,6 +64,17 @@ export const RetailerVerificationDashboard: React.FC = () => {
   useEffect(() => {
     fetchRequests();
   }, [activeTab, search, stateFilter]);
+
+  useEffect(() => {
+    apiClient
+      .get("/onboarding/states", { headers: { "x-skip-auth-redirect": "true" } })
+      .then((res) => {
+        if (Array.isArray(res.data)) {
+          setStateOptions(res.data.filter((s) => typeof s === "string" && s.trim().length > 0));
+        }
+      })
+      .catch(() => setStateOptions([]));
+  }, []);
 
   const handleOpenDetail = async (id: string) => {
     setSelectedVerificationId(id);
@@ -164,10 +176,9 @@ export const RetailerVerificationDashboard: React.FC = () => {
             className="w-full px-4 py-3 rounded-2xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-900 focus:bg-white focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-500/20 transition-all"
           >
             <option value="">All States / Regions</option>
-            <option value="Tamil Nadu">Tamil Nadu</option>
-            <option value="Karnataka">Karnataka</option>
-            <option value="Maharashtra">Maharashtra</option>
-            <option value="Delhi">Delhi</option>
+            {stateOptions.map((st) => (
+              <option key={st} value={st}>{st}</option>
+            ))}
           </select>
         </div>
       </div>
@@ -232,8 +243,8 @@ export const RetailerVerificationDashboard: React.FC = () => {
                     </td>
 
                     <td className="px-6 py-4 text-slate-700">
-                      <p className="font-bold">{item.district || "Chennai"}</p>
-                      <p className="text-[11px] text-slate-500">{item.state || "Tamil Nadu"}</p>
+                      <p className="font-bold">{item.district || "N/A"}</p>
+                      <p className="text-[11px] text-slate-500">{item.state || "N/A"}</p>
                     </td>
 
                     <td className="px-6 py-4">

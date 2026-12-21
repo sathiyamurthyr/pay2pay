@@ -7,6 +7,7 @@ import {
   Headphones, LogIn, Copy, CheckCheck, Zap
 } from "lucide-react";
 import { useContactSupportModal } from "@/context/ContactSupportModalContext";
+import { useCompanyBranding } from "@/hooks/useCompanyBranding";
 
 interface StepFinalProps {
   registrationId: string;
@@ -23,6 +24,7 @@ function SuccessScreen({ appRef, estimatedApproval = "Usually within 2–24 hour
 }) {
   const [copied, setCopied] = useState(false);
   const { openContactSupportModal } = useContactSupportModal();
+  const branding = useCompanyBranding();
 
   // Generate Application ID: RET-YYYYMMDD-XXXXXX
   const appId = (() => {
@@ -73,7 +75,7 @@ function SuccessScreen({ appRef, estimatedApproval = "Usually within 2–24 hour
             Application Submitted Successfully
           </h2>
           <p className="text-xs font-medium text-[#625B60] mt-1">
-            Your application is now under review by the Near4You compliance team.
+            Your application is now under review by the {branding.display_name || "platform"} compliance team.
           </p>
         </div>
       </div>

@@ -33,7 +33,9 @@ from app.infrastructure.db.registration_models import (
 )
 
 DEFAULT_TENANT_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
-SECRET_KEY = getattr(settings, "SECRET_KEY", "pay2pay_secure_onboarding_key_2026")
+SECRET_KEY = settings.SECRET_KEY
+if not SECRET_KEY:
+    raise RuntimeError("SECRET_KEY environment configuration is required for onboarding token signing.")
 
 
 def generate_validation_token(mobile_number: str, status: str) -> str:
@@ -945,6 +947,7 @@ class ProgressiveOnboardingService:
                     except Exception:
                         await db.rollback()
 
+        is_prod = str(getattr(settings, "ENVIRONMENT", "") or getattr(settings, "APP_ENV", "")).strip().lower() in ("prod", "production")
         resp: Dict[str, Any] = {
             "status": "SUCCESS",
             "message": (
@@ -954,7 +957,7 @@ class ProgressiveOnboardingService:
             ),
             "registration_id": reg_id,
             "whatsapp_status": wa_dispatch_status,
-            "otp_delivery_mode": "IN_APP_FALLBACK" if wa_dispatch_status == "DISABLED" else "WHATSAPP",
+            "otp_delivery_mode": ("IN_APP_FALLBACK" if (wa_dispatch_status == "DISABLED" and not is_prod) else ("UNAVAILABLE" if wa_dispatch_status == "DISABLED" else "WHATSAPP")),
             "state": state_info["state"],
             "flow": state_info["flow"],
             "current_step": state_info.get("current_step", 1),
@@ -966,7 +969,7 @@ class ProgressiveOnboardingService:
             "next_route": state_info.get("next_route", "/register/mobile-otp"),
             "masked_mobile": state_info.get("masked_mobile", f"******{clean_mobile[-4:]}")
         }
-        if wa_dispatch_status == "DISABLED":
+        if wa_dispatch_status == "DISABLED" and not is_prod:
             resp["otp_fallback_code"] = otp_code
         return resp
 
@@ -1536,25 +1539,34 @@ class ProgressiveOnboardingService:
 
         gst_stmt = select(RegistrationGstModel).where(RegistrationGstModel.registration_id == registration_id)
         existing_gst = (await db.execute(gst_stmt)).scalars().first()
+        draft_data = dict(draft.draft_data or {})
+        existing_shop_name = (draft_data.get("shop") or {}).get("shop_name") or draft_data.get("shop_name") or ""
+        existing_addr = draft_data.get("address") or {}
+        resolved_addr = {
+            k: existing_addr.get(k)
+            for k in ("state", "district", "city", "pincode")
+            if existing_addr.get(k)
+        }
         if existing_gst:
             existing_gst.gst_number = clean_gst
-            existing_gst.legal_business_name = "SRI VENKATESWARA TELECOM & FINTECH PRIVATE LIMITED"
-            existing_gst.trade_name = "PAY2PAY ENTERPRISE HUB"
-            existing_gst.business_type = "PRIVATE_LIMITED"
-            existing_gst.gst_status = "ACTIVE"
-            existing_gst.address_json = {"state": "Tamil Nadu", "district": "Chennai", "pincode": "600001"}
+            existing_gst.legal_business_name = existing_gst.legal_business_name or existing_shop_name or None
+            existing_gst.trade_name = existing_gst.trade_name or existing_shop_name or None
+            existing_gst.business_type = existing_gst.business_type or "BUSINESS"
+            existing_gst.gst_status = "PENDING_VERIFICATION"
+            if resolved_addr:
+                existing_gst.address_json = resolved_addr
             existing_gst.updated_date = datetime.now(timezone.utc)
             gst_model = existing_gst
         else:
             gst_model = RegistrationGstModel(
-                tenant_id=DEFAULT_TENANT_ID,
+                tenant_id=draft.tenant_id or DEFAULT_TENANT_ID,
                 registration_id=registration_id,
                 gst_number=clean_gst,
-                legal_business_name="SRI VENKATESWARA TELECOM & FINTECH PRIVATE LIMITED",
-                trade_name="PAY2PAY ENTERPRISE HUB",
-                business_type="PRIVATE_LIMITED",
-                gst_status="ACTIVE",
-                address_json={"state": "Tamil Nadu", "district": "Chennai", "pincode": "600001"}
+                legal_business_name=existing_shop_name or None,
+                trade_name=existing_shop_name or None,
+                business_type="BUSINESS",
+                gst_status="PENDING_VERIFICATION",
+                address_json=resolved_addr or None
             )
             db.add(gst_model)
 
@@ -1948,27 +1960,27 @@ class ProgressiveOnboardingService:
         s_stmt = select(RegistrationShopModel).where(RegistrationShopModel.registration_id == registration_id)
         existing_shop = (await db.execute(s_stmt)).scalars().first()
         if existing_shop:
-            existing_shop.shop_name = shop_data.get("shop_name", "Sri Venkateswara Telecom")
-            existing_shop.category = shop_data.get("category", "Telecom & Recharge")
-            existing_shop.subcategory = shop_data.get("subcategory", "FinTech Services")
-            existing_shop.years_in_business = int(shop_data.get("years_in_business", 5))
-            existing_shop.employees = int(shop_data.get("employees", 3))
-            existing_shop.monthly_estimate = shop_data.get("monthly_estimate", "₹5 Lakhs - ₹10 Lakhs")
-            existing_shop.annual_turnover = shop_data.get("annual_turnover", "₹50 Lakhs - ₹1 Crore")
+            existing_shop.shop_name = shop_data.get("shop_name") or existing_shop.shop_name or ""
+            existing_shop.category = shop_data.get("category") or existing_shop.category or ""
+            existing_shop.subcategory = shop_data.get("subcategory") or existing_shop.subcategory
+            existing_shop.years_in_business = int(shop_data.get("years_in_business") or existing_shop.years_in_business or 0)
+            existing_shop.employees = int(shop_data.get("employees") or existing_shop.employees or 0)
+            existing_shop.monthly_estimate = shop_data.get("monthly_estimate") or existing_shop.monthly_estimate
+            existing_shop.annual_turnover = shop_data.get("annual_turnover") or existing_shop.annual_turnover
             existing_shop.website = shop_data.get("website")
             existing_shop.updated_date = datetime.now(timezone.utc)
             shop_model = existing_shop
         else:
             shop_model = RegistrationShopModel(
-                tenant_id=DEFAULT_TENANT_ID,
+                tenant_id=draft.tenant_id or DEFAULT_TENANT_ID,
                 registration_id=registration_id,
-                shop_name=shop_data.get("shop_name", "Sri Venkateswara Telecom"),
-                category=shop_data.get("category", "Telecom & Recharge"),
-                subcategory=shop_data.get("subcategory", "FinTech Services"),
-                years_in_business=int(shop_data.get("years_in_business", 5)),
-                employees=int(shop_data.get("employees", 3)),
-                monthly_estimate=shop_data.get("monthly_estimate", "₹5 Lakhs - ₹10 Lakhs"),
-                annual_turnover=shop_data.get("annual_turnover", "₹50 Lakhs - ₹1 Crore"),
+                shop_name=shop_data.get("shop_name") or "",
+                category=shop_data.get("category") or "",
+                subcategory=shop_data.get("subcategory"),
+                years_in_business=int(shop_data.get("years_in_business") or 0),
+                employees=int(shop_data.get("employees") or 0),
+                monthly_estimate=shop_data.get("monthly_estimate"),
+                annual_turnover=shop_data.get("annual_turnover"),
                 website=shop_data.get("website")
             )
             db.add(shop_model)
@@ -2118,8 +2130,10 @@ class ProgressiveOnboardingService:
 
         doc_type_val = doc_data.get("doc_type", "PAN")
         file_name_val = doc_data.get("file_name", "document.jpg")
-        file_url_val = doc_data.get("file_url", "https://cdn.pay2pay.in/docs/sample.jpg")
-        file_size_val = int(doc_data.get("file_size_bytes", 245000))
+        file_url_val = doc_data.get("file_url")
+        if not file_url_val:
+            return {"status": "ERROR", "message": "Document file URL is required."}
+        file_size_val = int(doc_data.get("file_size_bytes") or 0)
         mime_type_val = doc_data.get("mime_type", "image/jpeg")
 
         doc_stmt = select(RegistrationDocumentModel).where(
@@ -2179,21 +2193,25 @@ class ProgressiveOnboardingService:
 
         v_stmt = select(RegistrationVideoModel).where(RegistrationVideoModel.registration_id == registration_id)
         existing_vid = (await db.execute(v_stmt)).scalars().first()
+        video_url_val = video_data.get("video_url")
+        if not video_url_val:
+            return {"status": "ERROR", "message": "Video recording URL is required."}
+        script_text_val = video_data.get("script_text") or "I confirm that I am completing Retailer KYC registration."
         if existing_vid:
-            existing_vid.video_url = video_data.get("video_url", "https://cdn.pay2pay.in/videos/verification.mp4")
-            existing_vid.duration_seconds = int(video_data.get("duration_seconds", 15))
-            existing_vid.script_text = video_data.get("script_text", "I confirm that I am registering as a Pay2Pay Retailer.")
-            existing_vid.is_approved = True
+            existing_vid.video_url = video_url_val
+            existing_vid.duration_seconds = int(video_data.get("duration_seconds") or 0)
+            existing_vid.script_text = script_text_val
+            existing_vid.is_approved = False
             existing_vid.updated_date = datetime.now(timezone.utc)
             vid_model = existing_vid
         else:
             vid_model = RegistrationVideoModel(
-                tenant_id=DEFAULT_TENANT_ID,
+                tenant_id=draft.tenant_id or DEFAULT_TENANT_ID,
                 registration_id=registration_id,
-                video_url=video_data.get("video_url", "https://cdn.pay2pay.in/videos/verification.mp4"),
-                duration_seconds=int(video_data.get("duration_seconds", 15)),
-                script_text=video_data.get("script_text", "I confirm that I am registering as a Pay2Pay Retailer."),
-                is_approved=True
+                video_url=video_url_val,
+                duration_seconds=int(video_data.get("duration_seconds") or 0),
+                script_text=script_text_val,
+                is_approved=False
             )
             db.add(vid_model)
 
@@ -2364,7 +2382,7 @@ class ProgressiveOnboardingService:
                             business_name=shop_n,
                             owner_name=ret_name,
                             mobile=clean_m,
-                            email=draft.email or f"{clean_m}@near4you.store",
+                            email=draft.email,
                             gst_number=gst_val,
                             pan_number=pan_val,
                             bank_account_number=bank_acc_val,
@@ -2415,7 +2433,7 @@ class ProgressiveOnboardingService:
                             business_name=shop_n,
                             owner_name=ret_name,
                             mobile=clean_m,
-                            email=draft.email or f"{clean_m}@near4you.store",
+                            email=draft.email,
                             gst_number=gst_val,
                             pan_number=pan_val,
                             bank_account_number=bank_acc_val,
@@ -2491,7 +2509,7 @@ class ProgressiveOnboardingService:
                             user_id=entity_uuid,
                             mobile_number=clean_m,
                             full_name=ret_name,
-                            email=draft.email or f"{clean_m}@near4you.store",
+                            email=draft.email,
                             password_hash=pass_h,
                             role=role_name,
                             account_status="PENDING_APPROVAL",

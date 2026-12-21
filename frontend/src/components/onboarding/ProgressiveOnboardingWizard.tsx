@@ -22,6 +22,7 @@ import {
   CheckSquare
 } from "lucide-react";
 
+import { useCompanyBranding } from "@/hooks/useCompanyBranding";
 import { Step1Mobile } from "./steps/Step1Mobile";
 import { Step2MobileOtp } from "./steps/Step2MobileOtp";
 import { Step3Email } from "./steps/Step3Email";
@@ -55,6 +56,7 @@ export const STEP_NAMES: Record<number, string> = {
 };
 
 export const ProgressiveOnboardingWizard: React.FC = () => {
+  const branding = useCompanyBranding();
   const [currentStep, setCurrentStep] = useState<number>(1);
   const [completedSteps, setCompletedSteps] = useState<number[]>([]);
   const [registrationId, setRegistrationId] = useState<string>("");
@@ -127,12 +129,12 @@ export const ProgressiveOnboardingWizard: React.FC = () => {
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-500 p-0.5 shadow-lg shadow-blue-500/20">
             <div className="w-full h-full bg-[#FFFFFF] rounded-[14px] flex items-center justify-center font-black text-sm text-blue-400">
-              N4U
+              {branding.short_name || (branding.display_name ? branding.display_name.slice(0, 3).toUpperCase() : "KYC")}
             </div>
           </div>
           <div>
             <h1 className="text-base sm:text-lg font-extrabold tracking-tight text-white flex items-center gap-2">
-              Near4You Progressive Onboarding
+              {branding.display_name || "Portal"} Progressive Onboarding
               <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-500/10 border border-blue-500/30 text-blue-400 font-bold uppercase">
                 Step {currentStep === 66 ? "6A" : currentStep} of 12
               </span>

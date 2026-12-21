@@ -81,7 +81,7 @@ export const Step3Email: React.FC<Step3Props> = ({ registrationId, onSuccess }) 
                 setEmail(e.target.value);
                 setErrorMsg("");
               }}
-              placeholder="retailer@near4you.store"
+              placeholder="retailer@example.com"
               required
               className="w-full pl-11 pr-4 py-3 rounded-2xl bg-[#FFFFFF] border border-[#E8E2E5] text-sm font-bold text-[#292329] focus:outline-none focus:border-[#A20A3A] focus:ring-2 focus:ring-[#A20A3A]/15"
             />

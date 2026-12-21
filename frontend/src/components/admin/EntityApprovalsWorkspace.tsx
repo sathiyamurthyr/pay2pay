@@ -45,8 +45,6 @@ import {
   Wallet,
 } from "lucide-react";
 
-const API_BASE_URL = typeof window !== "undefined" ? "/api/v1" : (process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1");
-
 export type ApprovalEntityType = "ret" | "dist" | "sd";
 
 const APPROVAL_META: Record<
@@ -91,9 +89,9 @@ export function EntityApprovalsWorkspace({ entityType }: { entityType: ApprovalE
   const [actionLoading, setActionLoading] = useState<boolean>(false);
   
   // Wallet Float & Operating Limits state
-  const [walletFloat, setWalletFloat] = useState<string>("0.00");
-  const [dailyLimit, setDailyLimit] = useState<string>("50,00,000");
-  const [singleLimit, setSingleLimit] = useState<string>("5,00,000");
+  const [walletFloat, setWalletFloat] = useState<string>("");
+  const [dailyLimit, setDailyLimit] = useState<string>("");
+  const [singleLimit, setSingleLimit] = useState<string>("");
   
   // Interactive Lightbox State
   const [previewModalDoc, setPreviewModalDoc] = useState<{ label: string; url: string; category?: string; isVideo?: boolean; docNumber?: string; holderName?: string; type?: string } | null>(null);
@@ -146,14 +144,16 @@ export function EntityApprovalsWorkspace({ entityType }: { entityType: ApprovalE
     try {
       const verifId = selectedItem.verification_id || selectedItem.public_id;
       
+      const parsedWallet = walletFloat.trim() ? parseFloat(String(walletFloat).replace(/,/g, "")) : undefined;
+      const parsedDaily = dailyLimit.trim() ? parseFloat(String(dailyLimit).replace(/,/g, "")) : undefined;
+      const parsedSingle = singleLimit.trim() ? parseFloat(String(singleLimit).replace(/,/g, "")) : undefined;
+
       const res = await apiClient.post(`/admin/verification/requests/${verifId}/action`, {
         action: newStatus,
-        admin_id: "ADM-SYSTEM",
         remarks: actionRemarks || `Verification status updated to ${newStatus} by Admin`,
-        admin_role: "COMPLIANCE_OFFICER",
-        wallet_balance: parseFloat(String(walletFloat).replace(/,/g, "")) || 0.0,
-        daily_transaction_limit: parseFloat(String(dailyLimit).replace(/,/g, "")) || 5000000.0,
-        single_transaction_limit: parseFloat(String(singleLimit).replace(/,/g, "")) || 500000.0,
+        ...(parsedWallet !== undefined && !Number.isNaN(parsedWallet) ? { wallet_balance: parsedWallet } : {}),
+        ...(parsedDaily !== undefined && !Number.isNaN(parsedDaily) ? { daily_transaction_limit: parsedDaily } : {}),
+        ...(parsedSingle !== undefined && !Number.isNaN(parsedSingle) ? { single_transaction_limit: parsedSingle } : {}),
       });
 
       const targetName = selectedItem.retailer_name || selectedItem.business_name || selectedItem.shop_name || "Partner";
@@ -185,9 +185,9 @@ export function EntityApprovalsWorkspace({ entityType }: { entityType: ApprovalE
         const detail = res.data;
         if (detail?.status === "SUCCESS") {
           const w = detail.wallet || {};
-          setWalletFloat(w.wallet_balance !== undefined ? String(w.wallet_balance) : "0.00");
-          setDailyLimit(w.daily_transaction_limit ? Number(w.daily_transaction_limit).toLocaleString("en-IN") : "50,00,000");
-          setSingleLimit(w.single_transaction_limit ? Number(w.single_transaction_limit).toLocaleString("en-IN") : "5,00,000");
+          setWalletFloat(w.wallet_balance !== undefined && w.wallet_balance !== null ? String(w.wallet_balance) : "");
+          setDailyLimit(w.daily_transaction_limit ? Number(w.daily_transaction_limit).toLocaleString("en-IN") : "");
+          setSingleLimit(w.single_transaction_limit ? Number(w.single_transaction_limit).toLocaleString("en-IN") : "");
           setSelectedItem((prev: any) => ({
             ...prev,
             ...detail.verification,
@@ -199,7 +199,7 @@ export function EntityApprovalsWorkspace({ entityType }: { entityType: ApprovalE
             bank_proof_url: detail.media?.bank_proof_url,
             gst_proof_url: detail.media?.gst_proof_url,
             shop_photo_url: detail.media?.shop_photo_url,
-            video_url: detail.media?.video_url || detail.media?.raw_video_url || "/uploads/cmp/ret/2026/08/09/sathus_Ret_video.mp4",
+            video_url: detail.media?.video_url || detail.media?.raw_video_url || null,
             selfie_url: detail.media?.selfie_url,
             script_text: detail.media?.script_text,
           }));
@@ -611,8 +611,8 @@ export function EntityApprovalsWorkspace({ entityType }: { entityType: ApprovalE
                 const code = item.retailer_id || item.retailer_code || item.registration_id || item.employee_code || `REG-${idx+1}`;
                 const email = item.email || "N/A";
                 const mobile = item.mobile_number || item.mobile || "N/A";
-                const city = item.district || item.city || "Chennai";
-                const state = item.state || "Tamil Nadu";
+                const city = item.district || item.city || "N/A";
+                const state = item.state || "N/A";
                 const pan = item.pan_number;
                 const gst = item.gst_number;
                 const status = item.verification_status || item.status || "PENDING";
@@ -728,7 +728,7 @@ export function EntityApprovalsWorkspace({ entityType }: { entityType: ApprovalE
                 </div>
                 <div>
                   <span className="font-bold text-[#64748B]">Location:</span>{" "}
-                  <span className="font-bold text-[#0F172A]">{selectedItem.district || selectedItem.city || "Chennai"}, {selectedItem.state || "Tamil Nadu"}</span>
+                  <span className="font-bold text-[#0F172A]">{[selectedItem.district || selectedItem.city, selectedItem.state].filter(Boolean).join(", ") || "N/A"}</span>
                 </div>
 
                 {/* Cashfree v2 Realtime PAN Verification */}
@@ -840,10 +840,10 @@ export function EntityApprovalsWorkspace({ entityType }: { entityType: ApprovalE
                   onClick={() => {
                     setPreviewModalDoc({
                       label: "Video KYC Liveness Recording",
-                      url: selectedItem.video_url || "/uploads/cmp/ret/2026/08/09/sathus_Ret_video.mp4",
+                      url: selectedItem.video_url || "",
                       category: "Biometric Liveness Match",
                       isVideo: true,
-                      docNumber: "MP4 Video Recording · 15s High Definition",
+                      docNumber: "Video Recording",
                       holderName: selectedItem.retailer_name || selectedItem.owner_name || "Merchant",
                       type: "VIDEO",
                     });
@@ -858,17 +858,21 @@ export function EntityApprovalsWorkspace({ entityType }: { entityType: ApprovalE
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
                 {/* HTML5 Video Player Container */}
                 <div className="lg:col-span-7 bg-[#090D16] rounded-2xl overflow-hidden border border-[#334155] shadow-inner relative flex flex-col justify-center min-h-[220px]">
-                  <video
-                    controls
-                    playsInline
-                    preload="auto"
-                    className="w-full max-h-[260px] object-contain bg-black rounded-2xl"
-                  >
-                    <source src={selectedItem.video_url || "/sample_video.mp4"} type="video/mp4" />
-                    <source src="/uploads/cmp/ret/2026/08/09/sathus_Ret_video.mp4" type="video/mp4" />
-                    <source src="/sample_video.mp4" type="video/mp4" />
-                    Your browser does not support HTML5 video playback.
-                  </video>
+                  {selectedItem.video_url ? (
+                    <video
+                      controls
+                      playsInline
+                      preload="auto"
+                      className="w-full max-h-[260px] object-contain bg-black rounded-2xl"
+                    >
+                      <source src={selectedItem.video_url} type="video/mp4" />
+                      Your browser does not support HTML5 video playback.
+                    </video>
+                  ) : (
+                    <div className="p-6 text-center text-xs font-bold text-slate-400">
+                      No KYC video recording uploaded for this application.
+                    </div>
+                  )}
                 </div>
 
                 {/* Biometric Verification Audit Specs */}
@@ -880,15 +884,15 @@ export function EntityApprovalsWorkspace({ entityType }: { entityType: ApprovalE
                     <div className="space-y-2">
                       <div className="flex items-center justify-between p-2 rounded-xl bg-[#090D16]/80 border border-white/5">
                         <span className="text-slate-400 font-bold text-[11px]">Face Match Confidence:</span>
-                        <span className="text-emerald-400 font-black font-mono text-[11px]">99.8% (Matched)</span>
+                        <span className="text-emerald-400 font-black font-mono text-[11px]">{selectedItem.face_match_confidence || "Pending Verification"}</span>
                       </div>
                       <div className="flex items-center justify-between p-2 rounded-xl bg-[#090D16]/80 border border-white/5">
                         <span className="text-slate-400 font-bold text-[11px]">Liveness Blink / Head Turn:</span>
-                        <span className="text-emerald-400 font-black font-mono text-[11px]">Active Real Human</span>
+                        <span className="text-emerald-400 font-black font-mono text-[11px]">{selectedItem.liveness_status || (selectedItem.video_url ? "Recorded" : "Not Uploaded")}</span>
                       </div>
                       <div className="flex items-center justify-between p-2 rounded-xl bg-[#090D16]/80 border border-white/5">
                         <span className="text-slate-400 font-bold text-[11px]">Geotag &amp; IP Integrity:</span>
-                        <span className="text-[#60A5FA] font-black font-mono text-[11px]">Tamil Nadu, IN</span>
+                        <span className="text-[#60A5FA] font-black font-mono text-[11px]">{[selectedItem.district || selectedItem.city, selectedItem.state].filter(Boolean).join(", ") || "N/A"}</span>
                       </div>
                     </div>
                   </div>
@@ -896,7 +900,7 @@ export function EntityApprovalsWorkspace({ entityType }: { entityType: ApprovalE
                   <div className="p-2.5 rounded-xl bg-[#090D16]/90 border border-white/10">
                     <p className="text-[10px] uppercase tracking-wider text-slate-400 font-bold mb-1">Spoken Compliance Declaration</p>
                     <p className="text-[11px] text-slate-200 italic font-medium leading-relaxed">
-                      &quot;{selectedItem.script_text || `I confirm that I am registering as a Pay2Pay Retailer for ${selectedItem.shop_name || selectedItem.business_name || "Merchant Store"}.`}&quot;
+                      &quot;{selectedItem.script_text || `I confirm that I am registering as a Retailer for ${selectedItem.shop_name || selectedItem.business_name || "Merchant Store"}.`}&quot;
                     </p>
                   </div>
                 </div>
@@ -911,7 +915,7 @@ export function EntityApprovalsWorkspace({ entityType }: { entityType: ApprovalE
                     <FileText className="w-4 h-4 text-[#2563EB]" /> Live KYC Verification Documents &amp; Media Previews
                   </h3>
                   <p className="text-[11px] text-[#64748B] font-medium mt-0.5">
-                    Storage: <span className="font-mono font-bold text-[#1E3A8A]">Backblaze B2 (sathus-pay2pay)</span> · Realtime signed document stream
+                    Storage: <span className="font-mono font-bold text-[#1E3A8A]">Encrypted Object Storage</span> · Realtime signed document stream
                   </p>
                 </div>
                 <span className="px-3 py-1 rounded-full bg-[#DCFCE7] text-[#15803D] text-[10px] font-black tracking-wider uppercase border border-[#BBF7D0] flex items-center gap-1.5 self-start sm:self-auto">
@@ -950,7 +954,7 @@ export function EntityApprovalsWorkspace({ entityType }: { entityType: ApprovalE
                     category: "Address Proof",
                     url: selectedItem.aadhaar_back_url,
                     type: "AADHAAR_BACK",
-                    docNumber: selectedItem.district ? `${selectedItem.district}, ${selectedItem.state || "Tamil Nadu"}` : "Address Verification",
+                    docNumber: [selectedItem.district, selectedItem.state].filter(Boolean).join(", ") || "Address Verification",
                     holderName: selectedItem.retailer_name || selectedItem.owner_name || "Merchant",
                     icon: MapPin,
                     gradient: "from-[#0369A1] to-[#0284C7]",
@@ -970,7 +974,7 @@ export function EntityApprovalsWorkspace({ entityType }: { entityType: ApprovalE
                     id: "video_proof",
                     label: "Video KYC Verification",
                     category: "Biometric Liveness Match",
-                    url: selectedItem.video_url || "/uploads/cmp/ret/2026/08/09/sathus_Ret_video.mp4",
+                    url: selectedItem.video_url || null,
                     type: "VIDEO",
                     isVideo: true,
                     docNumber: "MP4 Video Recording (100% Liveness)",
@@ -982,7 +986,7 @@ export function EntityApprovalsWorkspace({ entityType }: { entityType: ApprovalE
                     id: "shop_photo",
                     label: "Shop Exterior Photo",
                     category: "Storefront Geotagged",
-                    url: selectedItem.shop_photo_url || "https://cdn.pay2pay.in/shops/shop_front.jpg",
+                    url: selectedItem.shop_photo_url || null,
                     type: "SHOP_PHOTO",
                     docNumber: selectedItem.shop_name || selectedItem.business_name || "Store Front",
                     holderName: selectedItem.district || "Location Proof",
@@ -1044,26 +1048,30 @@ export function EntityApprovalsWorkspace({ entityType }: { entityType: ApprovalE
                         className="relative h-44 w-full bg-[#0F172A] cursor-pointer overflow-hidden flex items-center justify-center select-none"
                       >
                         {doc.isVideo ? (
-                          <div className="relative w-full h-full flex items-center justify-center bg-gradient-to-br from-[#0F172A] via-[#1E293B] to-[#0F172A]">
-                            <video
-                              preload="metadata"
-                              muted
-                              playsInline
-                              className="w-full h-full object-cover opacity-80"
-                            >
-                              <source src={doc.url || "/sample_video.mp4"} type="video/mp4" />
-                              <source src="/uploads/cmp/ret/2026/08/09/sathus_Ret_video.mp4" type="video/mp4" />
-                              <source src="/sample_video.mp4" type="video/mp4" />
-                            </video>
-                            <div className="absolute inset-0 bg-black/40 flex flex-col items-center justify-center gap-2 group-hover:bg-black/20 transition-all">
-                              <div className="w-12 h-12 rounded-full bg-[#2563EB] text-white flex items-center justify-center shadow-xl group-hover:scale-110 transition-transform">
-                                <Play className="w-5 h-5 fill-white ml-0.5" />
+                          doc.url ? (
+                            <div className="relative w-full h-full flex items-center justify-center bg-gradient-to-br from-[#0F172A] via-[#1E293B] to-[#0F172A]">
+                              <video
+                                preload="metadata"
+                                muted
+                                playsInline
+                                className="w-full h-full object-cover opacity-80"
+                              >
+                                <source src={doc.url} type="video/mp4" />
+                              </video>
+                              <div className="absolute inset-0 bg-black/40 flex flex-col items-center justify-center gap-2 group-hover:bg-black/20 transition-all">
+                                <div className="w-12 h-12 rounded-full bg-[#2563EB] text-white flex items-center justify-center shadow-xl group-hover:scale-110 transition-transform">
+                                  <Play className="w-5 h-5 fill-white ml-0.5" />
+                                </div>
+                                <span className="px-2.5 py-1 rounded-full bg-black/70 text-white text-[10px] font-extrabold backdrop-blur-xs">
+                                  Click to Play Recording
+                                </span>
                               </div>
-                              <span className="px-2.5 py-1 rounded-full bg-black/70 text-white text-[10px] font-extrabold backdrop-blur-xs">
-                                Click to Play Recording
-                              </span>
                             </div>
-                          </div>
+                          ) : (
+                            <div className="text-center text-[11px] font-bold text-slate-400 px-3">
+                              Not Uploaded
+                            </div>
+                          )
                         ) : hasUrl && !hasFailed ? (
                           <>
                             <img
@@ -1308,17 +1316,21 @@ export function EntityApprovalsWorkspace({ entityType }: { entityType: ApprovalE
             {/* Lightbox Main Preview Canvas */}
             <div className="flex-1 bg-[#050811] p-6 overflow-auto flex items-center justify-center min-h-[420px] relative">
               {previewModalDoc.isVideo ? (
-                <video
-                  controls
-                  autoPlay
-                  playsInline
-                  className="max-h-[75vh] w-auto max-w-full rounded-2xl shadow-2xl border border-[#1E293B]"
-                >
-                  <source src={previewModalDoc.url || "/sample_video.mp4"} type="video/mp4" />
-                  <source src="/uploads/cmp/ret/2026/08/09/sathus_Ret_video.mp4" type="video/mp4" />
-                  <source src="/sample_video.mp4" type="video/mp4" />
-                  Your browser does not support HTML5 video playback.
-                </video>
+                previewModalDoc.url ? (
+                  <video
+                    controls
+                    autoPlay
+                    playsInline
+                    className="max-h-[75vh] w-auto max-w-full rounded-2xl shadow-2xl border border-[#1E293B]"
+                  >
+                    <source src={previewModalDoc.url} type="video/mp4" />
+                    Your browser does not support HTML5 video playback.
+                  </video>
+                ) : (
+                  <div className="text-center text-sm font-bold text-slate-400">
+                    No video recording available for this application.
+                  </div>
+                )
               ) : previewModalDoc.url && !failedImages[previewModalDoc.label] ? (
                 <div
                   className="transition-transform duration-200 ease-out max-w-full max-h-full flex items-center justify-center"

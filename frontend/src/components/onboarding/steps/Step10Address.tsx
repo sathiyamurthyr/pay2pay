@@ -74,7 +74,7 @@ export const Step10Address: React.FC<Step10Props> = ({
     formData.append("registration_id", registrationId);
 
     try {
-      const res = await fetch("/api/v1/sales/auto-read-doc", {
+      const res = await fetch("/api/v1/onboarding/auto-read-doc", {
         method: "POST",
         body: formData
       });

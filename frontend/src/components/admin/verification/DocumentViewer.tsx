@@ -173,15 +173,15 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
             <div className="space-y-2 text-xs font-mono">
               <div className="p-2.5 rounded-xl bg-[#FFFFFF] border border-[#E8E2E5] text-[#292329] space-y-1">
                 <p className="text-[10px] text-[#8A8288] font-sans font-bold">Document Number:</p>
-                <p className="font-extrabold text-blue-400">{ocrData?.number || "ABCPE1234F"}</p>
+                <p className="font-extrabold text-blue-400">{ocrData?.number || "N/A"}</p>
               </div>
               <div className="p-2.5 rounded-xl bg-[#FFFFFF] border border-[#E8E2E5] text-[#292329] space-y-1">
                 <p className="text-[10px] text-[#8A8288] font-sans font-bold">Name on Document:</p>
-                <p className="font-extrabold text-emerald-400">{ocrData?.name || "SATHIYA MURTHY"}</p>
+                <p className="font-extrabold text-emerald-400">{ocrData?.name || "N/A"}</p>
               </div>
               <div className="p-2.5 rounded-xl bg-[#FFFFFF] border border-[#E8E2E5] text-[#292329] space-y-1">
                 <p className="text-[10px] text-[#8A8288] font-sans font-bold">OCR Match Confidence:</p>
-                <p className="font-extrabold text-amber-400">98.6% High Confidence</p>
+                <p className="font-extrabold text-amber-400">{ocrData?.confidence ? `${ocrData.confidence}` : "N/A"}</p>
               </div>
             </div>
           </div>

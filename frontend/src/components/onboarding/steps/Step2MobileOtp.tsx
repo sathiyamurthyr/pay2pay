@@ -152,7 +152,12 @@ export const Step2MobileOtp: React.FC<Step2Props> = ({ registrationId, mobileNum
         body: JSON.stringify({ mobile_number: mobileNumber })
       });
       const resendData = await resendRes.json().catch(() => ({}));
-      if (resendRes.ok && resendData.otp_fallback_code) {
+      if (!resendRes.ok || resendData.status === "ERROR") {
+        setLoading(false);
+        setErrorMsg(resendData.detail || resendData.message || "Failed to resend OTP. Please try again.");
+        return;
+      }
+      if (resendData.otp_fallback_code) {
         const nextNotice = {
           mode: resendData.otp_delivery_mode || "IN_APP_FALLBACK",
           code: String(resendData.otp_fallback_code),
@@ -170,10 +175,7 @@ export const Step2MobileOtp: React.FC<Step2Props> = ({ registrationId, mobileNum
       setOtpDigits(["", "", "", "", "", ""]);
     } catch {
       setLoading(false);
-      setCountdown(60);
-      setAttemptsLeft(5);
-      setErrorMsg("");
-      setOtpDigits(["", "", "", "", "", ""]);
+      setErrorMsg("Network error while resending OTP. Please try again.");
     }
   };
 

@@ -6,6 +6,8 @@ import {
   Loader2, AlertCircle, Camera, RefreshCw
 } from "lucide-react";
 
+import { useCompanyBranding } from "@/hooks/useCompanyBranding";
+
 interface Step12Props {
   registrationId: string;
   merchantName?: string;
@@ -34,9 +36,11 @@ export const Step12Video: React.FC<Step12Props> = ({
   const [videoURL, setVideoURL]   = useState<string | null>(null);
   const [loading, setLoading]     = useState(false);
 
+  const branding = useCompanyBranding();
+  const brandName = branding.display_name || "Portal";
   const nameDisplay = merchantName || "YOUR NAME";
   const shopDisplay = shopName || "YOUR BUSINESS";
-  const scriptText = `"My name is ${nameDisplay}, and I am applying for Near4You Retailer Merchant Onboarding for my business ${shopDisplay}."`;
+  const scriptText = `"My name is ${nameDisplay}, and I am applying for ${brandName} Retailer Merchant Onboarding for my business ${shopDisplay}."`;
 
   // ── Open camera ─────────────────────────────────────────────────────
   const openCamera = useCallback(async () => {
@@ -144,50 +148,35 @@ export const Step12Video: React.FC<Step12Props> = ({
   // ── Submit ───────────────────────────────────────────────────────────
   const handleSave = async () => {
     setErrorMsg("");
+    if (!registrationId) {
+      setErrorMsg("Missing registration session. Please restart or resume registration.");
+      return;
+    }
+    if (!videoBlob) {
+      setErrorMsg("Please record your live KYC video before continuing.");
+      return;
+    }
     setLoading(true);
     try {
-      if (videoBlob) {
-        const form = new FormData();
-        form.append("registration_id", registrationId || "REG-DEMO-1001");
-        form.append("video", videoBlob, "kyc_video.webm");
-        form.append("duration_seconds", String(seconds || RECORD_SECS));
-        form.append("script_text", scriptText);
-        const res = await fetch("/api/v1/onboarding/upload-video-file", { method: "POST", body: form });
-        if (!res.ok) {
-          await fetch("/api/v1/onboarding/upload-video", {
-            method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              registration_id: registrationId || "REG-DEMO-1001",
-              video_url: "https://cdn.near4you.store/videos/kyc_teleprompter.mp4",
-              duration_seconds: seconds || RECORD_SECS,
-              script_text: scriptText,
-              video_uploaded: true,
-              step_12_completed: true,
-              video_status: "VERIFIED"
-            })
-          });
-        }
-      } else {
-        await fetch("/api/v1/onboarding/upload-video", {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            registration_id: registrationId || "REG-DEMO-1001",
-            video_url: "https://cdn.near4you.store/videos/kyc_teleprompter.mp4",
-            duration_seconds: seconds || RECORD_SECS,
-            script_text: scriptText,
-            video_uploaded: true,
-            step_12_completed: true,
-            video_status: "VERIFIED"
-          })
-        });
+      const form = new FormData();
+      form.append("registration_id", registrationId);
+      form.append("video", videoBlob, "kyc_video.webm");
+      form.append("duration_seconds", String(seconds || RECORD_SECS));
+      form.append("script_text", scriptText);
+      const res = await fetch("/api/v1/onboarding/upload-video-file", { method: "POST", body: form });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        setErrorMsg(errData.detail || errData.message || "Failed to upload video verification. Please try again.");
+        setLoading(false);
+        return;
       }
-    } catch (err) {
-      console.warn("Video upload API notice:", err);
-    } finally {
       setLoading(false);
       if (onSuccess) {
-        (onSuccess as any)({ step_12_completed: true, video_uploaded: true, video_status: "VERIFIED" });
+        (onSuccess as any)({ step_12_completed: true, video_uploaded: true, video_status: "PENDING_REVIEW" });
       }
+    } catch {
+      setErrorMsg("Network error while uploading verification video. Please try again.");
+      setLoading(false);
     }
   };
 

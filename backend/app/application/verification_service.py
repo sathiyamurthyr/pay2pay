@@ -259,7 +259,7 @@ class VerificationService:
                     registration_id=reg_id,
                     retailer_id=r.retailer_code or f"RET-{r.id}",
                     mobile_number=clean_mob or raw_mob or "N/A",
-                    email=contact.email if contact and contact.email else f"{clean_mob or r.retailer_code}@pay2pay.in",
+                    email=contact.email if contact and contact.email else None,
                     retailer_name=r.owner_name or r.legal_name or r.store_name or "Retailer Merchant",
                     shop_name=r.store_name or "Retailer Store",
                     verification_status=verif_status,
@@ -268,8 +268,8 @@ class VerificationService:
                     is_business=False,
                     pan_number=kyc.pan_number if kyc and hasattr(kyc, "pan_number") else None,
                     gst_number=kyc.gst_number if kyc and hasattr(kyc, "gst_number") else None,
-                    state=address.state if address and hasattr(address, "state") and address.state else "Tamil Nadu",
-                    district=address.city if address and hasattr(address, "city") and address.city else "Chennai",
+                    state=address.state if address and hasattr(address, "state") and address.state else None,
+                    district=address.city if address and hasattr(address, "city") and address.city else None,
                     risk_score=15,
                     risk_category="LOW",
                     priority="NORMAL",
@@ -802,7 +802,7 @@ class VerificationService:
                         "bank_proof_url": sd_bank_url,
                         "gst_proof_url": sd_gst_url,
                         "shop_photo_url": sd_shop_url,
-                        "script_text": f"I confirm that I am registering as a Pay2Pay Super Distributor for {sd_obj.business_name}."
+                        "script_text": f"I confirm that I am registering as a Super Distributor for {sd_obj.business_name}."
                     },
                     "history": [],
                     "audits": []
@@ -945,16 +945,16 @@ class VerificationService:
                 "single_transaction_limit": 500000.0
             },
             "verifications_summary": {
-                "pan": {"number": pan.pan_number if pan else verif.pan_number, "holder_name": pan.pan_holder_name if pan else verif.retailer_name, "status": "VERIFIED"},
-                "gst": {"number": gst.gst_number if gst else verif.gst_number, "trade_name": gst.trade_name if gst else "N/A", "status": "VERIFIED" if verif.is_business else "SKIPPED"},
-                "aadhaar": {"status": "VERIFIED", "uidai_auth": "SUCCESS"},
-                "bank": {"account_number": bank.account_number_masked if bank else "N/A", "ifsc": bank.ifsc if bank else "N/A", "name": bank.name_at_bank if bank else verif.retailer_name, "penny_drop": "VERIFIED"}
+                "pan": {"number": pan.pan_number if pan else verif.pan_number, "holder_name": pan.pan_holder_name if pan else verif.retailer_name, "status": "VERIFIED" if pan else "PENDING"},
+                "gst": {"number": gst.gst_number if gst else verif.gst_number, "trade_name": gst.trade_name if gst else "N/A", "status": (gst.gst_status if gst and gst.gst_status else "PENDING") if verif.is_business else "SKIPPED"},
+                "aadhaar": {"status": "VERIFIED" if aadhaar else "PENDING", "uidai_auth": "SUCCESS" if aadhaar else "PENDING"},
+                "bank": {"account_number": bank.account_number_masked if bank else "N/A", "ifsc": bank.ifsc if bank else "N/A", "name": bank.name_at_bank if bank else verif.retailer_name, "penny_drop": "VERIFIED" if bank else "PENDING"}
             },
             "shop_details": {
                 "name": shop.shop_name if shop else verif.shop_name,
-                "category": shop.category if shop else "Recharge & FinTech",
-                "annual_turnover": shop.annual_turnover if shop else "₹50 Lakhs - ₹1 Crore",
-                "employees": shop.employees if shop else 3
+                "category": shop.category if shop and shop.category else None,
+                "annual_turnover": shop.annual_turnover if shop and shop.annual_turnover else None,
+                "employees": shop.employees if shop else None
             },
             "address": {
                 "street": addr.street if addr else "",
@@ -987,7 +987,7 @@ class VerificationService:
                 "bank_proof_url": BackblazeStorageService.get_download_url(db_docs.get("BANK_PROOF")) if db_docs.get("BANK_PROOF") else None,
                 "gst_proof_url": BackblazeStorageService.get_download_url(db_docs.get("GST_CERT") or db_docs.get("GST") or (gst.certificate_url if gst else None)) if (db_docs.get("GST_CERT") or db_docs.get("GST") or (gst.certificate_url if gst else None)) else None,
                 "shop_photo_url": BackblazeStorageService.get_download_url(db_docs.get("SHOP_PHOTO") or (shop.shop_photo_url if shop else None) or (addr.shop_photo_url if addr else None)) if (db_docs.get("SHOP_PHOTO") or (shop.shop_photo_url if shop else None) or (addr.shop_photo_url if addr else None)) else None,
-                "script_text": (video_rec.script_text if video_rec else None) or f"I confirm that I am registering as a Pay2Pay Retailer for {verif.shop_name or 'Retailer Store'}."
+                "script_text": (video_rec.script_text if video_rec else None) or f"I confirm that I am registering as a Retailer for {verif.shop_name or 'Retailer Store'}."
             },
             "history": [
                 {

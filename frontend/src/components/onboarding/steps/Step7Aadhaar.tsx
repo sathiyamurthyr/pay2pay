@@ -51,9 +51,9 @@ export const Step7Aadhaar: React.FC<Step7Props> = ({ registrationId, initialAadh
 
   // Helper to format profile photo source (handles base64 strings & HTTP URLs)
   const getPhotoSrc = (res: any) => {
-    if (!res) return "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=200";
+    if (!res) return "";
     const raw = res.photo || res.photo_url || res.photo_base64 || res.photo_avatar;
-    if (!raw) return "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=200";
+    if (!raw) return "";
     if (raw.startsWith("data:") || raw.startsWith("http://") || raw.startsWith("https://")) {
       return raw;
     }

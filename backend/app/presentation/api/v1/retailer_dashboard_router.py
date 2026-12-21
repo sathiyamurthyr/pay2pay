@@ -65,11 +65,28 @@ async def resolve_retailer_context(
         from app.infrastructure.db.models import UserSessionModel
         payload = decode_access_token(token) or {}
 
+    roles = payload.get("roles") or []
+    is_admin = any(r in ["ADMIN", "SUPER_ADMIN", "OPS_ADMIN", "PLATFORM_ADMIN"] for r in roles)
+
     ret_model = None
     header_user_ref = req_headers.get("x-user-ref-id") or req_headers.get("x-retailer-ref-id")
     cookie_user_ref = cookies.get("p2p_user_ref_id")
-    eff_ref_id = user_ref_id or retailer_ref_id or payload.get("user_ref_id") or payload.get("retailer_ref_id") or header_user_ref or cookie_user_ref
-    eff_type_id = user_type_ref_id or payload.get("user_type_ref_id") or req_headers.get("x-user-type-ref-id") or 2
+    jwt_ref_id = payload.get("user_ref_id") or payload.get("retailer_ref_id")
+
+    # IDOR Protection: For non-admin users, never let query params override the authenticated JWT identity.
+    if not is_admin and jwt_ref_id is not None:
+        supplied_ref = user_ref_id if user_ref_id is not None else retailer_ref_id
+        if supplied_ref is not None and str(supplied_ref).strip() != str(jwt_ref_id).strip():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: Retailer cannot query another user's reference ID."
+            )
+        eff_ref_id = jwt_ref_id
+    else:
+        eff_ref_id = user_ref_id or retailer_ref_id or jwt_ref_id or header_user_ref or cookie_user_ref
+
+    jwt_type_id = payload.get("user_type_ref_id")
+    eff_type_id = jwt_type_id if (not is_admin and jwt_type_id is not None) else (user_type_ref_id or jwt_type_id or req_headers.get("x-user-type-ref-id") or 2)
 
     # Clean mobile number
     clean_mobile = ""
@@ -79,8 +96,10 @@ async def resolve_retailer_context(
         if len(raw_digits) >= 10:
             clean_mobile = raw_digits[-10:]
 
-    # Target identifier from all standard sources
+    # Target identifier: authenticated JWT claims take precedence over client-supplied query params
     target_ident = (
+        (payload.get("retailer_code") or payload.get("retailer_id")) if (not is_admin and payload) else None
+    ) or (
         retailer_id or
         payload.get("retailer_code") or
         payload.get("retailer_id") or
@@ -92,8 +111,6 @@ async def resolve_retailer_context(
     )
 
     session_comp_ref = payload.get("company_ref_id") or req_headers.get("x-company-ref-id") or cookies.get("p2p_company_ref_id")
-    roles = payload.get("roles") or []
-    is_admin = any(r in ["ADMIN", "SUPER_ADMIN", "OPS_ADMIN", "PLATFORM_ADMIN"] for r in roles)
 
     # Enforce request domain company match
     expected_comp_ref = resolve_request_company_ref(request)
@@ -114,10 +131,10 @@ async def resolve_retailer_context(
             str(payload.get("retailer_code") or "").lower(),
             str(payload.get("retailer_id") or "").lower(),
             str(payload.get("retailer_ref_id") or "").lower(),
-            str(req_headers.get("x-retailer-code") or "").lower(),
-            str(req_headers.get("x-retailer-id") or "").lower()
+            str(payload.get("user_ref_id") or "").lower(),
         }
-        if str(retailer_id).strip().lower() not in allowed and not is_admin:
+        allowed.discard("")
+        if str(retailer_id).strip().lower() not in allowed:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Access denied: Retailer does not have permission for the requested entity (COMPANY_IDENTITY_MISMATCH)."

@@ -467,6 +467,57 @@ export const RetailerDashboardView: React.FC = () => {
   // Active Chart Tab & Timeframe
   const [chartTab, setChartTab] = useState<number>(0);
   const [timeframe, setTimeframe] = useState<string>("7D");
+  const [navigatingRoute, setNavigatingRoute] = useState<string | null>(null);
+
+  // IST today YYYY-MM-DD helper for consistent report filtering
+  const todayIstYmd = useMemo(() => {
+    try {
+      return new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Kolkata",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(new Date());
+    } catch {
+      return new Date().toISOString().slice(0, 10);
+    }
+  }, []);
+
+  const buildTodayReportUrl = useCallback(
+    (basePath: string, extraParams?: Record<string, string>) => {
+      const params = new URLSearchParams({
+        preset: "TODAY",
+        from_date: todayIstYmd,
+        to_date: todayIstYmd,
+        ...(extraParams || {}),
+      });
+      return `${basePath}?${params.toString()}`;
+    },
+    [todayIstYmd]
+  );
+
+  const handleNavigate = useCallback(
+    (route: string, options?: { requiresApproval?: boolean; label?: string }) => {
+      if (options?.requiresApproval && !isApproved) {
+        setDashboardLockedModal({ label: options.label || "Service" });
+        return;
+      }
+      if (navigatingRoute === route) return;
+      setNavigatingRoute(route);
+      router.push(route);
+    },
+    [isApproved, navigatingRoute, router]
+  );
+
+  const handleCardKeyDown = useCallback(
+    (e: React.KeyboardEvent, route: string, options?: { requiresApproval?: boolean; label?: string }) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        handleNavigate(route, options);
+      }
+    },
+    [handleNavigate]
+  );
 
   // Concurrency guard ref
   const isFetchingDataRef = useRef<boolean>(false);
@@ -1345,6 +1396,11 @@ export const RetailerDashboardView: React.FC = () => {
         <Grid size={{ xs: 12, md: 6, lg: 4.5 }} sx={{ display: "flex" }}>
           <Paper
             elevation={0}
+            role="link"
+            tabIndex={0}
+            aria-label="View PayIn transactions for today"
+            onClick={() => handleNavigate(buildTodayReportUrl("/retailer/reports/payin-transactions", { type: "PAYIN" }), { label: "PayIn Transactions" })}
+            onKeyDown={(e) => handleCardKeyDown(e, buildTodayReportUrl("/retailer/reports/payin-transactions", { type: "PAYIN" }), { label: "PayIn Transactions" })}
             sx={{
               p: { xs: 2.2, sm: 2.5 },
               borderRadius: "20px",
@@ -1358,8 +1414,10 @@ export const RetailerDashboardView: React.FC = () => {
               display: "flex",
               flexDirection: "column",
               justifyContent: "space-between",
+              cursor: "pointer",
               transition: "all 0.2s ease",
-              "&:hover": { borderColor: "#059669", boxShadow: "0 8px 24px rgba(5,150,105,0.12)" },
+              "&:hover": { borderColor: "#059669", boxShadow: "0 8px 24px rgba(5,150,105,0.12)", transform: "translateY(-2px)" },
+              "&:focus-visible": { outline: "2px solid #059669", outlineOffset: 2 },
             }}
           >
             <Box sx={{ position: "relative", zIndex: 1 }}>
@@ -1395,19 +1453,22 @@ export const RetailerDashboardView: React.FC = () => {
                     </Typography>
                   </Box>
                 </Box>
-                <Chip
-                  label="PayIn"
-                  size="small"
-                  sx={{
-                    bgcolor: "#DCFCE7",
-                    color: "#15803D",
-                    fontWeight: 800,
-                    fontSize: "12px",
-                    height: 24,
-                    borderRadius: "9999px",
-                    border: "1px solid #BBF7D0",
-                  }}
-                />
+                <Box sx={{ display: "flex", alignItems: "center", gap: 0.75 }}>
+                  <Chip
+                    label="PayIn"
+                    size="small"
+                    sx={{
+                      bgcolor: "#DCFCE7",
+                      color: "#15803D",
+                      fontWeight: 800,
+                      fontSize: "12px",
+                      height: 24,
+                      borderRadius: "9999px",
+                      border: "1px solid #BBF7D0",
+                    }}
+                  />
+                  <ArrowForwardIcon sx={{ fontSize: 16, color: "#059669" }} />
+                </Box>
               </Box>
 
               {/* Main Big Amount */}
@@ -1431,15 +1492,32 @@ export const RetailerDashboardView: React.FC = () => {
 
             {/* Footer Bar: Total GST */}
             <Box
+              role="link"
+              tabIndex={0}
+              aria-label="View GST report for today"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleNavigate(buildTodayReportUrl("/retailer/reports/gst", { service: "PAYIN" }), { label: "GST Report" });
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.stopPropagation();
+                  handleCardKeyDown(e, buildTodayReportUrl("/retailer/reports/gst", { service: "PAYIN" }), { label: "GST Report" });
+                }
+              }}
               sx={{
                 position: "relative",
-                zIndex: 1,
+                zIndex: 2,
                 pt: 1.5,
                 mt: 1,
                 borderTop: "1px solid #F1F5F9",
                 display: "flex",
                 justifyContent: "space-between",
                 alignItems: "center",
+                cursor: "pointer",
+                borderRadius: "8px",
+                px: 0.5,
+                "&:hover": { bgcolor: "rgba(5,150,105,0.06)" },
               }}
             >
               <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
@@ -1461,9 +1539,12 @@ export const RetailerDashboardView: React.FC = () => {
                   Total GST
                 </Typography>
               </Box>
-              <Typography sx={{ color: "#0F172A", fontSize: "14px", fontWeight: 800 }}>
-                ₹{formatAmount(finKpis?.payin_today?.gst ?? finKpis?.total_payin_gst_today ?? 0)}
-              </Typography>
+              <Box sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
+                <Typography sx={{ color: "#0F172A", fontSize: "14px", fontWeight: 800 }}>
+                  ₹{formatAmount(finKpis?.payin_today?.gst ?? finKpis?.total_payin_gst_today ?? 0)}
+                </Typography>
+                <ArrowForwardIcon sx={{ fontSize: 13, color: "#64748B" }} />
+              </Box>
             </Box>
 
             {/* Green Decorative Swoosh */}
@@ -1475,6 +1556,11 @@ export const RetailerDashboardView: React.FC = () => {
         <Grid size={{ xs: 12, md: 6, lg: 4.5 }} sx={{ display: "flex" }}>
           <Paper
             elevation={0}
+            role="link"
+            tabIndex={0}
+            aria-label="View PayOut transactions for today"
+            onClick={() => handleNavigate(buildTodayReportUrl("/retailer/reports/payout-transactions", { type: "PAYOUT" }), { label: "PayOut Transactions" })}
+            onKeyDown={(e) => handleCardKeyDown(e, buildTodayReportUrl("/retailer/reports/payout-transactions", { type: "PAYOUT" }), { label: "PayOut Transactions" })}
             sx={{
               p: { xs: 2.2, sm: 2.5 },
               borderRadius: "20px",
@@ -1488,8 +1574,10 @@ export const RetailerDashboardView: React.FC = () => {
               display: "flex",
               flexDirection: "column",
               justifyContent: "space-between",
+              cursor: "pointer",
               transition: "all 0.2s ease",
-              "&:hover": { borderColor: "#0284C7", boxShadow: "0 8px 24px rgba(2,132,199,0.12)" },
+              "&:hover": { borderColor: "#0284C7", boxShadow: "0 8px 24px rgba(2,132,199,0.12)", transform: "translateY(-2px)" },
+              "&:focus-visible": { outline: "2px solid #0284C7", outlineOffset: 2 },
             }}
           >
             <Box sx={{ position: "relative", zIndex: 1 }}>
@@ -1525,19 +1613,22 @@ export const RetailerDashboardView: React.FC = () => {
                     </Typography>
                   </Box>
                 </Box>
-                <Chip
-                  label="PayOut"
-                  size="small"
-                  sx={{
-                    bgcolor: "#E0F2FE",
-                    color: "#0369A1",
-                    fontWeight: 800,
-                    fontSize: "12px",
-                    height: 24,
-                    borderRadius: "9999px",
-                    border: "1px solid #BAE6FD",
-                  }}
-                />
+                <Box sx={{ display: "flex", alignItems: "center", gap: 0.75 }}>
+                  <Chip
+                    label="PayOut"
+                    size="small"
+                    sx={{
+                      bgcolor: "#E0F2FE",
+                      color: "#0369A1",
+                      fontWeight: 800,
+                      fontSize: "12px",
+                      height: 24,
+                      borderRadius: "9999px",
+                      border: "1px solid #BAE6FD",
+                    }}
+                  />
+                  <ArrowForwardIcon sx={{ fontSize: 16, color: "#0284C7" }} />
+                </Box>
               </Box>
 
               {/* Main Big Amount */}
@@ -1561,15 +1652,32 @@ export const RetailerDashboardView: React.FC = () => {
 
             {/* Footer Bar: Total Charges */}
             <Box
+              role="link"
+              tabIndex={0}
+              aria-label="View payout charges and transaction report for today"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleNavigate(buildTodayReportUrl("/retailer/reports/transactions", { type: "PAYOUT", view: "charges" }), { label: "Charges Report" });
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.stopPropagation();
+                  handleCardKeyDown(e, buildTodayReportUrl("/retailer/reports/transactions", { type: "PAYOUT", view: "charges" }), { label: "Charges Report" });
+                }
+              }}
               sx={{
                 position: "relative",
-                zIndex: 1,
+                zIndex: 2,
                 pt: 1.5,
                 mt: 1,
                 borderTop: "1px solid #F1F5F9",
                 display: "flex",
                 justifyContent: "space-between",
                 alignItems: "center",
+                cursor: "pointer",
+                borderRadius: "8px",
+                px: 0.5,
+                "&:hover": { bgcolor: "rgba(2,132,199,0.06)" },
               }}
             >
               <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
@@ -1595,9 +1703,12 @@ export const RetailerDashboardView: React.FC = () => {
                   Total Charges
                 </Typography>
               </Box>
-              <Typography sx={{ color: "#0F172A", fontSize: "14px", fontWeight: 800 }}>
-                ₹{formatAmount(finKpis?.payout_today?.charges ?? finKpis?.total_payout_charges_today ?? 0)}
-              </Typography>
+              <Box sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
+                <Typography sx={{ color: "#0F172A", fontSize: "14px", fontWeight: 800 }}>
+                  ₹{formatAmount(finKpis?.payout_today?.charges ?? finKpis?.total_payout_charges_today ?? 0)}
+                </Typography>
+                <ArrowForwardIcon sx={{ fontSize: 13, color: "#64748B" }} />
+              </Box>
             </Box>
 
             {/* Blue Decorative Swoosh */}
@@ -1611,6 +1722,11 @@ export const RetailerDashboardView: React.FC = () => {
             {/* Commission Today */}
             <Paper
               elevation={0}
+              role="link"
+              tabIndex={0}
+              aria-label="View commission report for today"
+              onClick={() => handleNavigate(buildTodayReportUrl("/retailer/commission"), { label: "Commission Report" })}
+              onKeyDown={(e) => handleCardKeyDown(e, buildTodayReportUrl("/retailer/commission"), { label: "Commission Report" })}
               sx={{
                 p: { xs: 2, sm: 2.2 },
                 borderRadius: "18px",
@@ -1620,48 +1736,59 @@ export const RetailerDashboardView: React.FC = () => {
                 flex: 1,
                 display: "flex",
                 alignItems: "center",
+                justifyContent: "space-between",
                 gap: 2,
+                cursor: "pointer",
                 transition: "all 0.2s ease",
-                "&:hover": { borderColor: "#F59E0B", boxShadow: "0 4px 16px rgba(245,158,11,0.12)" },
+                "&:hover": { borderColor: "#F59E0B", boxShadow: "0 4px 16px rgba(245,158,11,0.12)", transform: "translateY(-2px)" },
+                "&:focus-visible": { outline: "2px solid #F59E0B", outlineOffset: 2 },
               }}
             >
-              <Box
-                sx={{
-                  width: 46,
-                  height: 46,
-                  borderRadius: "14px",
-                  bgcolor: "#FEF3C7",
-                  color: "#D97706",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  flexShrink: 0,
-                }}
-              >
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <circle cx="8" cy="8" r="6" />
-                  <path d="M18 9h1a2 2 0 0 1 2 2v2a2 2 0 0 1-2 2h-1" />
-                  <path d="M12 18h6a2 2 0 0 0 2-2v-1" />
-                  <path d="M4 14v2a2 2 0 0 0 2 2h4" />
-                </svg>
-              </Box>
-              <Box sx={{ minWidth: 0 }}>
-                <Typography sx={{ color: "#64748B", fontSize: "13px", fontWeight: 700 }}>
-                  Commission Today
-                </Typography>
-                {loading && !hasLoaded ? (
-                  <Skeleton variant="text" width={110} height={36} />
-                ) : (
-                  <Typography sx={{ fontWeight: 900, color: "#0F172A", fontSize: { xs: "20px", sm: "22px" }, letterSpacing: "-0.4px", lineHeight: 1.2, mt: 0.2 }}>
-                    ₹{formatAmount(finKpis?.commission_today ?? finKpis?.todays_commission ?? 0)}
+              <Box sx={{ display: "flex", alignItems: "center", gap: 2, minWidth: 0 }}>
+                <Box
+                  sx={{
+                    width: 46,
+                    height: 46,
+                    borderRadius: "14px",
+                    bgcolor: "#FEF3C7",
+                    color: "#D97706",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    flexShrink: 0,
+                  }}
+                >
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <circle cx="8" cy="8" r="6" />
+                    <path d="M18 9h1a2 2 0 0 1 2 2v2a2 2 0 0 1-2 2h-1" />
+                    <path d="M12 18h6a2 2 0 0 0 2-2v-1" />
+                    <path d="M4 14v2a2 2 0 0 0 2 2h4" />
+                  </svg>
+                </Box>
+                <Box sx={{ minWidth: 0 }}>
+                  <Typography sx={{ color: "#64748B", fontSize: "13px", fontWeight: 700 }}>
+                    Commission Today
                   </Typography>
-                )}
+                  {loading && !hasLoaded ? (
+                    <Skeleton variant="text" width={110} height={36} />
+                  ) : (
+                    <Typography sx={{ fontWeight: 900, color: "#0F172A", fontSize: { xs: "20px", sm: "22px" }, letterSpacing: "-0.4px", lineHeight: 1.2, mt: 0.2 }}>
+                      ₹{formatAmount(finKpis?.commission_today ?? finKpis?.todays_commission ?? 0)}
+                    </Typography>
+                  )}
+                </Box>
               </Box>
+              <ArrowForwardIcon sx={{ fontSize: 16, color: "#D97706", flexShrink: 0 }} />
             </Paper>
 
             {/* GST Today */}
             <Paper
               elevation={0}
+              role="link"
+              tabIndex={0}
+              aria-label="View GST report for today"
+              onClick={() => handleNavigate(buildTodayReportUrl("/retailer/reports/gst"), { label: "GST Report" })}
+              onKeyDown={(e) => handleCardKeyDown(e, buildTodayReportUrl("/retailer/reports/gst"), { label: "GST Report" })}
               sx={{
                 p: { xs: 2, sm: 2.2 },
                 borderRadius: "18px",
@@ -1671,44 +1798,50 @@ export const RetailerDashboardView: React.FC = () => {
                 flex: 1,
                 display: "flex",
                 alignItems: "center",
+                justifyContent: "space-between",
                 gap: 2,
+                cursor: "pointer",
                 transition: "all 0.2s ease",
-                "&:hover": { borderColor: "#8B5CF6", boxShadow: "0 4px 16px rgba(139,92,246,0.12)" },
+                "&:hover": { borderColor: "#8B5CF6", boxShadow: "0 4px 16px rgba(139,92,246,0.12)", transform: "translateY(-2px)" },
+                "&:focus-visible": { outline: "2px solid #8B5CF6", outlineOffset: 2 },
               }}
             >
-              <Box
-                sx={{
-                  width: 46,
-                  height: 46,
-                  borderRadius: "14px",
-                  bgcolor: "#EDE9FE",
-                  color: "#7C3AED",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  flexShrink: 0,
-                }}
-              >
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                  <polyline points="14 2 14 8 20 8" />
-                  <line x1="16" y1="13" x2="8" y2="13" />
-                  <line x1="16" y1="17" x2="8" y2="17" />
-                  <polyline points="10 9 9 9 8 9" />
-                </svg>
-              </Box>
-              <Box sx={{ minWidth: 0 }}>
-                <Typography sx={{ color: "#64748B", fontSize: "13px", fontWeight: 700 }}>
-                  GST Today
-                </Typography>
-                {loading && !hasLoaded ? (
-                  <Skeleton variant="text" width={110} height={36} />
-                ) : (
-                  <Typography sx={{ fontWeight: 900, color: "#0F172A", fontSize: { xs: "20px", sm: "22px" }, letterSpacing: "-0.4px", lineHeight: 1.2, mt: 0.2 }}>
-                    ₹{formatAmount(finKpis?.gst_today ?? finKpis?.todays_gst ?? 0)}
+              <Box sx={{ display: "flex", alignItems: "center", gap: 2, minWidth: 0 }}>
+                <Box
+                  sx={{
+                    width: 46,
+                    height: 46,
+                    borderRadius: "14px",
+                    bgcolor: "#EDE9FE",
+                    color: "#7C3AED",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    flexShrink: 0,
+                  }}
+                >
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                    <polyline points="14 2 14 8 20 8" />
+                    <line x1="16" y1="13" x2="8" y2="13" />
+                    <line x1="16" y1="17" x2="8" y2="17" />
+                    <polyline points="10 9 9 9 8 9" />
+                  </svg>
+                </Box>
+                <Box sx={{ minWidth: 0 }}>
+                  <Typography sx={{ color: "#64748B", fontSize: "13px", fontWeight: 700 }}>
+                    GST Today
                   </Typography>
-                )}
+                  {loading && !hasLoaded ? (
+                    <Skeleton variant="text" width={110} height={36} />
+                  ) : (
+                    <Typography sx={{ fontWeight: 900, color: "#0F172A", fontSize: { xs: "20px", sm: "22px" }, letterSpacing: "-0.4px", lineHeight: 1.2, mt: 0.2 }}>
+                      ₹{formatAmount(finKpis?.gst_today ?? finKpis?.todays_gst ?? 0)}
+                    </Typography>
+                  )}
+                </Box>
               </Box>
+              <ArrowForwardIcon sx={{ fontSize: 16, color: "#7C3AED", flexShrink: 0 }} />
             </Paper>
           </Stack>
         </Grid>
@@ -1760,13 +1893,11 @@ export const RetailerDashboardView: React.FC = () => {
               {QUICK_SERVICES.map((s) => (
                 <Grid size={{ xs: 6, sm: 4 }} key={s.id} sx={{ display: "flex" }}>
                   <Box
-                    onClick={() => {
-                      if (!isApproved && s.requiresApproval) {
-                        setDashboardLockedModal({ label: s.title });
-                        return;
-                      }
-                      router.push(s.route);
-                    }}
+                    role="link"
+                    tabIndex={0}
+                    aria-label={`Open ${s.title} - ${s.subtitle}`}
+                    onClick={() => handleNavigate(s.route, { requiresApproval: s.requiresApproval, label: s.title })}
+                    onKeyDown={(e) => handleCardKeyDown(e, s.route, { requiresApproval: s.requiresApproval, label: s.title })}
                     sx={{
                       width: "100%",
                       p: { xs: 1.75, sm: 2 },
@@ -1774,6 +1905,7 @@ export const RetailerDashboardView: React.FC = () => {
                       backgroundColor: "#FFFFFF",
                       border: "1px solid #E2E8F0",
                       cursor: "pointer",
+                      opacity: navigatingRoute === s.route ? 0.7 : 1,
                       transition: "all 0.2s cubic-bezier(0.4, 0, 0.2, 1)",
                       display: "flex",
                       flexDirection: "column",
@@ -1785,6 +1917,7 @@ export const RetailerDashboardView: React.FC = () => {
                         boxShadow: `0 8px 20px ${brandPrimary}15`,
                         backgroundColor: "#FAF8F9",
                       },
+                      "&:focus-visible": { outline: `2px solid ${brandPrimary}`, outlineOffset: 2 },
                     }}
                   >
                     <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
@@ -1823,6 +1956,11 @@ export const RetailerDashboardView: React.FC = () => {
         <Grid size={{ xs: 12, lg: 4 }} sx={{ display: "flex" }}>
           <Paper
             elevation={0}
+            role="link"
+            tabIndex={0}
+            aria-label="Open wallet overview"
+            onClick={() => handleNavigate("/retailer/wallet", { label: "Wallet Overview" })}
+            onKeyDown={(e) => handleCardKeyDown(e, "/retailer/wallet", { label: "Wallet Overview" })}
             sx={{
               p: { xs: 2.5, sm: 3 },
               borderRadius: "20px",
@@ -1836,48 +1974,66 @@ export const RetailerDashboardView: React.FC = () => {
               display: "flex",
               flexDirection: "column",
               justifyContent: "space-between",
+              cursor: "pointer",
+              transition: "all 0.2s ease",
+              "&:hover": { borderColor: brandPrimary, boxShadow: `0 8px 24px ${brandPrimary}22`, transform: "translateY(-2px)" },
+              "&:focus-visible": { outline: `2px solid ${brandPrimary}`, outlineOffset: 2 },
             }}
           >
-            {/* Top row with Wallet Graphic */}
+            {/* Top row with Wallet Graphic & Available Balance */}
             <Box sx={{ position: "relative", zIndex: 1 }}>
-              <Box sx={{ display: "flex", alignItems: "center", gap: 2, mb: 2 }}>
-                <Box
-                  sx={{
-                    width: 56,
-                    height: 42,
-                    borderRadius: "10px",
-                    bgcolor: brandPrimary,
-                    color: "#FFFFFF",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    boxShadow: `0 4px 12px ${brandPrimary}40`,
-                    position: "relative",
-                    overflow: "hidden",
-                    flexShrink: 0,
-                  }}
-                >
-                  <Box sx={{ position: "absolute", top: 4, left: 6, width: 8, height: 6, bgcolor: brandSecondary, borderRadius: "2px" }} />
-                  <Box sx={{ position: "absolute", right: 6, width: 14, height: 10, bgcolor: `${brandSecondary}CC`, borderRadius: "3px", border: "1.5px solid #FFFFFF" }} />
+              <Box sx={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 1.5, mb: 1.5 }}>
+                <Box sx={{ display: "flex", alignItems: "center", gap: 2 }}>
+                  <Box
+                    sx={{
+                      width: 52,
+                      height: 38,
+                      borderRadius: "10px",
+                      bgcolor: brandPrimary,
+                      color: "#FFFFFF",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      boxShadow: `0 4px 12px ${brandPrimary}40`,
+                      position: "relative",
+                      overflow: "hidden",
+                      flexShrink: 0,
+                    }}
+                  >
+                    <Box sx={{ position: "absolute", top: 4, left: 6, width: 8, height: 6, bgcolor: brandSecondary, borderRadius: "2px" }} />
+                    <Box sx={{ position: "absolute", right: 6, width: 14, height: 10, bgcolor: `${brandSecondary}CC`, borderRadius: "3px", border: "1.5px solid #FFFFFF" }} />
+                  </Box>
+                  <Box>
+                    <Typography sx={{ color: "#475569", fontSize: "12px", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.4px" }}>
+                      Available Balance
+                    </Typography>
+                    <Typography sx={{ color: "#0F172A", fontSize: "24px", fontWeight: 900, letterSpacing: "-0.5px", lineHeight: 1.15 }}>
+                      ₹{formatAmount(headerWallet?.available_balance ?? headerWallet?.wallet_balance ?? finKpis?.wallet_balance ?? wallet?.availableBalance ?? 0)}
+                    </Typography>
+                  </Box>
                 </Box>
-                <Typography sx={{ color: "#0F172A", fontSize: "14px", fontWeight: 700, lineHeight: 1.4 }}>
-                  Manage your wallet, view transactions and download statements.
-                </Typography>
+                <ArrowForwardIcon sx={{ fontSize: 18, color: brandPrimary, flexShrink: 0 }} />
               </Box>
+              <Typography sx={{ color: "#334155", fontSize: "13px", fontWeight: 600, lineHeight: 1.4 }}>
+                Manage your wallet, view credit/debit history and download statements.
+              </Typography>
             </Box>
 
             {/* Bottom Actions Row */}
-            <Box sx={{ position: "relative", zIndex: 1, mt: { xs: 2, sm: 3 } }}>
-              <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5}>
+            <Box sx={{ position: "relative", zIndex: 2, mt: { xs: 2, sm: 2.5 } }}>
+              <Stack direction={{ xs: "column", sm: "row" }} spacing={1} useFlexGap sx={{ flexWrap: "wrap" }}>
                 <Button
                   variant="contained"
-                  size="medium"
-                  startIcon={<ReceiptLongIcon sx={{ fontSize: 18 }} />}
-                  onClick={() => router.push("/retailer/dmt/ledger")}
+                  size="small"
+                  startIcon={<ReceiptLongIcon sx={{ fontSize: 16 }} />}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleNavigate("/retailer/wallet-ledger", { label: "Wallet Ledger" });
+                  }}
                   sx={{
-                    py: 1.1,
-                    px: 2.5,
-                    fontSize: "13px",
+                    py: 0.9,
+                    px: 2,
+                    fontSize: "12px",
                     fontWeight: 800,
                     borderRadius: "9999px",
                     backgroundColor: brandPrimary,
@@ -1890,17 +2046,20 @@ export const RetailerDashboardView: React.FC = () => {
                     textTransform: "none",
                   }}
                 >
-                  View Passbook
+                  Wallet Ledger
                 </Button>
                 <Button
                   variant="outlined"
-                  size="medium"
-                  startIcon={<HistoryIcon sx={{ fontSize: 18 }} />}
-                  onClick={() => router.push("/retailer/transactions")}
+                  size="small"
+                  startIcon={<HistoryIcon sx={{ fontSize: 16 }} />}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleNavigate("/retailer/transactions", { label: "Wallet History" });
+                  }}
                   sx={{
-                    py: 1.1,
-                    px: 2.5,
-                    fontSize: "13px",
+                    py: 0.9,
+                    px: 2,
+                    fontSize: "12px",
                     fontWeight: 700,
                     borderRadius: "9999px",
                     borderColor: brandPrimary,
@@ -1914,6 +2073,32 @@ export const RetailerDashboardView: React.FC = () => {
                   }}
                 >
                   Wallet History
+                </Button>
+                <Button
+                  variant="outlined"
+                  size="small"
+                  startIcon={<AccountBalanceWalletIcon sx={{ fontSize: 16 }} />}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleNavigate("/retailer/wallet-statement", { label: "Wallet Statements" });
+                  }}
+                  sx={{
+                    py: 0.9,
+                    px: 2,
+                    fontSize: "12px",
+                    fontWeight: 700,
+                    borderRadius: "9999px",
+                    borderColor: `${brandPrimary}80`,
+                    color: brandPrimary,
+                    backgroundColor: "rgba(255, 255, 255, 0.85)",
+                    "&:hover": {
+                      borderColor: brandPrimary,
+                      backgroundColor: brandLight,
+                    },
+                    textTransform: "none",
+                  }}
+                >
+                  Statements
                 </Button>
               </Stack>
             </Box>
@@ -1950,6 +2135,11 @@ export const RetailerDashboardView: React.FC = () => {
             <Grid size={{ xs: 12, sm: 6, md: 3 }}>
               <Paper
                 elevation={0}
+                role="link"
+                tabIndex={0}
+                aria-label="View all transactions for today"
+                onClick={() => handleNavigate(buildTodayReportUrl("/retailer/reports/transactions"), { label: "Transactions Report" })}
+                onKeyDown={(e) => handleCardKeyDown(e, buildTodayReportUrl("/retailer/reports/transactions"), { label: "Transactions Report" })}
                 sx={{
                   p: { xs: 2.2, md: 2.5 },
                   borderRadius: "18px",
@@ -1963,33 +2153,38 @@ export const RetailerDashboardView: React.FC = () => {
                   display: "flex",
                   flexDirection: "column",
                   justifyContent: "space-between",
+                  cursor: "pointer",
                   transition: "all 0.2s ease",
-                  "&:hover": { borderColor: brandPrimary, boxShadow: `0 6px 18px ${brandPrimary}15` }
+                  "&:hover": { borderColor: brandPrimary, boxShadow: `0 6px 18px ${brandPrimary}15`, transform: "translateY(-2px)" },
+                  "&:focus-visible": { outline: `2px solid ${brandPrimary}`, outlineOffset: 2 },
                 }}
               >
-                <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, mb: 1 }}>
-                  <Box
-                    sx={{
-                      width: 40,
-                      height: 40,
-                      borderRadius: "12px",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      backgroundColor: `${brandPrimary}15`,
-                      color: brandPrimary,
-                    }}
-                  >
-                    <ReceiptLongIcon sx={{ fontSize: 22 }} />
+                <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1, mb: 1 }}>
+                  <Box sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
+                    <Box
+                      sx={{
+                        width: 40,
+                        height: 40,
+                        borderRadius: "12px",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        backgroundColor: `${brandPrimary}15`,
+                        color: brandPrimary,
+                      }}
+                    >
+                      <ReceiptLongIcon sx={{ fontSize: 22 }} />
+                    </Box>
+                    <Box>
+                      <Typography sx={{ color: "#475569", fontSize: "14px", fontWeight: 700 }}>
+                        Total Transactions
+                      </Typography>
+                      <Typography sx={{ color: "#64748B", fontSize: "12px" }}>
+                        Completed & Queued
+                      </Typography>
+                    </Box>
                   </Box>
-                  <Box>
-                    <Typography sx={{ color: "#475569", fontSize: "14px", fontWeight: 700 }}>
-                      Total Transactions
-                    </Typography>
-                    <Typography sx={{ color: "#64748B", fontSize: "12px" }}>
-                      Completed & Queued
-                    </Typography>
-                  </Box>
+                  <ArrowForwardIcon sx={{ fontSize: 16, color: brandPrimary }} />
                 </Box>
                 {loading && !hasLoaded ? (
                   <Skeleton variant="text" width={90} height={48} />
@@ -2006,6 +2201,11 @@ export const RetailerDashboardView: React.FC = () => {
             <Grid size={{ xs: 12, sm: 6, md: 3 }}>
               <Paper
                 elevation={0}
+                role="link"
+                tabIndex={0}
+                aria-label="View transaction amount report for today"
+                onClick={() => handleNavigate(buildTodayReportUrl("/retailer/reports/transactions"), { label: "Transactions Report" })}
+                onKeyDown={(e) => handleCardKeyDown(e, buildTodayReportUrl("/retailer/reports/transactions"), { label: "Transactions Report" })}
                 sx={{
                   p: { xs: 2.2, md: 2.5 },
                   borderRadius: "18px",
@@ -2019,33 +2219,38 @@ export const RetailerDashboardView: React.FC = () => {
                   display: "flex",
                   flexDirection: "column",
                   justifyContent: "space-between",
+                  cursor: "pointer",
                   transition: "all 0.2s ease",
-                  "&:hover": { borderColor: brandSecondary, boxShadow: `0 6px 18px ${brandSecondary}22` }
+                  "&:hover": { borderColor: brandSecondary, boxShadow: `0 6px 18px ${brandSecondary}22`, transform: "translateY(-2px)" },
+                  "&:focus-visible": { outline: `2px solid ${brandPrimary}`, outlineOffset: 2 },
                 }}
               >
-                <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, mb: 1 }}>
-                  <Box
-                    sx={{
-                      width: 40,
-                      height: 40,
-                      borderRadius: "12px",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      backgroundColor: "#FFF8DC",
-                      color: "#B45309",
-                    }}
-                  >
-                    <TrendingUpIcon sx={{ fontSize: 22 }} />
+                <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1, mb: 1 }}>
+                  <Box sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
+                    <Box
+                      sx={{
+                        width: 40,
+                        height: 40,
+                        borderRadius: "12px",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        backgroundColor: "#FFF8DC",
+                        color: "#B45309",
+                      }}
+                    >
+                      <TrendingUpIcon sx={{ fontSize: 22 }} />
+                    </Box>
+                    <Box>
+                      <Typography sx={{ color: "#475569", fontSize: "14px", fontWeight: 700 }}>
+                        Transaction Amount
+                      </Typography>
+                      <Typography sx={{ color: "#64748B", fontSize: "12px" }}>
+                        Gross Throughput Volume
+                      </Typography>
+                    </Box>
                   </Box>
-                  <Box>
-                    <Typography sx={{ color: "#475569", fontSize: "14px", fontWeight: 700 }}>
-                      Transaction Amount
-                    </Typography>
-                    <Typography sx={{ color: "#64748B", fontSize: "12px" }}>
-                      Gross Throughput Volume
-                    </Typography>
-                  </Box>
+                  <ArrowForwardIcon sx={{ fontSize: 16, color: "#B45309" }} />
                 </Box>
                 {loading && !hasLoaded ? (
                   <Skeleton variant="text" width={130} height={48} />
@@ -2062,6 +2267,11 @@ export const RetailerDashboardView: React.FC = () => {
             <Grid size={{ xs: 12, sm: 6, md: 3 }}>
               <Paper
                 elevation={0}
+                role="link"
+                tabIndex={0}
+                aria-label="View commission report for today"
+                onClick={() => handleNavigate(buildTodayReportUrl("/retailer/commission"), { label: "Commission Report" })}
+                onKeyDown={(e) => handleCardKeyDown(e, buildTodayReportUrl("/retailer/commission"), { label: "Commission Report" })}
                 sx={{
                   p: { xs: 2.2, md: 2.5 },
                   borderRadius: "18px",
@@ -2075,33 +2285,38 @@ export const RetailerDashboardView: React.FC = () => {
                   display: "flex",
                   flexDirection: "column",
                   justifyContent: "space-between",
+                  cursor: "pointer",
                   transition: "all 0.2s ease",
-                  "&:hover": { borderColor: brandPrimary, boxShadow: `0 6px 18px ${brandPrimary}15` }
+                  "&:hover": { borderColor: brandPrimary, boxShadow: `0 6px 18px ${brandPrimary}15`, transform: "translateY(-2px)" },
+                  "&:focus-visible": { outline: `2px solid ${brandPrimary}`, outlineOffset: 2 },
                 }}
               >
-                <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, mb: 1 }}>
-                  <Box
-                    sx={{
-                      width: 40,
-                      height: 40,
-                      borderRadius: "12px",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      backgroundColor: `${brandPrimary}15`,
-                      color: brandPrimary,
-                    }}
-                  >
-                    <PercentIcon sx={{ fontSize: 22 }} />
+                <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1, mb: 1 }}>
+                  <Box sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
+                    <Box
+                      sx={{
+                        width: 40,
+                        height: 40,
+                        borderRadius: "12px",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        backgroundColor: `${brandPrimary}15`,
+                        color: brandPrimary,
+                      }}
+                    >
+                      <PercentIcon sx={{ fontSize: 22 }} />
+                    </Box>
+                    <Box>
+                      <Typography sx={{ color: "#475569", fontSize: "14px", fontWeight: 700 }}>
+                        Commission
+                      </Typography>
+                      <Typography sx={{ color: "#64748B", fontSize: "12px" }}>
+                        Instant Net Earnings
+                      </Typography>
+                    </Box>
                   </Box>
-                  <Box>
-                    <Typography sx={{ color: "#475569", fontSize: "14px", fontWeight: 700 }}>
-                      Commission
-                    </Typography>
-                    <Typography sx={{ color: "#64748B", fontSize: "12px" }}>
-                      Instant Net Earnings
-                    </Typography>
-                  </Box>
+                  <ArrowForwardIcon sx={{ fontSize: 16, color: brandPrimary }} />
                 </Box>
                 {loading && !hasLoaded ? (
                   <Skeleton variant="text" width={110} height={48} />
@@ -2118,6 +2333,11 @@ export const RetailerDashboardView: React.FC = () => {
             <Grid size={{ xs: 12, sm: 6, md: 3 }}>
               <Paper
                 elevation={0}
+                role="link"
+                tabIndex={0}
+                aria-label="View settlement report"
+                onClick={() => handleNavigate(buildTodayReportUrl("/retailer/reports/settlement"), { label: "Settlement Report" })}
+                onKeyDown={(e) => handleCardKeyDown(e, buildTodayReportUrl("/retailer/reports/settlement"), { label: "Settlement Report" })}
                 sx={{
                   p: { xs: 2.2, md: 2.5 },
                   borderRadius: "18px",
@@ -2131,33 +2351,38 @@ export const RetailerDashboardView: React.FC = () => {
                   display: "flex",
                   flexDirection: "column",
                   justifyContent: "space-between",
+                  cursor: "pointer",
                   transition: "all 0.2s ease",
-                  "&:hover": { borderColor: brandSecondary, boxShadow: `0 6px 18px ${brandSecondary}22` }
+                  "&:hover": { borderColor: brandSecondary, boxShadow: `0 6px 18px ${brandSecondary}22`, transform: "translateY(-2px)" },
+                  "&:focus-visible": { outline: `2px solid ${brandPrimary}`, outlineOffset: 2 },
                 }}
               >
-                <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, mb: 1 }}>
-                  <Box
-                    sx={{
-                      width: 40,
-                      height: 40,
-                      borderRadius: "12px",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      backgroundColor: "#FFF8DC",
-                      color: "#B45309",
-                    }}
-                  >
-                    <AccountBalanceIcon sx={{ fontSize: 22 }} />
+                <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1, mb: 1 }}>
+                  <Box sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
+                    <Box
+                      sx={{
+                        width: 40,
+                        height: 40,
+                        borderRadius: "12px",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        backgroundColor: "#FFF8DC",
+                        color: "#B45309",
+                      }}
+                    >
+                      <AccountBalanceIcon sx={{ fontSize: 22 }} />
+                    </Box>
+                    <Box>
+                      <Typography sx={{ color: "#475569", fontSize: "14px", fontWeight: 700 }}>
+                        Pending Settlement
+                      </Typography>
+                      <Typography sx={{ color: "#64748B", fontSize: "12px" }}>
+                        Awaiting Bank Payout
+                      </Typography>
+                    </Box>
                   </Box>
-                  <Box>
-                    <Typography sx={{ color: "#475569", fontSize: "14px", fontWeight: 700 }}>
-                      Pending Settlement
-                    </Typography>
-                    <Typography sx={{ color: "#64748B", fontSize: "12px" }}>
-                      Awaiting Bank Payout
-                    </Typography>
-                  </Box>
+                  <ArrowForwardIcon sx={{ fontSize: 16, color: "#B45309" }} />
                 </Box>
                 {loading && !hasLoaded ? (
                   <Skeleton variant="text" width={120} height={48} />

@@ -85,31 +85,21 @@ export const Step11Documents: React.FC<Step11Props> = ({
       formData.append("doc_type", key.toUpperCase());
       formData.append("file", file);
       const res = await fetch("/api/v1/onboarding/upload-document-file", { method: "POST", body: formData });
-      if (!res.ok) throw new Error();
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.detail || errData.message || "Document upload failed.");
+      }
       setDocState(key, { state: "done" });
-    } catch {
-      // Fallback JSON endpoint or mark done locally (file is selected & previewed)
-      try {
-        await fetch("/api/v1/onboarding/upload-document", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ registration_id: registrationId, doc_type: key.toUpperCase(), file_name: file.name, file_url: `https://cdn.near4you.store/docs/${key}.jpg` })
-        });
-      } catch { /* ignore */ }
-      setDocState(key, { state: "done" });
+    } catch (err: any) {
+      setDocState(key, { state: "error" });
     }
   };
 
   const triggerUpload = (key: string) => fileRefs.current[key]?.click();
 
   const handleNext = async () => {
+    if (!allDone) return;
     setSubmitting(true);
-    try {
-      await fetch("/api/v1/onboarding/save-documents", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ registration_id: registrationId })
-      });
-    } catch { /* continue */ }
     setSubmitting(false);
     onSuccess();
   };

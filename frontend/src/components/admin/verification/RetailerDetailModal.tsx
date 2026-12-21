@@ -63,9 +63,7 @@ export const RetailerDetailModal: React.FC<RetailerDetailModalProps> = ({ detail
     try {
       const res = await apiClient.post(`/admin/verification/requests/${targetId}/action`, {
         action: actionType,
-        admin_id: "ADM-COMPLIANCE-01",
-        remarks: remarks.trim(),
-        admin_role: "SENIOR_COMPLIANCE_OFFICER"
+        remarks: remarks.trim()
       });
       const data = res.data || {};
       setSubmitting(false);
@@ -181,7 +179,7 @@ export const RetailerDetailModal: React.FC<RetailerDetailModalProps> = ({ detail
 
             <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-1">
               <p className="text-[10px] font-bold text-[#8A8288] uppercase">Bank Sync</p>
-              <p className="font-black text-slate-900">{verifSummary.bank?.ifsc || "HDFC0001234"}</p>
+              <p className="font-black text-slate-900">{verifSummary.bank?.ifsc || "N/A"}</p>
               <p className="text-[10px] text-emerald-700 font-extrabold flex items-center gap-1">
                 <CheckCircle2 className="w-3 h-3 text-emerald-600" /> PENNY DROP OK
               </p>

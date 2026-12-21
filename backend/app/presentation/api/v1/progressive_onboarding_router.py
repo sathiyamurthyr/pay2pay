@@ -122,7 +122,7 @@ class VerifyBankPayload(BaseModel):
     registration_id: str
     account_number: str = Field(..., example="50100012345678")
     ifsc: str = Field(..., example="HDFC0001234")
-    name: str = Field(..., example="SATHIYA MURTHY")
+    name: str = Field(..., example="ACCOUNT HOLDER NAME")
     account_type: Optional[str] = "SAVINGS"
 
 class ShopDetailsPayload(BaseModel):
@@ -186,7 +186,7 @@ class VideoUploadPayload(BaseModel):
     registration_id: str
     video_url: str
     duration_seconds: Optional[int] = 15
-    script_text: Optional[str] = "I confirm that I am registering as a Pay2Pay Retailer."
+    script_text: Optional[str] = None
 
 class SubmitPayload(BaseModel):
     registration_id: str
@@ -211,27 +211,31 @@ async def get_shop_categories(db: AsyncSession = Depends(get_db)):
 
 @router.get("/hierarchy/sds")
 async def get_sds_hierarchy(
+    request: Request,
     tenant_id: Optional[str] = Query(None),
     company_id: Optional[str] = Query(None),
     db: AsyncSession = Depends(get_db)
 ):
-    """Returns Super Distributors available for onboarding assignment."""
-    tid = uuid.UUID(tenant_id) if tenant_id else None
-    cid = uuid.UUID(company_id) if company_id else None
+    """Returns Super Distributors available for onboarding assignment within the resolved company scope."""
+    comp_ctx = await _resolve_request_onboarding_company(request, db)
+    tid = uuid.UUID(str(comp_ctx["tenant_id"])) if comp_ctx.get("tenant_id") else (uuid.UUID(tenant_id) if tenant_id else None)
+    cid = uuid.UUID(str(comp_ctx["company_id"])) if comp_ctx.get("company_id") else (uuid.UUID(company_id) if company_id else None)
     return await ProgressiveOnboardingService.get_sds_list(db, tid, cid)
 
 
 @router.get("/hierarchy/distributors")
 async def get_distributors_hierarchy(
+    request: Request,
     tenant_id: Optional[str] = Query(None),
     company_id: Optional[str] = Query(None),
     sd_id: Optional[str] = Query(None),
     super_distributor_id: Optional[str] = Query(None),
     db: AsyncSession = Depends(get_db)
 ):
-    """Returns Distributors available for onboarding assignment."""
-    tid = uuid.UUID(tenant_id) if tenant_id else None
-    cid = uuid.UUID(company_id) if company_id else None
+    """Returns Distributors available for onboarding assignment within the resolved company scope."""
+    comp_ctx = await _resolve_request_onboarding_company(request, db)
+    tid = uuid.UUID(str(comp_ctx["tenant_id"])) if comp_ctx.get("tenant_id") else (uuid.UUID(tenant_id) if tenant_id else None)
+    cid = uuid.UUID(str(comp_ctx["company_id"])) if comp_ctx.get("company_id") else (uuid.UUID(company_id) if company_id else None)
     target_sd = sd_id or super_distributor_id
     return await ProgressiveOnboardingService.get_distributors_list(db, tid, cid, target_sd)
 

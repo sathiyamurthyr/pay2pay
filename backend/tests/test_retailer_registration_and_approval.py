@@ -154,6 +154,8 @@ async def test_send_otp_and_verify_mobile_otp_enforces_real_otp_and_attempt_limi
         "app.application.progressive_onboarding_service.whatsapp_service.send_otp",
         new_callable=AsyncMock,
         return_value={"status": "DISABLED", "disabled": True, "delivered": False},
+    ), patch("app.application.progressive_onboarding_service.settings.ENVIRONMENT", "test"), patch(
+        "app.application.progressive_onboarding_service.settings.APP_ENV", "test"
     ):
         val = await ProgressiveOnboardingService.validate_mobile(
             db, "9876543211", tenant_id=str(ten_id), company_id=comp_id, company_ref_id=1
