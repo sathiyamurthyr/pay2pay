@@ -35,11 +35,13 @@ from app.application.payin_dtos import (
     CommonPayInRequest, CommonPayInResponse, PayInStatusResponse,
     MdrPreviewRequest, MdrPreviewResponse, BankMeWebhookPayload
 )
-from app.application.payin_routing_service import PayInRoutingService, PayInProvider, SMSPAY_COMPANY_REF_ID
+from app.application.payin_routing_service import PayInRoutingService, PayInProvider, NEAR4YOU_COMPANY_REF_ID, SMSPAY_COMPANY_REF_ID
 from app.application.payin_mdr_service import PayInMdrService
 from app.application.payin_config_service import PayInConfigService
 from app.application.payment_method_normalizer import PaymentMethodNormalizer, NormalizedPaymentMethod
 from app.application.bankme_payin_adapter import BankMePayInAdapter, ExistingPayInAdapter, MockPayInAdapter
+from app.application.sathus_payin_adapter import SathusPayInAdapter
+from app.application.sathus_payin_client import SathusPayInClient
 from app.application.gateway_masking_service import GatewayMaskingService
 from app.application.bankme_payin_client import BankMePayInClient, record_payin_api_audit_log
 from app.application.service_test_mode import ServiceTestModeGuard, ServiceTestWalletEngine
@@ -426,7 +428,10 @@ class PayInService:
             provider_code = "MOCK_PAYIN"
         else:
             resolved_vcode = (vendor.vendor_code or "").strip().upper()
-            if resolved_vcode == "BANKME" and int(company_ref_id) == SMSPAY_COMPANY_REF_ID:
+            if resolved_vcode == "SATHUS" and int(company_ref_id) == NEAR4YOU_COMPANY_REF_ID:
+                adapter = SathusPayInAdapter()
+                provider_code = "SATHUS"
+            elif resolved_vcode == "BANKME" and int(company_ref_id) == SMSPAY_COMPANY_REF_ID:
                 adapter = BankMePayInAdapter()
                 provider_code = "BANKME"
             else:
@@ -1057,6 +1062,97 @@ class PayInService:
         }
 
     @classmethod
+    async def process_sathus_webhook(
+        cls,
+        db: AsyncSession,
+        payload: Dict[str, Any],
+        headers: Optional[Dict[str, str]] = None,
+        raw_body: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Authoritative Inbound Webhook / Callback Handler for Sathus PayIn (Near4You, company_ref_id == 1).
+        """
+        data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+        payin_public_id = data.get("public_id") or payload.get("public_id")
+        merchant_txn_id = data.get("merchant_txn_id") or payload.get("merchant_txn_id") or data.get("tid")
+        event_name = str(payload.get("event") or data.get("event") or "")
+        raw_status = str(data.get("status") or payload.get("status") or ("SUCCESS" if event_name.endswith(".success") else "PENDING")).upper()
+
+        if not payin_public_id and not merchant_txn_id:
+            return {"status": "REJECTED", "message": "Missing public_id and merchant_txn_id"}
+
+        adapter = SathusPayInAdapter()
+        if not adapter.verify_webhook(payload, headers=headers, raw_body=raw_body):
+            logger.error("Sathus webhook signature verification failed for public_id=%s", payin_public_id)
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid Sathus webhook signature")
+
+        stmt = select(PayinTransactionModel)
+        if merchant_txn_id:
+            stmt = stmt.where(PayinTransactionModel.tid == merchant_txn_id)
+        else:
+            stmt = stmt.where(PayinTransactionModel.provider_ref_id == payin_public_id)
+        txn = (await db.execute(stmt.with_for_update())).scalars().first()
+        if not txn:
+            return {"status": "NOT_FOUND", "message": "PayIn transaction not found"}
+
+        if int(txn.company_ref_id) != NEAR4YOU_COMPANY_REF_ID:
+            logger.critical("SECURITY VIOLATION: Sathus webhook received for non-Near4You company_ref_id=%s (TID=%s)", txn.company_ref_id, txn.tid)
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Security Violation: Sathus callbacks are restricted to Near4You.")
+
+        if txn.txn_status in ("SUCCESS", "SETTLED"):
+            db.add(PayinCallbackLogModel(
+                tid=txn.tid,
+                company_ref_id=txn.company_ref_id,
+                user_type_ref_id=txn.user_type_ref_id,
+                user_ref_id=txn.user_ref_id or txn.retailer_ref_id,
+                payin_vendor_ref_id=txn.payin_vendor_ref_id,
+                provider_ref_id=payin_public_id or txn.provider_ref_id,
+                callback_event_id=event_name,
+                callback_status=raw_status,
+                signature_valid=True,
+                payload=payload,
+                process_status="IGNORED_ALREADY_SUCCESS",
+            ))
+            await db.commit()
+            return {"status": "ALREADY_PROCESSED", "tid": txn.tid, "txn_status": "SUCCESS", "message": "Duplicate webhook ignored"}
+
+        cb_log = PayinCallbackLogModel(
+            tid=txn.tid,
+            company_ref_id=txn.company_ref_id,
+            user_type_ref_id=txn.user_type_ref_id,
+            user_ref_id=txn.user_ref_id or txn.retailer_ref_id,
+            payin_vendor_ref_id=txn.payin_vendor_ref_id,
+            provider_ref_id=payin_public_id or txn.provider_ref_id,
+            callback_event_id=event_name,
+            callback_status=raw_status,
+            signature_valid=True,
+            payload=payload,
+            process_status="PROCESSING",
+        )
+        db.add(cb_log)
+        await db.flush()
+
+        recon_res = await cls.reconcile_and_finalize_transaction(
+            db=db,
+            txn=txn,
+            raw_gateway_payload=payload,
+            provider_status=raw_status,
+            provider_ref_id=payin_public_id or txn.provider_ref_id,
+            source="SATHUS_WEBHOOK",
+        )
+        cb_log.process_status = "COMPLETED" if recon_res["status"] == "SUCCESS" else "PAYMENT_FAILED"
+        if recon_res["status"] != "SUCCESS":
+            txn.failure_reason = event_name or f"Sathus PayIn status: {raw_status}"
+        await db.commit()
+
+        try:
+            await cls.dispatch_payin_notifications(db=db, txn=txn, status_override=txn.txn_status)
+        except Exception as notif_err:
+            logger.error("Failed to dispatch Sathus PayIn notifications for TID %s: %s", txn.tid, notif_err)
+
+        return {"status": "PROCESSED", "tid": txn.tid, "txn_status": txn.txn_status, "message": "Sathus webhook processed successfully"}
+
+    @classmethod
     async def dispatch_payin_notifications(
         cls,
         db: AsyncSession,
@@ -1275,7 +1371,11 @@ class PayInService:
                 detail="Access denied: Transaction belongs to a different company."
             )
 
-        provider_name = "BANKME" if txn.company_ref_id == SMSPAY_COMPANY_REF_ID else "EXISTING"
+        provider_name = (
+            "SATHUS"
+            if txn.company_ref_id == NEAR4YOU_COMPANY_REF_ID
+            else ("BANKME" if txn.company_ref_id == SMSPAY_COMPANY_REF_ID else "EXISTING")
+        )
 
         # Capture fields in local variables to avoid lazy load on expired instance after commit
         final_tid = txn.tid
@@ -1313,6 +1413,33 @@ class PayInService:
                     source="MOCK_STATUS_SYNC",
                 )
                 final_status = recon_res["status"]
+        elif txn.txn_status == "PENDING" and txn.company_ref_id == NEAR4YOU_COMPANY_REF_ID and txn.provider_ref_id:
+            try:
+                live_check = await SathusPayInClient.check_order_status(
+                    payin_public_id=txn.provider_ref_id,
+                    company_ref_id=txn.company_ref_id,
+                )
+                if live_check.get("success") and live_check.get("status") in ("SUCCESS", "FAILED"):
+                    recon_res = await cls.reconcile_and_finalize_transaction(
+                        db=db,
+                        txn=txn,
+                        raw_gateway_payload=live_check,
+                        provider_status=live_check.get("status"),
+                        provider_ref_id=live_check.get("provider_reference") or txn.provider_ref_id,
+                        source="SATHUS_STATUS_SYNC",
+                    )
+                    final_status = recon_res["status"]
+                    final_mdr_charge = recon_res["mdr_amount"]
+                    final_gst_amount = recon_res["tax_amount"]
+                    final_total_charges = recon_res["total_charges"]
+                    final_customer_payable = recon_res["customer_payable"]
+                    final_retailer_credit = recon_res["retailer_credit"]
+                    final_card_network = recon_res["card_network"]
+                    final_ledger_txn_id = recon_res["ledger_txn_id"]
+                    if final_status == "SUCCESS":
+                        final_updated_at = datetime.now(timezone.utc).isoformat()
+            except Exception as sync_err:
+                logger.warning("Error performing live Sathus status check for TID %s: %s", tid, sync_err)
         elif txn.txn_status == "PENDING" and txn.company_ref_id == SMSPAY_COMPANY_REF_ID:
             try:
                 live_check = await BankMePayInClient.check_order_status(

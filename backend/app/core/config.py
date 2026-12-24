@@ -211,6 +211,26 @@ class Settings(BaseSettings):
         default_factory=lambda: os.getenv("BANKME_PAYIN_SIMULATION", "false").lower() in ("true", "1", "yes")
     )
 
+    # ── Sathus Enterprise PayIn Integration (Near4You, Company Ref ID 1) ──────
+    SATHUS_PAYIN_BASE_URL: str = Field(
+        default_factory=lambda: os.getenv("SATHUS_PAYIN_BASE_URL", "https://payout.sathus.in")
+    )
+    SATHUS_PAYIN_ENVIRONMENT: str = Field(
+        default_factory=lambda: os.getenv("SATHUS_PAYIN_ENVIRONMENT", "SANDBOX")
+    )
+    SATHUS_PAYIN_CREDENTIAL_REF: str = Field(
+        default_factory=lambda: os.getenv("SATHUS_PAYIN_CREDENTIAL_REF", "")
+    )
+    SATHUS_PAYIN_CLIENT_ID: str = Field(
+        default_factory=lambda: os.getenv("SATHUS_PAYIN_CLIENT_ID", "")
+    )
+    SATHUS_PAYIN_CLIENT_SECRET: str = Field(
+        default_factory=lambda: os.getenv("SATHUS_PAYIN_CLIENT_SECRET", "")
+    )
+    SATHUS_PAYIN_SIGNING_SECRET: str = Field(
+        default_factory=lambda: os.getenv("SATHUS_PAYIN_SIGNING_SECRET", "")
+    )
+
     # ── Backblaze B2 Storage ──────────────────────────────────────────────────
     # These are overridden by .env (which is populated by secrets_bootstrap.py)
     B2_KEY_ID:      str = Field(default_factory=lambda: os.getenv("B2_KEY_ID", ""))

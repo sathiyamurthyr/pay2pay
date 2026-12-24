@@ -44,6 +44,10 @@ class PayInConfigService:
         Never permits another company (e.g. Near4You=1, Pay2Pay=47) to use SMSPay's BankMe API.
         """
         v_code = (vendor_code or "").strip().upper()
+        if int(company_ref_id) == 1 and v_code == "SATHUS":
+            has_client_id = bool(getattr(settings, "SATHUS_PAYIN_CLIENT_ID", None))
+            has_secret = bool(getattr(settings, "SATHUS_PAYIN_CLIENT_SECRET", None))
+            return has_client_id and has_secret
         if int(company_ref_id) == 2 and v_code == "BANKME":
             has_key = bool(
                 getattr(settings, "SMSPAY_PAYIN_KEY", None)

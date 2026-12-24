@@ -330,6 +330,42 @@ async def get_payin_audit(
 
 
 @router.post(
+    "/webhook/sathus",
+    summary="Authoritative Sathus PayIn Webhook Receiver (Near4You)"
+)
+async def sathus_webhook_handler(
+    request: Request,
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Sathus Enterprise PayIn Inbound Webhook Endpoint (Near4You, company_ref_id == 1).
+    Verifies HMAC-SHA256 signature and processes payment idempotently.
+    """
+    headers = dict(request.headers)
+    raw_body_bytes = await request.body()
+    raw_body = raw_body_bytes.decode("utf-8", errors="ignore")
+    try:
+        import json as _json
+        payload = _json.loads(raw_body) if raw_body else {}
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON webhook payload")
+
+    res = await PayInService.process_sathus_webhook(
+        db=db,
+        payload=payload,
+        headers=headers,
+        raw_body=raw_body,
+    )
+    return {
+        "status": "SUCCESS",
+        "processed": True,
+        "tid": res.get("tid"),
+        "txn_status": res.get("txn_status"),
+        "message": res.get("message", "Sathus webhook processed successfully"),
+    }
+
+
+@router.post(
     "/webhook/bankme",
     summary="Authoritative BankMe Webhook Receiver (SMSPay)"
 )

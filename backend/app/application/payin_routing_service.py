@@ -12,11 +12,13 @@ from typing import Optional, Dict, Any
 
 logger = logging.getLogger("payin_routing_service")
 
-# Authoritative verified Company Ref ID for SMSPay
+# Authoritative verified Company Ref IDs
+NEAR4YOU_COMPANY_REF_ID: int = 1
 SMSPAY_COMPANY_REF_ID: int = 2
 
 
 class PayInProvider(str, Enum):
+    SATHUS = "SATHUS"
     BANKME = "BANKME"
     EXISTING = "EXISTING"
 
@@ -33,6 +35,7 @@ class PayInRoutingService:
         Resolves payment provider strictly using authenticated Company Ref ID.
 
         Rules:
+        - company_ref_id == 1 (Near4You) -> SATHUS
         - company_ref_id == 2 (SMSPay) -> BANKME
         - Any other company without a configured live adapter must NOT route to another company's provider.
         """
@@ -43,6 +46,10 @@ class PayInRoutingService:
             ref_int = int(authenticated_company_ref_id)
         except (ValueError, TypeError):
             raise ValueError(f"Invalid company_ref_id: {authenticated_company_ref_id}")
+
+        if ref_int == NEAR4YOU_COMPANY_REF_ID:
+            logger.info("Routing to SATHUS PayIn provider for Near4You (company_ref_id=%d)", ref_int)
+            return PayInProvider.SATHUS
 
         if ref_int == SMSPAY_COMPANY_REF_ID:
             logger.info("Routing to BANKME PayIn provider for SMSPay (company_ref_id=%d)", ref_int)
