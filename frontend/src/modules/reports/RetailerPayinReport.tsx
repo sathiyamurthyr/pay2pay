@@ -453,6 +453,9 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
         }
         setLastUpdatedTime(new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }));
       } else {
+        const errPayload = await res.json().catch(() => ({}));
+        const errMsg = errPayload?.detail || errPayload?.message || `Failed to load PayIn report (HTTP ${res.status}).`;
+        showToast(typeof errMsg === "string" ? errMsg : "Failed to load PayIn report.");
         setItems([]);
         setTotalRecords(0);
       }

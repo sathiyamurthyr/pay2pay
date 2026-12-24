@@ -40,10 +40,14 @@ class PayInMdrService:
         """
         stmt = text("""
             SELECT percentage, fixed_charge, minimum_charge, maximum_charge, gst_applicable
-            FROM public.mdr_configuration
-            WHERE (company_ref_id = :comp_ref OR company_ref_id IS NULL)
-              AND is_active = TRUE
-            ORDER BY company_ref_id DESC NULLS LAST, id DESC
+            FROM public.mdr_configuration m
+            WHERE (
+                m.company_id = (SELECT public_id FROM public.company WHERE company_ref_id = :comp_ref LIMIT 1)
+                OR m.company_id IS NULL
+            )
+              AND m.is_active = TRUE
+              AND COALESCE(m.is_deleted, FALSE) = FALSE
+            ORDER BY m.company_id DESC NULLS LAST, m.priority ASC NULLS LAST, m.id DESC
             LIMIT 1;
         """)
         res = await db.execute(stmt, {"comp_ref": company_ref_id})
@@ -224,10 +228,14 @@ class PayInMdrService:
         # Fallback to existing public.mdr_configuration if available
         stmt_fallback = text("""
             SELECT percentage, fixed_charge, minimum_charge, maximum_charge, gst_applicable
-            FROM public.mdr_configuration
-            WHERE (company_ref_id = :c_ref OR company_ref_id IS NULL)
-              AND is_active = TRUE
-            ORDER BY company_ref_id DESC NULLS LAST, id DESC
+            FROM public.mdr_configuration m
+            WHERE (
+                m.company_id = (SELECT public_id FROM public.company WHERE company_ref_id = :c_ref LIMIT 1)
+                OR m.company_id IS NULL
+            )
+              AND m.is_active = TRUE
+              AND COALESCE(m.is_deleted, FALSE) = FALSE
+            ORDER BY m.company_id DESC NULLS LAST, m.priority ASC NULLS LAST, m.id DESC
             LIMIT 1;
         """)
         fb_res = await db.execute(stmt_fallback, {"c_ref": company_ref_id})

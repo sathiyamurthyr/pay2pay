@@ -481,7 +481,7 @@ async def _fetch_dynamic_filter_options(db: AsyncSession, auth_ctx: Dict[str, An
             scope_params["eff_user_ref"] = eff_user
 
     try:
-        v_res = await db.execute(text("SELECT payin_vendor_ref_id, vendor_code FROM public.payin_vendors WHERE is_active = TRUE ORDER BY payin_vendor_ref_id"))
+        v_res = await db.execute(text("SELECT payin_vendor_ref_id, vendor_code FROM public.payin_vendors WHERE vendor_status = 'ACTIVE' ORDER BY payin_vendor_ref_id"))
         for vr in v_res.fetchall():
             lbl = map_gateway_label(int(vr[0]), vr[1])
             gw_seen.setdefault(lbl, f"Gateway {lbl}")
