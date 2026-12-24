@@ -560,7 +560,20 @@ class PayInService:
         5. Atomically credits retailer wallet using the reconciled credit amount via WalletBalanceAdjustmentService.
         """
         now_utc = datetime.now(timezone.utc)
-        eff_status = (provider_status or txn.txn_status or "SUCCESS").strip().upper()
+
+        # Acquire row-level lock on payin_transactions to guarantee single idempotent
+        # ledger posting under concurrent callbacks or parallel status checks.
+        lock_res = await db.execute(
+            select(PayinTransactionModel)
+            .where(PayinTransactionModel.tid == txn.tid)
+            .with_for_update()
+        )
+        locked_txn = lock_res.scalars().first()
+        if locked_txn is not None:
+            txn = locked_txn
+
+        # Never assume SUCCESS when status is missing/unknown; keep PENDING until verified.
+        eff_status = (provider_status or txn.txn_status or "PENDING").strip().upper()
 
         # 1. Normalize Payment Method from Gateway Response
         norm = PaymentMethodNormalizer.normalize_gateway_method(raw_payload=raw_gateway_payload)
@@ -876,10 +889,21 @@ class PayInService:
                 except Exception as w_err:
                     logger.error("PayIn TID %s wallet processing exception: %s", txn.tid, w_err, exc_info=True)
 
-        elif eff_status in ("FAILED", "FAILURE"):
-            txn.txn_status = "FAILED"
-            txn.provider_status = "FAILED"
-            txn.callback_status = "FAILED"
+        elif eff_status in ("FAILED", "FAILURE", "DECLINED", "REJECTED", "ERROR"):
+            if not txn.ledger_txn_id:
+                txn.txn_status = "FAILED"
+                txn.provider_status = "FAILED"
+                txn.callback_status = "FAILED"
+        elif eff_status in ("EXPIRED", "TIMEOUT"):
+            if not txn.ledger_txn_id:
+                txn.txn_status = "EXPIRED"
+                txn.provider_status = "EXPIRED"
+                txn.callback_status = "EXPIRED"
+        elif eff_status in ("CANCELLED", "CANCELED", "ABORTED"):
+            if not txn.ledger_txn_id:
+                txn.txn_status = "CANCELLED"
+                txn.provider_status = "CANCELLED"
+                txn.callback_status = "CANCELLED"
 
         await db.commit()
 
@@ -1419,7 +1443,7 @@ class PayInService:
                     payin_public_id=txn.provider_ref_id,
                     company_ref_id=txn.company_ref_id,
                 )
-                if live_check.get("success") and live_check.get("status") in ("SUCCESS", "FAILED"):
+                if live_check.get("success") and live_check.get("status") in ("SUCCESS", "FAILED", "EXPIRED", "CANCELLED"):
                     recon_res = await cls.reconcile_and_finalize_transaction(
                         db=db,
                         txn=txn,
@@ -1448,7 +1472,7 @@ class PayInService:
                     company_ref_id=txn.company_ref_id,
                     retailer_ref_id=txn.retailer_ref_id
                 )
-                if live_check.get("success") and live_check.get("status") in ("SUCCESS", "FAILED"):
+                if live_check.get("success") and live_check.get("status") in ("SUCCESS", "FAILED", "EXPIRED", "CANCELLED"):
                     recon_res = await cls.reconcile_and_finalize_transaction(
                         db=db,
                         txn=txn,
