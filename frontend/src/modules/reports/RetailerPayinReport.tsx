@@ -309,6 +309,7 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
   const [breakdownModalOpen, setBreakdownModalOpen] = useState<boolean>(false);
   const [selectedTxn, setSelectedTxn] = useState<PayinReportItem | null>(null);
   const [receiptDialogOpen, setReceiptDialogOpen] = useState<boolean>(false);
+  const [checkingTid, setCheckingTid] = useState<string | null>(null);
 
   // Toast Feedback (Matching the screenshot pill toast)
   const [toastOpen, setToastOpen] = useState<boolean>(false);
@@ -872,6 +873,8 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
         color: "#059669",
         bg: "rgba(16, 185, 129, 0.12)",
         border: "1px solid rgba(16, 185, 129, 0.3)",
+        isPending: false,
+        icon: <CheckCircleIcon sx={{ fontSize: 13, color: "#059669 !important" }} />,
       };
     }
     if (s === "PENDING" || s === "INITIATED" || s === "PROCESSING") {
@@ -880,6 +883,8 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
         color: "#D97706",
         bg: "rgba(245, 158, 11, 0.12)",
         border: "1px solid rgba(245, 158, 11, 0.3)",
+        isPending: true,
+        icon: <PendingIcon sx={{ fontSize: 13, color: "#D97706 !important" }} />,
       };
     }
     if (s === "REVERSED" || s === "REFUNDED") {
@@ -888,6 +893,8 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
         color: "#7C3AED",
         bg: "rgba(124, 58, 237, 0.12)",
         border: "1px solid rgba(124, 58, 237, 0.3)",
+        isPending: false,
+        icon: <RefreshIcon sx={{ fontSize: 13, color: "#7C3AED !important" }} />,
       };
     }
     return {
@@ -895,7 +902,37 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
       color: "#DC2626",
       bg: "rgba(239, 68, 68, 0.12)",
       border: "1px solid rgba(239, 68, 68, 0.3)",
+      isPending: false,
+      icon: <ErrorIcon sx={{ fontSize: 13, color: "#DC2626 !important" }} />,
     };
+  };
+
+  const handleCheckStatus = async (row: PayinReportItem, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const tid = row.tid || row.transaction_id;
+    if (!tid || checkingTid === tid) return;
+    setCheckingTid(tid);
+    try {
+      const res = await fetch(`/api/v1/payin/${encodeURIComponent(tid)}/status`, {
+        method: "GET",
+        headers: getAuthHeaders(),
+        credentials: "include",
+        cache: "no-store",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        const liveStatus = String(data.status || row.txn_status || "PENDING").toUpperCase();
+        showToast(`Status for ${tid}: ${liveStatus}`);
+        executeReportFetch(page, rowsPerPage);
+      } else {
+        const msg = data?.detail || data?.message || `Status check failed (HTTP ${res.status})`;
+        showToast(typeof msg === "string" ? msg : "Status check failed.");
+      }
+    } catch {
+      showToast("Network error while checking live payment status.");
+    } finally {
+      setCheckingTid(null);
+    }
   };
 
   return (
@@ -2140,18 +2177,54 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
                         {/* 10. Status */}
                         {!hiddenColumns.has("status") && (
                           <TableCell sx={{ whiteSpace: "nowrap" }}>
-                            <Chip
-                              label={stBadge.label}
-                              size="small"
-                              sx={{
-                                fontWeight: 800,
-                                fontSize: "10.5px",
-                                height: 22,
-                                color: stBadge.color,
-                                bgcolor: stBadge.bg,
-                                border: stBadge.border,
-                              }}
-                            />
+                            <Box sx={{ display: "inline-flex", alignItems: "center", gap: 0.5 }}>
+                              <Chip
+                                icon={stBadge.icon}
+                                label={stBadge.label}
+                                size="small"
+                                sx={{
+                                  fontWeight: 800,
+                                  fontSize: "10.5px",
+                                  height: 22,
+                                  color: stBadge.color,
+                                  bgcolor: stBadge.bg,
+                                  border: stBadge.border,
+                                  "& .MuiChip-icon": { ml: 0.6, mr: -0.4 },
+                                }}
+                              />
+                              {stBadge.isPending && (
+                                <Tooltip title="Check Live Status">
+                                  <span>
+                                    <IconButton
+                                      size="small"
+                                      disabled={checkingTid === (row.tid || row.transaction_id)}
+                                      onClick={(e) => handleCheckStatus(row, e)}
+                                      sx={{
+                                        p: 0.35,
+                                        color: "#D97706",
+                                        bgcolor: "rgba(245, 158, 11, 0.08)",
+                                        border: "1px solid rgba(245, 158, 11, 0.25)",
+                                        "&:hover": { bgcolor: "rgba(245, 158, 11, 0.18)" },
+                                      }}
+                                    >
+                                      <RefreshIcon
+                                        sx={{
+                                          fontSize: 14,
+                                          animation:
+                                            checkingTid === (row.tid || row.transaction_id)
+                                              ? "spin 0.8s linear infinite"
+                                              : "none",
+                                          "@keyframes spin": {
+                                            "0%": { transform: "rotate(0deg)" },
+                                            "100%": { transform: "rotate(360deg)" },
+                                          },
+                                        }}
+                                      />
+                                    </IconButton>
+                                  </span>
+                                </Tooltip>
+                              )}
+                            </Box>
                           </TableCell>
                         )}
 
@@ -2166,6 +2239,32 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
                         {/* 12. Action */}
                         <TableCell sx={{ textAlign: "center", pr: 2, whiteSpace: "nowrap" }} onClick={(e) => e.stopPropagation()}>
                           <Box sx={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 0.5 }}>
+                            {stBadge.isPending && (
+                              <Tooltip title="Refresh / Check Live Status">
+                                <span>
+                                  <IconButton
+                                    size="small"
+                                    disabled={checkingTid === (row.tid || row.transaction_id)}
+                                    onClick={(e) => handleCheckStatus(row, e)}
+                                  >
+                                    <RefreshIcon
+                                      sx={{
+                                        fontSize: 16,
+                                        color: "#D97706",
+                                        animation:
+                                          checkingTid === (row.tid || row.transaction_id)
+                                            ? "spin 0.8s linear infinite"
+                                            : "none",
+                                        "@keyframes spin": {
+                                          "0%": { transform: "rotate(0deg)" },
+                                          "100%": { transform: "rotate(360deg)" },
+                                        },
+                                      }}
+                                    />
+                                  </IconButton>
+                                </span>
+                              </Tooltip>
+                            )}
                             <Tooltip title="View Transaction Breakdown">
                               <IconButton size="small" onClick={() => openDetailsBreakdown(row)}>
                                 <VisibilityIcon sx={{ fontSize: 16, color: "#059669" }} />
