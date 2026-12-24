@@ -236,6 +236,7 @@ export default function RetailerPayinPage() {
   const [isCheckingStatus, setIsCheckingStatus] = useState<boolean>(false);
   const [isRefreshingWallet, setIsRefreshingWallet] = useState<boolean>(false);
   const [refreshMessage, setRefreshMessage] = useState<string>("");
+  const [statusCheckNote, setStatusCheckNote] = useState<string>("");
   const [copiedTid, setCopiedTid] = useState<boolean>(false);
   const [remainingSeconds, setRemainingSeconds] = useState<number>(TOTAL_TIMEOUT_SECONDS);
   const isCheckingRef = useRef<boolean>(false);
@@ -707,6 +708,7 @@ export default function RetailerPayinPage() {
     isCheckingRef.current = true;
     if (isManual) {
       setIsCheckingStatus(true);
+      setStatusCheckNote("");
     }
 
     try {
@@ -715,6 +717,7 @@ export default function RetailerPayinPage() {
       const remoteStatus = (data.status || "PENDING").toUpperCase();
 
       if (remoteStatus === "SUCCESS" || remoteStatus === "SETTLED") {
+        setStatusCheckNote("");
         const updated: ActiveTransaction = {
           ...activeTxn,
           status: "SUCCESS",
@@ -725,7 +728,8 @@ export default function RetailerPayinPage() {
         sessionStorage.setItem(`smspay_active_payin_${activeTxn.tid}`, JSON.stringify(updated));
         localStorage.removeItem("smspay_active_payin");
         // Note: Wallet balance update is strictly manual only — do NOT trigger automatic API requests
-      } else if (remoteStatus === "FAILED" || remoteStatus === "EXPIRED") {
+      } else if (remoteStatus === "FAILED" || remoteStatus === "EXPIRED" || remoteStatus === "CANCELLED") {
+        setStatusCheckNote("");
         const updated: ActiveTransaction = {
           ...activeTxn,
           status: "FAILED",
@@ -735,11 +739,18 @@ export default function RetailerPayinPage() {
         sessionStorage.setItem("smspay_active_payin", JSON.stringify(updated));
         sessionStorage.setItem(`smspay_active_payin_${activeTxn.tid}`, JSON.stringify(updated));
         localStorage.removeItem("smspay_active_payin");
+      } else if (isManual) {
+        const checkedAt = new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+        setStatusCheckNote(`Checked at ${checkedAt}: Payment is still ${remoteStatus} at the gateway.`);
       }
       // If remoteStatus is PENDING, keep checking until 120s limit. Do not fail transaction.
     } catch (err: any) {
       // Graceful network error handling: do NOT mark transaction failed
-      console.warn("Status check notice:", err?.message);
+      const detail = err?.response?.data?.detail || err?.response?.data?.message || err?.message || "Unable to reach status check API.";
+      console.warn("Status check notice:", detail);
+      if (isManual) {
+        setStatusCheckNote(`Status check failed: ${detail}`);
+      }
     } finally {
       isCheckingRef.current = false;
       if (isManual) {
@@ -1528,7 +1539,7 @@ export default function RetailerPayinPage() {
                   ? "Transaction completed. The credited balance is immediately available for business transactions."
                   : activeTxn.status === "FAILED"
                   ? "If any amount was debited from your card, it will be refunded to the source account according to standard banking timelines."
-                  : 'The status will be updated automatically. You can also click "Check Payment Status" to get the latest status.'}
+                  : statusCheckNote || 'The status will be updated automatically. You can also click "Check Payment Status" to get the latest status.'}
               </span>
             </div>
 

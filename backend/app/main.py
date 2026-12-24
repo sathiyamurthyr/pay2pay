@@ -230,6 +230,7 @@ async def enforce_single_active_tab(request: Request, call_next):
     )
     if (
         any(path.startswith(p) for p in exempt_prefixes)
+        or ((path.startswith("/api/v1/payin/") or path.startswith("/payin/")) and path.endswith("/status"))
         or "webhook" in path
         or "callback" in path
         or path in ("/", "/docs", "/openapi.json", "/redoc")
