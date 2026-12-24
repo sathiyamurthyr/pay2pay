@@ -225,6 +225,8 @@ async def enforce_single_active_tab(request: Request, call_next):
         "/api/v1/session/unlock",
         "/api/v1/auth/verify-pin",
         "/verify-pin",
+        "/api/v1/payin/reports/",
+        "/payin/reports/",
     )
     if (
         any(path.startswith(p) for p in exempt_prefixes)

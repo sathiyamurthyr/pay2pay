@@ -68,6 +68,7 @@ import ShareIcon from "@mui/icons-material/Share";
 import ErrorIcon from "@mui/icons-material/Error";
 import PendingIcon from "@mui/icons-material/Pending";
 
+import { getInMemoryTabId } from "@/lib/single-tab-manager";
 import { useCompanyBranding } from "@/hooks/useCompanyBranding";
 import { useRetailerStore } from "@/stores/use-retailer-store";
 import { getPublicReceiptUrl } from "@/lib/receipt-security";
@@ -348,9 +349,15 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
       localStorage.getItem("p2p_retailer_token") ||
       localStorage.getItem("access_token") ||
       cookieToken;
-    return token && token.trim().length > 10
-      ? { Authorization: `Bearer ${token.trim()}` }
-      : {};
+    const headers: Record<string, string> = {};
+    const tabId = getInMemoryTabId();
+    if (tabId) {
+      headers["X-Tab-Id"] = tabId;
+    }
+    if (token && token.trim().length > 10) {
+      headers["Authorization"] = `Bearer ${token.trim()}`;
+    }
+    return headers;
   };
 
   const executeReportFetch = useCallback(async (
