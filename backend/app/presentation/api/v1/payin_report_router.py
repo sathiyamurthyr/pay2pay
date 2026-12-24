@@ -594,13 +594,13 @@ async def get_payin_report_summary(
         COUNT(t.payin_transactions_ref_id) AS total_transactions,
         COALESCE(SUM(CASE WHEN UPPER(t.txn_status) IN ('SUCCESS', 'COMPLETED', 'SETTLED') THEN t.txn_amount ELSE 0.0 END), 0.0) AS total_volume,
         COALESCE(SUM(CASE WHEN UPPER(t.txn_status) IN ('SUCCESS', 'COMPLETED', 'SETTLED') THEN t.customer_payable ELSE 0.0 END), 0.0) AS total_customer_payable,
-        COALESCE(SUM(CASE WHEN UPPER(t.txn_status) IN ('SUCCESS', 'COMPLETED', 'SETTLED') THEN t.retailer_credit ELSE 0.0 END), 0.0) AS total_retailer_credit,
+        COALESCE(SUM(COALESCE(wl_agg.net_posted_credit, 0.0)), 0.0) AS total_retailer_credit,
         COALESCE(SUM(CASE WHEN UPPER(t.txn_status) IN ('SUCCESS', 'COMPLETED', 'SETTLED') THEN t.total_charges ELSE 0.0 END), 0.0) AS total_charges,
         COALESCE(SUM(CASE WHEN UPPER(t.txn_status) IN ('SUCCESS', 'COMPLETED', 'SETTLED') THEN t.mdr_amount ELSE 0.0 END), 0.0) AS total_mdr,
         COALESCE(SUM(CASE WHEN UPPER(t.txn_status) IN ('SUCCESS', 'COMPLETED', 'SETTLED') THEN t.tax_amount ELSE 0.0 END), 0.0) AS total_gst,
         COUNT(CASE WHEN UPPER(t.txn_status) IN ('SUCCESS', 'COMPLETED', 'SETTLED') THEN 1 END) AS successful_transactions,
         COALESCE(SUM(CASE WHEN UPPER(t.txn_status) IN ('SUCCESS', 'COMPLETED', 'SETTLED') THEN t.txn_amount ELSE 0.0 END), 0.0) AS successful_amount,
-        COALESCE(SUM(CASE WHEN UPPER(t.txn_status) IN ('SUCCESS', 'COMPLETED', 'SETTLED') THEN t.retailer_credit ELSE 0.0 END), 0.0) AS successful_credit,
+        COALESCE(SUM(CASE WHEN UPPER(t.txn_status) IN ('SUCCESS', 'COMPLETED', 'SETTLED') THEN COALESCE(wl_agg.net_posted_credit, 0.0) ELSE 0.0 END), 0.0) AS successful_credit,
         COUNT(CASE WHEN UPPER(t.txn_status) IN ('PENDING', 'INITIATED', 'PROCESSING') THEN 1 END) AS pending_transactions,
         COALESCE(SUM(CASE WHEN UPPER(t.txn_status) IN ('PENDING', 'INITIATED', 'PROCESSING') THEN t.txn_amount ELSE 0.0 END), 0.0) AS pending_amount,
         COUNT(CASE WHEN UPPER(t.txn_status) IN ('FAILED', 'REJECTED', 'TIMEOUT') THEN 1 END) AS failed_transactions,
@@ -610,6 +610,14 @@ async def get_payin_report_summary(
     FROM public.payin_transactions t
     LEFT JOIN public.payin_vendors v ON t.payin_vendor_ref_id = v.payin_vendor_ref_id
     LEFT JOIN public.payin_payment_modes p ON t.pay_mode_ref_id = p.payin_payment_mode_ref_id
+    LEFT JOIN LATERAL (
+        SELECT
+            COUNT(*) AS ledger_entry_count,
+            COALESCE(SUM(COALESCE(wl.credit_amount, 0.0) - COALESCE(wl.debit_amount, 0.0)), 0.0) AS net_posted_credit
+        FROM public.wallet_ledger wl
+        WHERE COALESCE(wl.is_deleted, FALSE) = FALSE
+          AND (wl.reference_id = t.tid OR (t.ledger_txn_id IS NOT NULL AND t.ledger_txn_id <> '' AND wl.reference_id = t.ledger_txn_id))
+    ) wl_agg ON TRUE
     {base_where}
     """
 
@@ -704,10 +712,10 @@ async def get_payin_report_grid(
         COALESCE(SUM(CASE WHEN UPPER(t.txn_status) IN ('SUCCESS', 'COMPLETED', 'SETTLED') THEN t.total_charges ELSE 0.0 END), 0.0) AS total_charges,
         COALESCE(SUM(CASE WHEN UPPER(t.txn_status) IN ('SUCCESS', 'COMPLETED', 'SETTLED') THEN t.tax_amount ELSE 0.0 END), 0.0) AS total_gst,
         COALESCE(SUM(CASE WHEN UPPER(t.txn_status) IN ('SUCCESS', 'COMPLETED', 'SETTLED') THEN t.customer_payable ELSE 0.0 END), 0.0) AS total_customer_payable,
-        COALESCE(SUM(CASE WHEN UPPER(t.txn_status) IN ('SUCCESS', 'COMPLETED', 'SETTLED') THEN t.retailer_credit ELSE 0.0 END), 0.0) AS total_retailer_credit,
+        COALESCE(SUM(COALESCE(wl_agg.net_posted_credit, 0.0)), 0.0) AS total_retailer_credit,
         COUNT(CASE WHEN UPPER(t.txn_status) IN ('SUCCESS', 'COMPLETED', 'SETTLED') THEN 1 END) AS successful_transactions,
         COALESCE(SUM(CASE WHEN UPPER(t.txn_status) IN ('SUCCESS', 'COMPLETED', 'SETTLED') THEN t.txn_amount ELSE 0.0 END), 0.0) AS successful_amount,
-        COALESCE(SUM(CASE WHEN UPPER(t.txn_status) IN ('SUCCESS', 'COMPLETED', 'SETTLED') THEN t.retailer_credit ELSE 0.0 END), 0.0) AS successful_credit,
+        COALESCE(SUM(CASE WHEN UPPER(t.txn_status) IN ('SUCCESS', 'COMPLETED', 'SETTLED') THEN COALESCE(wl_agg.net_posted_credit, 0.0) ELSE 0.0 END), 0.0) AS successful_credit,
         COUNT(CASE WHEN UPPER(t.txn_status) IN ('PENDING', 'INITIATED', 'PROCESSING') THEN 1 END) AS pending_transactions,
         COALESCE(SUM(CASE WHEN UPPER(t.txn_status) IN ('PENDING', 'INITIATED', 'PROCESSING') THEN t.txn_amount ELSE 0.0 END), 0.0) AS pending_amount,
         COUNT(CASE WHEN UPPER(t.txn_status) IN ('FAILED', 'REJECTED', 'TIMEOUT') THEN 1 END) AS failed_transactions,
@@ -718,6 +726,14 @@ async def get_payin_report_grid(
     FROM public.payin_transactions t
     LEFT JOIN public.payin_vendors v ON t.payin_vendor_ref_id = v.payin_vendor_ref_id
     LEFT JOIN public.payin_payment_modes p ON t.pay_mode_ref_id = p.payin_payment_mode_ref_id
+    LEFT JOIN LATERAL (
+        SELECT
+            COUNT(*) AS ledger_entry_count,
+            COALESCE(SUM(COALESCE(wl.credit_amount, 0.0) - COALESCE(wl.debit_amount, 0.0)), 0.0) AS net_posted_credit
+        FROM public.wallet_ledger wl
+        WHERE COALESCE(wl.is_deleted, FALSE) = FALSE
+          AND (wl.reference_id = t.tid OR (t.ledger_txn_id IS NOT NULL AND t.ledger_txn_id <> '' AND wl.reference_id = t.ledger_txn_id))
+    ) wl_agg ON TRUE
     {base_where}
     """
     count_res = await db.execute(text(count_sql), params)
@@ -831,6 +847,8 @@ async def get_payin_report_grid(
         t.provider_resp_msg,
         t.failure_reason,
         t.ledger_txn_id,
+        COALESCE(wl_agg.ledger_entry_count, 0) AS ledger_entry_count,
+        COALESCE(wl_agg.net_posted_credit, 0.0) AS net_posted_credit,
         t.receipt_short_code,
         t.initiated_at,
         t.completed_at,
@@ -842,6 +860,14 @@ async def get_payin_report_grid(
     LEFT JOIN public.retailer r ON t.retailer_ref_id = r.retailer_ref_id
     LEFT JOIN public.payin_vendors v ON t.payin_vendor_ref_id = v.payin_vendor_ref_id
     LEFT JOIN public.payin_payment_modes p ON t.pay_mode_ref_id = p.payin_payment_mode_ref_id
+    LEFT JOIN LATERAL (
+        SELECT
+            COUNT(*) AS ledger_entry_count,
+            COALESCE(SUM(COALESCE(wl.credit_amount, 0.0) - COALESCE(wl.debit_amount, 0.0)), 0.0) AS net_posted_credit
+        FROM public.wallet_ledger wl
+        WHERE COALESCE(wl.is_deleted, FALSE) = FALSE
+          AND (wl.reference_id = t.tid OR (t.ledger_txn_id IS NOT NULL AND t.ledger_txn_id <> '' AND wl.reference_id = t.ledger_txn_id))
+    ) wl_agg ON TRUE
     {base_where}
     ORDER BY {sort_column} {sort_direction}
     LIMIT :limit OFFSET :offset
@@ -887,6 +913,16 @@ async def get_payin_report_grid(
             pay_mode_code=d.get("payment_mode")
         )
 
+        txn_st_upper = (d.get("txn_status") or "").upper()
+        ledger_cnt = int(d.get("ledger_entry_count") or 0)
+        actual_posted_credit = round(float(d.get("net_posted_credit") or 0.0), 2)
+        if txn_st_upper in ("PENDING", "INITIATED", "PROCESSING", "FAILED", "REJECTED", "TIMEOUT", "FAILURE", "REVERSED", "REFUNDED"):
+            reconciliation_flag = actual_posted_credit != 0.0
+        elif txn_st_upper in ("SUCCESS", "COMPLETED", "SETTLED"):
+            reconciliation_flag = ledger_cnt == 0
+        else:
+            reconciliation_flag = False
+
         items.append({
             "s_no": s_no,
             "id": str(d.get("payin_transactions_ref_id")),
@@ -923,10 +959,13 @@ async def get_payin_report_grid(
             "total_charges": float(d.get("total_charges") or 0.0),
             "total_amount": float(d.get("customer_payable") or (float(d.get("txn_amount") or 0.0) + float(d.get("total_charges") or 0.0))),
             "customer_payable": float(d.get("customer_payable") or (float(d.get("txn_amount") or 0.0) + float(d.get("total_charges") or 0.0))),
-            "wallet_credit": float(d.get("retailer_credit") or d.get("txn_amount") or 0.0),
-            "retailer_credit": float(d.get("retailer_credit") or d.get("txn_amount") or 0.0),
+            "wallet_credit": actual_posted_credit,
+            "retailer_credit": actual_posted_credit,
+            "expected_retailer_credit": float(d.get("retailer_credit") or 0.0),
+            "ledger_entry_count": ledger_cnt,
+            "reconciliation_flag": reconciliation_flag,
             "method": clean_method,
-            "status": (d.get("txn_status") or "SUCCESS").upper(),
+            "status": (d.get("txn_status") or "PENDING").upper(),
             "provider_status": d.get("provider_status"),
             "ledger_txn_id": d.get("ledger_txn_id"),
             "failure_reason": d.get("failure_reason"),
@@ -1043,13 +1082,23 @@ async def get_payin_transaction_details(
         t.initiated_at,
         t.completed_at,
         t.created_at,
-        t.updated_at
+        t.updated_at,
+        COALESCE(wl_agg.ledger_entry_count, 0) AS ledger_entry_count,
+        COALESCE(wl_agg.net_posted_credit, 0.0) AS net_posted_credit
     FROM public.payin_transactions t
     JOIN public.company c ON t.company_ref_id = c.company_ref_id
     LEFT JOIN public.user_type ut ON t.user_type_ref_id = ut.user_type_ref_id
     LEFT JOIN public.retailer r ON t.retailer_ref_id = r.retailer_ref_id
     LEFT JOIN public.payin_vendors v ON t.payin_vendor_ref_id = v.payin_vendor_ref_id
     LEFT JOIN public.payin_payment_modes p ON t.pay_mode_ref_id = p.payin_payment_mode_ref_id
+    LEFT JOIN LATERAL (
+        SELECT
+            COUNT(*) AS ledger_entry_count,
+            COALESCE(SUM(COALESCE(wl.credit_amount, 0.0) - COALESCE(wl.debit_amount, 0.0)), 0.0) AS net_posted_credit
+        FROM public.wallet_ledger wl
+        WHERE COALESCE(wl.is_deleted, FALSE) = FALSE
+          AND (wl.reference_id = t.tid OR (t.ledger_txn_id IS NOT NULL AND t.ledger_txn_id <> '' AND wl.reference_id = t.ledger_txn_id))
+    ) wl_agg ON TRUE
     WHERE (t.tid = :tid OR t.merchant_ref_id = :tid OR t.provider_ref_id = :tid)
     LIMIT 1;
     """)
@@ -1136,9 +1185,16 @@ async def get_payin_transaction_details(
             "total_charges": float(d.get("total_charges") or 0.0),
             "total_amount": float(d.get("customer_payable") or (float(d.get("txn_amount") or 0.0) + float(d.get("total_charges") or 0.0))),
             "customer_payable": float(d.get("customer_payable") or (float(d.get("txn_amount") or 0.0) + float(d.get("total_charges") or 0.0))),
-            "wallet_credit": float(d.get("retailer_credit") or d.get("txn_amount") or 0.0),
-            "retailer_credit": float(d.get("retailer_credit") or d.get("txn_amount") or 0.0),
-            "status": (d.get("txn_status") or "SUCCESS").upper(),
+            "wallet_credit": round(float(d.get("net_posted_credit") or 0.0), 2),
+            "retailer_credit": round(float(d.get("net_posted_credit") or 0.0), 2),
+            "expected_retailer_credit": float(d.get("retailer_credit") or 0.0),
+            "ledger_entry_count": int(d.get("ledger_entry_count") or 0),
+            "reconciliation_flag": (
+                (float(d.get("net_posted_credit") or 0.0) != 0.0)
+                if (d.get("txn_status") or "").upper() in ("PENDING", "INITIATED", "PROCESSING", "FAILED", "REJECTED", "TIMEOUT", "FAILURE", "REVERSED", "REFUNDED")
+                else (int(d.get("ledger_entry_count") or 0) == 0 if (d.get("txn_status") or "").upper() in ("SUCCESS", "COMPLETED", "SETTLED") else False)
+            ),
+            "status": (d.get("txn_status") or "PENDING").upper(),
             "provider_status": d.get("provider_status"),
             "provider_resp_code": d.get("provider_resp_code"),
             "provider_resp_msg": d.get("provider_resp_msg"),
@@ -1226,6 +1282,7 @@ async def export_payin_report(
         t.total_charges,
         t.customer_payable,
         t.retailer_credit,
+        COALESCE(wl_agg.net_posted_credit, 0.0) AS net_posted_credit,
         t.txn_status,
         t.receipt_short_code,
         t.created_at,
@@ -1236,6 +1293,13 @@ async def export_payin_report(
     LEFT JOIN public.retailer r ON t.retailer_ref_id = r.retailer_ref_id
     LEFT JOIN public.payin_vendors v ON t.payin_vendor_ref_id = v.payin_vendor_ref_id
     LEFT JOIN public.payin_payment_modes p ON t.pay_mode_ref_id = p.payin_payment_mode_ref_id
+    LEFT JOIN LATERAL (
+        SELECT
+            COALESCE(SUM(COALESCE(wl.credit_amount, 0.0) - COALESCE(wl.debit_amount, 0.0)), 0.0) AS net_posted_credit
+        FROM public.wallet_ledger wl
+        WHERE COALESCE(wl.is_deleted, FALSE) = FALSE
+          AND (wl.reference_id = t.tid OR (t.ledger_txn_id IS NOT NULL AND t.ledger_txn_id <> '' AND wl.reference_id = t.ledger_txn_id))
+    ) wl_agg ON TRUE
     {base_where}
     ORDER BY t.created_at DESC
     LIMIT 5000;
@@ -1312,12 +1376,12 @@ async def export_payin_report(
                 f"{money(d.get('total_charges')):.2f}",
                 f"{money(d.get('tax_amount')):.2f}",
                 f"{money(d.get('customer_payable')):.2f}",
-                f"{money(d.get('retailer_credit')):.2f}",
+                f"{money(d.get('net_posted_credit')):.2f}",
                 mob_val,
                 gw_label,
                 vendor_val,
                 clean_method,
-                (d.get("txn_status") or "SUCCESS").upper(),
+                (d.get("txn_status") or "PENDING").upper(),
                 dt_str
             ])
         else:
@@ -1327,11 +1391,11 @@ async def export_payin_report(
                 f"{money(d.get('total_charges')):.2f}",
                 f"{money(d.get('tax_amount')):.2f}",
                 f"{money(d.get('customer_payable')):.2f}",
-                f"{money(d.get('retailer_credit')):.2f}",
+                f"{money(d.get('net_posted_credit')):.2f}",
                 mob_val,
                 gw_label,
                 clean_method,
-                (d.get("txn_status") or "SUCCESS").upper(),
+                (d.get("txn_status") or "PENDING").upper(),
                 dt_str
             ])
 

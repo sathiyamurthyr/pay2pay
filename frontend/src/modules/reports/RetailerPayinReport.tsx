@@ -2120,7 +2120,7 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
                         {/* 6. Wallet Credit (₹) */}
                         {!hiddenColumns.has("wallet_credit") && (
                           <TableCell sx={{ fontSize: "12px", fontWeight: 800, textAlign: "right", color: "#10B981", fontFamily: "monospace", whiteSpace: "nowrap" }}>
-                            +₹{Number(row.wallet_credit ?? row.retailer_credit ?? row.amount ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                            +₹{Number(row.wallet_credit ?? row.retailer_credit ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                           </TableCell>
                         )}
 
@@ -2388,7 +2388,7 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
                     <Box sx={{ textAlign: "right" }}>
                       <Typography sx={{ fontSize: "10.5px", color: "#059669", textTransform: "uppercase", fontWeight: 700 }}>WALLET CREDIT</Typography>
                       <Typography sx={{ fontSize: "16px", fontWeight: 900, color: "#10B981", fontFamily: "monospace" }}>
-                        +₹{Number(row.retailer_credit || row.amount || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                        +₹{Number(row.wallet_credit ?? row.retailer_credit ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                       </Typography>
                     </Box>
                   </Stack>
@@ -2840,7 +2840,7 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
                     </Typography>
                   </Stack>
                   <Typography sx={{ fontSize: "13.5px", fontWeight: 900, color: "#059669" }}>
-                    +₹{Number(selectedTxn.wallet_credit ?? selectedTxn.retailer_credit ?? selectedTxn.amount ?? 0).toFixed(2)}
+                    +₹{Number(selectedTxn.wallet_credit ?? selectedTxn.retailer_credit ?? 0).toFixed(2)}
                   </Typography>
                 </Box>
               </Paper>
@@ -3111,7 +3111,7 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
                 <Box sx={{ bgcolor: "rgba(16, 185, 129, 0.12)", p: 0.8, px: 1.2, borderRadius: "6px", display: "flex", justifyContent: "space-between" }}>
                   <Typography sx={{ fontSize: "12px", fontWeight: 800, color: "#10B981" }}>Wallet Credit</Typography>
                   <Typography sx={{ fontSize: "12.5px", fontWeight: 900, color: "#10B981" }}>
-                    +₹{Number(selectedTxn.wallet_credit ?? selectedTxn.retailer_credit ?? selectedTxn.amount ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                    +₹{Number(selectedTxn.wallet_credit ?? selectedTxn.retailer_credit ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                   </Typography>
                 </Box>
               </Stack>
@@ -3185,7 +3185,7 @@ export const RetailerPayinReport: React.FC<PayinReportProps> = ({
 function generateReceiptPrintHtml(item: PayinReportItem, brand: any) {
   const logo = brand?.logo_url || "/branding/pay2pay-logo.png";
   const compName = brand?.display_name || brand?.company_name || "SMSPAY";
-  const st = (item.status || "SUCCESS").toUpperCase();
+  const st = (item.status || "PENDING").toUpperCase();
   const isSuccess = st === "SUCCESS" || st === "COMPLETED" || st === "SETTLED";
   const isPending = st === "PENDING" || st === "INITIATED" || st === "PROCESSING";
   const stColor = isSuccess ? "#059669" : isPending ? "#D97706" : "#DC2626";
@@ -3195,7 +3195,7 @@ function generateReceiptPrintHtml(item: PayinReportItem, brand: any) {
   const chargesAmt = Number(item.charges ?? item.total_charges ?? 0).toFixed(2);
   const gstAmt = Number(item.gst ?? item.tax_amount ?? 0).toFixed(2);
   const totalAmt = Number(item.total_amount || item.customer_payable || item.amount || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 });
-  const creditAmt = Number(item.wallet_credit ?? item.retailer_credit ?? item.amount ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2 });
+  const creditAmt = Number(item.wallet_credit ?? item.retailer_credit ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2 });
   const retName = item.retailer_name || "Retailer Partner";
   const custMob = item.customer_mobile || item.mobile_no || "--";
   const gw = item.gateway || "G-1";
